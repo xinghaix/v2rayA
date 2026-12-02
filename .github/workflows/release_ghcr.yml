@@ -1,0 +1,220 @@
+name: Build & Publish GHCR Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        description: "Release tag (e.g. v2.5.16-1)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      ref: ${{ steps.meta.outputs.ref }}
+    steps:
+      - name: Compute release version
+        id: meta
+        run: |
+          raw_tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          tag="v${raw_tag#v}"
+          version="${tag#v}"
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$'; then
+            echo "Invalid fork release tag: $tag (expected vX.Y.Z-N, e.g. v2.5.16-1)" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "ref=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${{ github.ref }}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build_web:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: yarn
+          cache-dependency-path: gui/yarn.lock
+      - name: Check and build GUI
+        working-directory: gui
+        run: |
+          yarn install --frozen-lockfile
+          yarn lint
+          yarn typecheck
+          yarn i18n-check
+          yarn test
+          yarn build
+      - name: Archive web bundle
+        run: tar -czf web.tar.gz web/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web/*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web.tar.gz
+          path: web.tar.gz
+
+  build_linux_binaries:
+    name: linux-${{ matrix.friendly_arch }}
+    needs: [prepare, build_web]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goarch: amd64, goarm: "", friendly_arch: x64, platform_path: linux/amd64, artifact: linux-amd64 }
+          - { goarch: arm64, goarm: "", friendly_arch: arm64, platform_path: linux/arm64, artifact: linux-arm64 }
+          - { goarch: arm, goarm: "7", friendly_arch: armv7, platform_path: linux/arm/v7, artifact: linux-arm-v7 }
+          - { goarch: riscv64, goarm: "", friendly_arch: riscv64, platform_path: linux/riscv64, artifact: linux-riscv64 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: service/server/router/web
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache-dependency-path: |
+            core/go.mod
+            core/go.sum
+            service/go.mod
+            service/go.sum
+      - name: Build v2raya and v2raya_core
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p out
+          (
+            cd service
+            go build -trimpath \
+              -o ../out/v2raya \
+              -ldflags="-X github.com/v2rayA/v2rayA/conf.Version=${VERSION} -s -w"
+          )
+          (
+            cd core
+            go build -trimpath \
+              -o ../out/v2raya_core \
+              -ldflags="-X main.Version=${VERSION} -s -w" \
+              ./main
+          )
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/
+
+  release_and_ghcr:
+    needs: [prepare, build_linux_binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-amd64
+          path: docker_ctx/linux/amd64
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-arm64
+          path: docker_ctx/linux/arm64
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-arm-v7
+          path: docker_ctx/linux/arm/v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-riscv64
+          path: docker_ctx/linux/riscv64
+      - uses: actions/download-artifact@v8
+        with:
+          name: web.tar.gz
+          path: release
+      - name: Download GeoIP and GeoSite assets
+        run: |
+          mkdir -p docker_ctx/assets
+          curl -fsSL -o docker_ctx/assets/geoip.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+          curl -fsSL -o docker_ctx/assets/geosite.dat https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+      - name: Prepare GitHub Release assets
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release
+          cp docker_ctx/linux/amd64/v2raya "release/v2raya_linux_x64_${VERSION}"
+          cp docker_ctx/linux/amd64/v2raya_core "release/v2raya_core_linux_x64_${VERSION}"
+          cp docker_ctx/linux/arm64/v2raya "release/v2raya_linux_arm64_${VERSION}"
+          cp docker_ctx/linux/arm64/v2raya_core "release/v2raya_core_linux_arm64_${VERSION}"
+          cp docker_ctx/linux/arm/v7/v2raya "release/v2raya_linux_armv7_${VERSION}"
+          cp docker_ctx/linux/arm/v7/v2raya_core "release/v2raya_core_linux_armv7_${VERSION}"
+          cp docker_ctx/linux/riscv64/v2raya "release/v2raya_linux_riscv64_${VERSION}"
+          cp docker_ctx/linux/riscv64/v2raya_core "release/v2raya_core_linux_riscv64_${VERSION}"
+          for f in release/*; do
+            sha256sum "$f" | awk '{print $1}' > "${f}.sha256.txt"
+          done
+          ls -la release/
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release/* --clobber
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase owner
+        run: echo "LOWERCASE_OWNER=${GITHUB_REPOSITORY_OWNER@L}" >> "$GITHUB_ENV"
+      - name: Build and push multi-arch image to GHCR
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          builder: ${{ steps.buildx.outputs.name }}
+          file: install/docker/Dockerfile.ghcr
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/riscv64
+          push: true
+          tags: |
+            ghcr.io/${{ env.LOWERCASE_OWNER }}/v2raya:${{ needs.prepare.outputs.tag }}
+            ghcr.io/${{ env.LOWERCASE_OWNER }}/v2raya:${{ needs.prepare.outputs.version }}
+            ghcr.io/${{ env.LOWERCASE_OWNER }}/v2raya:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.title=v2rayA
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,29 @@
+FROM alpine:latest
+
+ARG TARGETPLATFORM
+
+RUN apk add --no-cache ca-certificates iproute2 iptables iptables-legacy nftables tzdata
+
+COPY docker_ctx/${TARGETPLATFORM}/v2raya /usr/bin/v2raya
+COPY docker_ctx/${TARGETPLATFORM}/v2raya_core /usr/bin/v2raya_core
+COPY docker_ctx/assets/geoip.dat /usr/share/v2raya/geoip.dat
+COPY docker_ctx/assets/geosite.dat /usr/share/v2raya/geosite.dat
+COPY docker_ctx/assets/geosite.dat /usr/share/v2raya/LoyalsoldierSite.dat
+COPY install/docker/iptables.sh /tmp/iptables.sh
+COPY install/docker/ip6tables.sh /tmp/ip6tables.sh
+
+RUN chmod 0755 /usr/bin/v2raya /usr/bin/v2raya_core \
+    && chmod 0644 /usr/share/v2raya/geoip.dat /usr/share/v2raya/geosite.dat /usr/share/v2raya/LoyalsoldierSite.dat \
+    && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables \
+    && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables-nft \
+    && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables-legacy \
+    && install -m 0755 /tmp/ip6tables.sh /usr/local/bin/ip6tables \
+    && install -m 0755 /tmp/ip6tables.sh /usr/local/bin/ip6tables-nft \
+    && install -m 0755 /tmp/ip6tables.sh /usr/local/bin/ip6tables-legacy \
+    && rm -f /tmp/iptables.sh /tmp/ip6tables.sh \
+    && /usr/bin/v2raya --version
+
+EXPOSE 2017
+VOLUME /etc/v2raya
+
+ENTRYPOINT ["v2raya"]

@@ -6,6 +6,10 @@
 
 `--transparent-hook`은 투명 프록시의 설정 및 해제 전후에 실행할 실행 파일을 지정합니다. 인수로 `--transparent-type=<redirect|tproxy|tun|system_proxy>`, `--stage=<pre-start|post-start|pre-stop|post-stop>`, `--v2raya-confdir=<directory>`를 전달합니다. `--core-hook`은 코어 시작 및 중지 전후에 실행하며, `--stage`와 `--v2raya-confdir`를 전달합니다. **자동 라우트**를 끈 `tun`의 라우트 스크립트는 별도 설정인 **라우트 스크립트 구성**에서 지정합니다.
 
+## 시작 시 프록시 자동 시작
+
+`V2RAYA_AUTO_START_POLICY` (`default`, `recover`, `always`, `off`), `V2RAYA_AUTO_START_DELAY`, `V2RAYA_AUTO_START_MAX_RETRIES`, `V2RAYA_AUTO_START_RETRY_INTERVAL`, `V2RAYA_AUTO_START_RETRY_BACKOFF`, `V2RAYA_AUTO_START_MAX_DURATION`은 `v2raya.db`의 영구 자동 시작 설정 초기값으로 반영됩니다. **설정** 페이지에서 수정하고 저장하면 이후 재시작 시에는 환경 변수보다 데이터베이스에 저장된 값이 우선 적용됩니다.
+
 ## 디렉터리
 
 | 항목                                    | 위치                                                                                                                                                                                                                                                            |

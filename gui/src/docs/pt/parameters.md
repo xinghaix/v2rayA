@@ -6,6 +6,10 @@ Cada opção tem uma variável de ambiente de mesmo nome: `--log-level` é `V2RA
 
 `--transparent-hook` indica um executável que é executado antes e depois da configuração e da remoção do proxy transparente, com `--transparent-type=<redirect|tproxy|tun|system_proxy>`, `--stage=<pre-start|post-start|pre-stop|post-stop>` e `--v2raya-confdir=<directory>` como argumentos. `--core-hook` é executado antes e depois de o núcleo iniciar e parar, com `--stage` e `--v2raya-confdir`. Os scripts de rota para `tun` com **Rota automática** desativada ficam em uma configuração separada, **Configurar script de rota**.
 
+## Inicialização automática do proxy
+
+`V2RAYA_AUTO_START_POLICY` (`default`, `recover`, `always`, `off`), `V2RAYA_AUTO_START_DELAY`, `V2RAYA_AUTO_START_MAX_RETRIES`, `V2RAYA_AUTO_START_RETRY_INTERVAL`, `V2RAYA_AUTO_START_RETRY_BACKOFF` e `V2RAYA_AUTO_START_MAX_DURATION` preenchem as configurações persistidas de inicialização automática em `v2raya.db`. Após alterar e salvar na página **Configurações**, os valores persistidos no banco de dados passam a ter precedência sobre as variáveis de ambiente nas reinicializações seguintes.
+
 ## Diretórios
 
 | Conteúdo                                     | Local                                                                                                                                                                                                                                                                                                |

@@ -1,4 +1,29 @@
 export default {
+  autoStart: {
+    title: "시작 시 프록시 자동 시작",
+    hint: "v2rayA 시작 시 제한된 프록시 자동 시작 동작을 제어합니다. 설정은 데이터베이스에 저장되며, 여기에서 변경하기 전까지는 V2RAYA_AUTO_START_* 환경 변수가 초기값으로 사용됩니다.",
+    policy: "시작 정책",
+    policies: {
+      default: "기본값 (종료 전 실행 중이었을 때만 복원)",
+      recover: "장애 복구 (비정상 종료 후에도 복원, 수동 중지는 유지)",
+      always: "항상 시작 (노드가 선택되어 있으면 항상 시작)",
+      off: "끔 (시작 시 자동 시작 안 함)",
+    },
+    delay: "초기 지연 (초)",
+    delayHint:
+      "호스트 네트워크와 방화벽이 준비되도록 첫 시도 전에 대기합니다 (0–600초).",
+    maxRetries: "최대 재시도 횟수",
+    maxRetriesHint:
+      "일시적 시작 실패 시 재시도 횟수 제한 (0–20; 0이면 재시도 안 함).",
+    retryInterval: "재시도 간격 (초)",
+    retryIntervalHint: "다음 재시도까지의 기본 대기 시간 (1–300초).",
+    retryBackoff: "지수 백오프",
+    retryBackoffHint:
+      "재시도가 실패할 때마다 대기 시간을 두 배로 늘립니다 (최대 120초).",
+    maxDuration: "최대 재시도 시간 (초)",
+    maxDurationHint: "재시도 구간의 총 제한 시간 (0–3600초; 0이면 무제한).",
+    rangeError: "{min}에서 {max} 사이의 정수를 입력하세요.",
+  },
   nodeProbe: {
     mode: "노드 검사 모드",
     server: "서버 연결",

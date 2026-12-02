@@ -14,6 +14,7 @@ type (
 	TransparentType         string
 	InboundSniffing         string
 	DnsMode                 string
+	AutoStartPolicy         string
 )
 
 const (
@@ -77,6 +78,18 @@ const (
 	// DnsModeHijack runs the DNS module and points the system's queries at
 	// it. It is the historical behaviour.
 	DnsModeHijack = DnsMode("hijack")
+
+	// AutoStartPolicyDefault restores the proxy on startup only when it was
+	// running and did not exit abnormally the last time.
+	AutoStartPolicyDefault = AutoStartPolicy("default")
+	// AutoStartPolicyRecover restores the proxy on startup even after a crash,
+	// while still respecting an explicit user stop.
+	AutoStartPolicyRecover = AutoStartPolicy("recover")
+	// AutoStartPolicyAlways attempts to start the proxy on every startup when
+	// at least one server is selected.
+	AutoStartPolicyAlways = AutoStartPolicy("always")
+	// AutoStartPolicyOff never auto-starts the proxy on startup.
+	AutoStartPolicyOff = AutoStartPolicy("off")
 )
 
 const (

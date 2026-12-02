@@ -267,14 +267,22 @@ func GetSettingNotNil() *Setting {
 		_ = jsoniter.Unmarshal(b, r)
 	}
 	_ = common.FillEmpty(r, NewSetting())
-	// Restore TproxyExcludedInterfaces from DB if user explicitly cleared it
-	// FillEmpty replaces empty strings with defaults, but we need to preserve
-	// user's intent to clear this field
+	// Restore fields whose explicit zero/empty values must not be replaced by
+	// FillEmpty defaults.
 	if e == nil && b != nil {
 		var raw Setting
 		if err := jsoniter.Unmarshal(b, &raw); err == nil {
 			// If user explicitly saved an empty string, keep it empty
 			r.TproxyExcludedInterfaces = raw.TproxyExcludedInterfaces
+			if isJSONFieldExists(b, "autoStartDelay") {
+				r.AutoStartDelay = raw.AutoStartDelay
+			}
+			if isJSONFieldExists(b, "autoStartMaxRetries") {
+				r.AutoStartMaxRetries = raw.AutoStartMaxRetries
+			}
+			if isJSONFieldExists(b, "autoStartMaxDuration") {
+				r.AutoStartMaxDuration = raw.AutoStartMaxDuration
+			}
 		}
 	}
 	if r.TransparentType == "" {
@@ -282,7 +290,7 @@ func GetSettingNotNil() *Setting {
 	}
 	// 执行新 DNS 模块配置迁移（处理旧配置升级场景）
 	MigrateSetting(r)
-	// 处理 DNS 缓存布尔字段默认值：common.FillEmpty 跳过布尔字段，
+	// 处理布尔字段默认值：common.FillEmpty 跳过布尔字段，
 	// 因此如果旧配置中缺少这些字段，它们会保持 false。
 	if e == nil && b != nil {
 		hasDNSListenAddr := isJSONFieldExists(b, "dnsListenAddr")
@@ -295,10 +303,14 @@ func GetSettingNotNil() *Setting {
 			r.DnsPrefetch = true
 			r.DnsNegativeCache = true
 		}
+		if !isJSONFieldExists(b, "autoStartRetryBackoff") {
+			r.AutoStartRetryBackoff = true
+		}
 	} else if e != nil || b == nil {
 		r.DnsCacheEnabled = true
 		r.DnsPrefetch = true
 		r.DnsNegativeCache = true
+		r.AutoStartRetryBackoff = true
 	}
 	return r
 }

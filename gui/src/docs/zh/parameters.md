@@ -6,6 +6,10 @@
 
 `--transparent-hook` 指定一个可执行文件，在透明代理安装前后和卸载前后执行，参数为 `--transparent-type=<redirect|tproxy|tun|system_proxy>`、`--stage=<pre-start|post-start|pre-stop|post-stop>` 与 `--v2raya-confdir=<目录>`。`--core-hook` 在内核启动前后和停止前后执行，参数为 `--stage` 与 `--v2raya-confdir`。**自动路由**关闭时 `tun` 使用的路由脚本是另一项设置：**配置路由脚本**。
 
+## 开机自动启动代理
+
+`V2RAYA_AUTO_START_POLICY`（`default`、`recover`、`always`、`off`）、`V2RAYA_AUTO_START_DELAY`、`V2RAYA_AUTO_START_MAX_RETRIES`、`V2RAYA_AUTO_START_RETRY_INTERVAL`、`V2RAYA_AUTO_START_RETRY_BACKOFF` 与 `V2RAYA_AUTO_START_MAX_DURATION` 用于在首次或未通过页面修改前初始化并持久化到 `v2raya.db`。在**设置**页面修改保存后，后续重启一律以数据库中的持久化配置为准。
+
 ## 目录
 
 | 内容                                   | 位置                                                                                                                                                                                                  |

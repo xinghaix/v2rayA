@@ -130,6 +130,7 @@ func DeleteOutbound(ctx *gin.Context) {
 }
 
 func PutOutboundConnections(ctx *gin.Context) {
+	service.CancelStartupAutoStart()
 	release, ok := beginMutation(ctx)
 	if !ok {
 		return

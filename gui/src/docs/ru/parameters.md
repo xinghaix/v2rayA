@@ -6,6 +6,10 @@
 
 `--transparent-hook` задаёт исполняемый файл, который запускается до и после настройки и отключения прозрачного прокси, с аргументами `--transparent-type=<redirect|tproxy|tun|system_proxy>`, `--stage=<pre-start|post-start|pre-stop|post-stop>` и `--v2raya-confdir=<directory>`. `--core-hook` запускается до и после запуска и остановки ядра, с аргументами `--stage` и `--v2raya-confdir`. Скрипты маршрутизации для `tun` при выключенном параметре **Автоматическая маршрутизация** задаются отдельно: **Настроить скрипт маршрутизации**.
 
+## Автозапуск прокси при старте
+
+`V2RAYA_AUTO_START_POLICY` (`default`, `recover`, `always`, `off`), `V2RAYA_AUTO_START_DELAY`, `V2RAYA_AUTO_START_MAX_RETRIES`, `V2RAYA_AUTO_START_RETRY_INTERVAL`, `V2RAYA_AUTO_START_RETRY_BACKOFF` и `V2RAYA_AUTO_START_MAX_DURATION` задают начальные сохранённые параметры автозапуска в `v2raya.db`. После изменения и сохранения на странице **Настройки** при последующих перезапусках приоритет имеют значения из базы данных.
+
 ## Каталоги
 
 | Что                                        | Где                                                                                                                                                                                                                                                              |

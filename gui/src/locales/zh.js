@@ -1,4 +1,27 @@
 export default {
+  autoStart: {
+    title: "开机自动启动代理",
+    hint: "控制 v2rayA 启动时的有限代理自启行为。配置持久化保存到数据库；未在页面修改前，会读取 V2RAYA_AUTO_START_* 环境变量作为初始值。",
+    policy: "启动策略",
+    policies: {
+      default: "默认（上次正常运行时恢复）",
+      recover: "故障恢复（崩溃后也恢复，保留手动停止）",
+      always: "始终启动（已选节点时启动即拉起）",
+      off: "关闭（启动时不自动拉起）",
+    },
+    delay: "初始延迟（秒）",
+    delayHint:
+      "首次尝试启动前的等待时间（0–600 秒），用于等待宿主机网络和防火墙就绪。",
+    maxRetries: "最大重试次数",
+    maxRetriesHint: "启动遇瞬态失败后的重试上限（0–20；0 表示不重试）。",
+    retryInterval: "重试间隔（秒）",
+    retryIntervalHint: "失败后下次重试的基础等待时间（1–300 秒）。",
+    retryBackoff: "指数退避",
+    retryBackoffHint: "每次重试失败后等待时间翻倍，最高不超过 120 秒。",
+    maxDuration: "最大重试总时长（秒）",
+    maxDurationHint: "启动重试窗口的总时长上限（0–3600 秒；0 表示不限制）。",
+    rangeError: "请输入 {min} 到 {max} 之间的整数。",
+  },
   nodeProbe: {
     mode: "节点检查模式",
     server: "连接服务器",

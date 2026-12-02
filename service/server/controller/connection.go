@@ -10,6 +10,7 @@ import (
 )
 
 func PostConnection(ctx *gin.Context) {
+	service.CancelStartupAutoStart()
 	release, ok := beginMutation(ctx)
 	if !ok {
 		return
@@ -32,6 +33,7 @@ func PostConnection(ctx *gin.Context) {
 }
 
 func DeleteConnection(ctx *gin.Context) {
+	service.CancelStartupAutoStart()
 	release, ok := beginMutation(ctx)
 	if !ok {
 		return
@@ -53,6 +55,7 @@ func DeleteConnection(ctx *gin.Context) {
 }
 
 func beginCoreControl(ctx *gin.Context) (func(), bool) {
+	service.CancelStartupAutoStart()
 	finish, ok := interruptHTTPTests(ctx.Request.Context())
 	if !ok {
 		return nil, false

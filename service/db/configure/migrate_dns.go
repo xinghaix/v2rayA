@@ -97,6 +97,13 @@ func MigrateSetting(setting *Setting) {
 		setting.DnsCacheMaxTTL = 86400
 	}
 
+	if setting.AutoStartPolicy == "" {
+		setting.AutoStartPolicy = AutoStartPolicyDefault
+	}
+	if setting.AutoStartRetryInterval == 0 {
+		setting.AutoStartRetryInterval = DefaultAutoStartRetryInterval
+	}
+
 	// 布尔字段默认值处理 —— 注意：
 	// common.FillEmpty 跳过布尔字段，所以旧配置中缺失的布尔字段会保持 false。
 	// 这里不强制设置为 true，而是由调用方（如 GetSettingNotNil）根据

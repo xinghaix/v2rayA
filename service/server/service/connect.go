@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/v2rayA/v2rayA/common"
@@ -11,11 +12,15 @@ import (
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
+var ErrAssetsMissing = errors.New("geoip.dat or geosite.dat is missing")
+
 func StopV2ray() (err error) {
+	CancelStartupAutoStart()
 	v2ray.ProcessManager.Stop(true)
 	return nil
 }
-func StartV2ray() (err error) {
+
+func startV2rayCore() (err error) {
 	if err = checkSupport(nil); err != nil {
 		return err
 	}
@@ -33,7 +38,13 @@ func StartV2ray() (err error) {
 	return v2ray.UpdateV2RayConfig()
 }
 
+func StartV2ray() (err error) {
+	CancelStartupAutoStart()
+	return startV2rayCore()
+}
+
 func Disconnect(which configure.NodeRef, clearOutbound bool) (err error) {
+	CancelStartupAutoStart()
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("failed to disconnect: %w", err)
@@ -65,7 +76,7 @@ func Disconnect(which configure.NodeRef, clearOutbound bool) (err error) {
 
 func checkAssetsExist(setting *configure.Setting) error {
 	if !asset.DoesV2rayAssetExist("geoip.dat") || !asset.DoesV2rayAssetExist("geosite.dat") {
-		return fmt.Errorf("geoip.dat or geosite.dat is missing from %s; put the files there or set --v2ray-assetsdir", asset.GetV2rayLocationAssetOverride())
+		return fmt.Errorf("%w from %s; put the files there or set --v2ray-assetsdir", ErrAssetsMissing, asset.GetV2rayLocationAssetOverride())
 	}
 	if setting.RulePortMode == configure.GfwlistMode || setting.Transparent == configure.TransparentGfwlist {
 		if !asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") {
@@ -86,6 +97,7 @@ func checkSupport(toAppend []*configure.NodeRef) (err error) {
 }
 
 func Connect(which *configure.NodeRef) (err error) {
+	CancelStartupAutoStart()
 	log.Trace("Connect: begin")
 	defer log.Trace("Connect: done")
 	defer func() {

@@ -49,6 +49,14 @@ type Setting struct {
 	DnsCacheMaxTTL   int  `json:"dnsCacheMaxTTL"`   // 最大 TTL，默认 86400
 	DnsPrefetch      bool `json:"dnsPrefetch"`      // 启用预取，默认 true
 	DnsNegativeCache bool `json:"dnsNegativeCache"` // 启用负缓存，默认 true
+
+	// Startup proxy auto-start configuration
+	AutoStartPolicy        AutoStartPolicy `json:"autoStartPolicy"`
+	AutoStartDelay         int             `json:"autoStartDelay"`
+	AutoStartMaxRetries    int             `json:"autoStartMaxRetries"`
+	AutoStartRetryInterval int             `json:"autoStartRetryInterval"`
+	AutoStartRetryBackoff  bool            `json:"autoStartRetryBackoff"`
+	AutoStartMaxDuration   int             `json:"autoStartMaxDuration"`
 }
 
 func NewSetting() (setting *Setting) {
@@ -79,6 +87,13 @@ func NewSetting() (setting *Setting) {
 		DnsCacheMaxTTL:   86400,
 		DnsPrefetch:      true,
 		DnsNegativeCache: true,
+
+		AutoStartPolicy:        AutoStartPolicyDefault,
+		AutoStartDelay:         0,
+		AutoStartMaxRetries:    0,
+		AutoStartRetryInterval: DefaultAutoStartRetryInterval,
+		AutoStartRetryBackoff:  true,
+		AutoStartMaxDuration:   DefaultAutoStartMaxDuration,
 	}
 }
 

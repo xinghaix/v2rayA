@@ -52,6 +52,12 @@ const loaded: Setting = {
   routeOnly: true,
   muxOn: "yes",
   mux: 8,
+  autoStartPolicy: "default",
+  autoStartDelay: 0,
+  autoStartMaxRetries: 0,
+  autoStartRetryInterval: 5,
+  autoStartRetryBackoff: true,
+  autoStartMaxDuration: 120,
 };
 
 let wrapper: VueWrapper;
@@ -265,6 +271,55 @@ describe("settings list", () => {
     expect(wrapper.text()).toContain("Local: 2026-09-16 (geosite)");
     expect(wrapper.text()).not.toContain(
       "Based on modified time of file which sometimes is after latest version online.",
+    );
+  });
+
+  test("configures bounded startup auto-start policies and validates bounds", async () => {
+    await mountPage();
+    expect(
+      wrapper.find('input[aria-label="Retry interval (s)"]').exists(),
+    ).toBe(false);
+    await choose(
+      "Startup policy",
+      "Recover (also after crash; keep manual stop)",
+    );
+    await wrapper.get('input[aria-label="Initial delay (s)"]').setValue("15");
+    await wrapper.get('input[aria-label="Max retries"]').setValue("4");
+    await flushPromises();
+    expect(
+      wrapper.find('input[aria-label="Retry interval (s)"]').exists(),
+    ).toBe(true);
+    await wrapper.get('input[aria-label="Retry interval (s)"]').setValue("10");
+    await toggle("Exponential backoff", false);
+    await wrapper
+      .get('input[aria-label="Max retry duration (s)"]')
+      .setValue("240");
+    await wrapper.get('button[type="submit"]').trigger("click");
+    await flushPromises();
+    expect(putSetting).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        autoStartPolicy: "recover",
+        autoStartDelay: 15,
+        autoStartMaxRetries: 4,
+        autoStartRetryInterval: 10,
+        autoStartRetryBackoff: false,
+        autoStartMaxDuration: 240,
+      }),
+      { signal: expect.any(AbortSignal) },
+    );
+
+    vi.mocked(putSetting).mockClear();
+    await wrapper.get('input[aria-label="Max retries"]').setValue("25");
+    await wrapper.get('button[type="submit"]').trigger("click");
+    await flushPromises();
+    expect(putSetting).not.toHaveBeenCalled();
+
+    await choose("Startup policy", "Off (never auto-start on boot)");
+    expect(wrapper.find('input[aria-label="Initial delay (s)"]').exists()).toBe(
+      false,
+    );
+    expect(wrapper.find('input[aria-label="Max retries"]').exists()).toBe(
+      false,
     );
   });
 });

@@ -6,6 +6,10 @@ Every flag has an environment variable of the same name: `--log-level` is `V2RAY
 
 `--transparent-hook` names an executable that runs before and after the transparent proxy is set up and torn down, with `--transparent-type=<redirect|tproxy|tun|system_proxy>`, `--stage=<pre-start|post-start|pre-stop|post-stop>` and `--v2raya-confdir=<directory>` as arguments. `--core-hook` runs before and after the core starts and stops, with `--stage` and `--v2raya-confdir`. The route scripts for `tun` with **Auto Route** off are a separate setting, **Configure Route Script**.
 
+## Startup auto-start
+
+`V2RAYA_AUTO_START_POLICY` (`default`, `recover`, `always`, `off`), `V2RAYA_AUTO_START_DELAY`, `V2RAYA_AUTO_START_MAX_RETRIES`, `V2RAYA_AUTO_START_RETRY_INTERVAL`, `V2RAYA_AUTO_START_RETRY_BACKOFF` and `V2RAYA_AUTO_START_MAX_DURATION` seed the persisted startup auto-start settings in `v2raya.db`. Once changed and saved in the **Settings** page, the persisted database values take precedence over environment variables on later restarts.
+
 ## Directories
 
 | What                                   | Where                                                                                                                                                                                                                                                         |

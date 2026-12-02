@@ -100,6 +100,12 @@ export type Setting = Record<string, unknown> & {
    */
   dnsMode?: string;
   dnsHijack?: string;
+  autoStartPolicy?: string;
+  autoStartDelay?: number;
+  autoStartMaxRetries?: number;
+  autoStartRetryInterval?: number;
+  autoStartRetryBackoff?: boolean;
+  autoStartMaxDuration?: number;
 };
 
 /** GET /setting */

@@ -144,6 +144,14 @@ func initConfigure() {
 		configure.SetTproxyWhiteIpGroups([]string{"PRIVATE"}, []string{})
 	}
 
+	if autoStartEnv, err := conf.ParseAutoStartEnv(conf.GetEnvironmentConfig()); err != nil {
+		log.Warn("invalid auto-start env config: %v", err)
+	} else if seeded, err := configure.SeedAutoStartFromEnv(autoStartEnv); err != nil {
+		log.Warn("seed auto-start config from env: %v", err)
+	} else if seeded {
+		log.Info("seeded persistent startup auto-start settings from environment")
+	}
+
 	// check if config.json exists
 	if _, err := os.Stat(asset.GetV2rayConfigPath()); err != nil {
 		// if not exists, create one. This mostly happens when mounting a volume in docker mode and it covers /etc/v2ray.

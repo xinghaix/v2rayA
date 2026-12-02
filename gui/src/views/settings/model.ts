@@ -42,6 +42,12 @@ export const defaultForm = () => ({
   routeOnly: false,
   muxOn: "no",
   mux: 8,
+  autoStartPolicy: "default",
+  autoStartDelay: 0,
+  autoStartMaxRetries: 0,
+  autoStartRetryInterval: 5,
+  autoStartRetryBackoff: true,
+  autoStartMaxDuration: 120,
 });
 export type SettingForm = ReturnType<typeof defaultForm>;
 
@@ -54,6 +60,10 @@ export function toRequest(form: SettingForm): Setting {
       String(form.subscriptionAutoUpdateIntervalHour),
     ),
     mux: parseInt(String(form.mux)),
+    autoStartDelay: parseInt(String(form.autoStartDelay)),
+    autoStartMaxRetries: parseInt(String(form.autoStartMaxRetries)),
+    autoStartRetryInterval: parseInt(String(form.autoStartRetryInterval)),
+    autoStartMaxDuration: parseInt(String(form.autoStartMaxDuration)),
   } as Setting;
 }
 

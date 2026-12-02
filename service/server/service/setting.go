@@ -29,6 +29,9 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 	if err := ValidateNodeProbe(setting.NodeProbeMode, setting.NodeProbeURL); err != nil {
 		return err
 	}
+	if err := configure.ValidateAutoStartSetting(setting); err != nil {
+		return err
+	}
 	if setting.LogLevel == "" {
 		setting.LogLevel = conf.GetEnvironmentConfig().LogLevel
 	}
@@ -45,9 +48,13 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 		}
 	}
 	var previous *configure.Setting
+	var autoStartChanged bool
+	var prevAutoStartUserModified bool
 	sideEffectsRestored := true
 	err = ApplyCoreConfig(func() func() error {
 		previous = configure.GetSettingNotNil()
+		autoStartChanged = configure.AutoStartChanged(previous, setting)
+		prevAutoStartUserModified = configure.GetAutoStartUserModified()
 		return func() error {
 			log.SetLogLevel(previous.LogLevel)
 			if ipForwardChanged {
@@ -56,11 +63,22 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 					log.Warn("UpdateSetting: failed to restore ip forwarding: %v", e)
 				}
 			}
+			if autoStartChanged {
+				_ = configure.SetAutoStartUserModified(prevAutoStartUserModified)
+			}
 			return configure.SetSetting(previous)
 		}
 	}, func() error {
 		if e := configure.SetSetting(setting); e != nil {
 			return e
+		}
+		if autoStartChanged {
+			if e := configure.SetAutoStartUserModified(true); e != nil {
+				log.Warn("UpdateSetting: failed to mark auto-start as user modified: %v", e)
+			}
+			if configure.ResolveAutoStartPolicy(setting) == configure.AutoStartPolicyOff {
+				CancelStartupAutoStart()
+			}
 		}
 		log.SetLogLevel(setting.LogLevel)
 		return nil

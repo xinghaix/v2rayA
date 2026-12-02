@@ -6,6 +6,10 @@
 
 `--transparent-hook` فایل اجرایی‌ای را مشخص می‌کند که پیش و پس از راه‌اندازی و برچیدن پروکسی شفاف، با آرگومان‌های `--transparent-type=<redirect|tproxy|tun|system_proxy>`، `--stage=<pre-start|post-start|pre-stop|post-stop>` و `--v2raya-confdir=<directory>` اجرا می‌شود. `--core-hook` پیش و پس از راه‌اندازی و توقف هسته، با `--stage` و `--v2raya-confdir` اجرا می‌شود. اسکریپت‌های مسیریابی `tun` در حالت خاموش بودن **مسیریابی خودکار**، تنظیم جداگانه‌ای دارند: **پیکربندی اسکریپت مسیریابی**.
 
+## شروع خودکار هنگام راه‌اندازی
+
+متغیرهای `V2RAYA_AUTO_START_POLICY` (`default`، `recover`، `always`، `off`)، `V2RAYA_AUTO_START_DELAY`، `V2RAYA_AUTO_START_MAX_RETRIES`، `V2RAYA_AUTO_START_RETRY_INTERVAL`، `V2RAYA_AUTO_START_RETRY_BACKOFF` و `V2RAYA_AUTO_START_MAX_DURATION` مقادیر اولیهٔ شروع خودکار را در `v2raya.db` ذخیره می‌کنند. پس از ویرایش و ذخیره در صفحهٔ **تنظیمات**، مقادیر ذخیره‌شده در پایگاه داده در راه‌اندازی‌های بعدی اولویت دارند.
+
 ## پوشه‌ها
 
 | مورد                                         | محل                                                                                                                                                                                                                                                            |

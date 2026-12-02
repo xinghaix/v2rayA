@@ -180,6 +180,23 @@ const localVersionDisplay = computed(() => {
 });
 const positive = (v: unknown) =>
   Number(v) >= 1 || t("configureServer.required");
+const autoStartPolicies = computed(() => [
+  { value: "default", title: t("autoStart.policies.default") },
+  { value: "recover", title: t("autoStart.policies.recover") },
+  { value: "always", title: t("autoStart.policies.always") },
+  { value: "off", title: t("autoStart.policies.off") },
+]);
+function intRange(min: number, max: number) {
+  return (v: unknown) => {
+    if (v === "" || v === null || v === undefined)
+      return t("autoStart.rangeError", { min, max });
+    const n = Number(v);
+    return (
+      (Number.isInteger(n) && n >= min && n <= max) ||
+      t("autoStart.rangeError", { min, max })
+    );
+  };
+}
 
 // ---- the dialogs -----------------------------------------------------------------
 
@@ -463,6 +480,96 @@ defineExpose({ sync: () => settings.load() });
               hide-details="auto"
             />
           </SettingRow>
+        </v-expand-transition>
+      </v-list>
+
+      <v-list class="mb-4" bg-color="surface-container-low" rounded="xl">
+        <v-list-subheader>{{ t("autoStart.title") }}</v-list-subheader>
+        <p class="px-4 pb-2 md3-body-medium text-on-surface-variant">
+          {{ t("autoStart.hint") }}
+        </p>
+        <SettingChoice
+          v-model="form.autoStartPolicy"
+          :title="t('autoStart.policy')"
+          :items="autoStartPolicies"
+        />
+        <v-expand-transition>
+          <div v-if="form.autoStartPolicy !== 'off'">
+            <SettingRow
+              :title="t('autoStart.delay')"
+              :hint="t('autoStart.delayHint')"
+            >
+              <v-text-field
+                v-model="form.autoStartDelay"
+                class="settings__number"
+                type="number"
+                min="0"
+                max="600"
+                :rules="[intRange(0, 600)]"
+                :aria-label="t('autoStart.delay')"
+                hide-details="auto"
+              />
+            </SettingRow>
+            <SettingRow
+              :title="t('autoStart.maxRetries')"
+              :hint="t('autoStart.maxRetriesHint')"
+            >
+              <v-text-field
+                v-model="form.autoStartMaxRetries"
+                class="settings__number"
+                type="number"
+                min="0"
+                max="20"
+                :rules="[intRange(0, 20)]"
+                :aria-label="t('autoStart.maxRetries')"
+                hide-details="auto"
+              />
+            </SettingRow>
+            <v-expand-transition>
+              <div v-if="Number(form.autoStartMaxRetries) > 0">
+                <SettingRow
+                  :title="t('autoStart.retryInterval')"
+                  :hint="t('autoStart.retryIntervalHint')"
+                >
+                  <v-text-field
+                    v-model="form.autoStartRetryInterval"
+                    class="settings__number"
+                    type="number"
+                    min="1"
+                    max="300"
+                    :rules="[intRange(1, 300)]"
+                    :aria-label="t('autoStart.retryInterval')"
+                    hide-details="auto"
+                  />
+                </SettingRow>
+                <SettingRow
+                  :title="t('autoStart.retryBackoff')"
+                  :hint="t('autoStart.retryBackoffHint')"
+                >
+                  <v-switch
+                    v-model="form.autoStartRetryBackoff"
+                    :aria-label="t('autoStart.retryBackoff')"
+                    hide-details
+                  />
+                </SettingRow>
+              </div>
+            </v-expand-transition>
+            <SettingRow
+              :title="t('autoStart.maxDuration')"
+              :hint="t('autoStart.maxDurationHint')"
+            >
+              <v-text-field
+                v-model="form.autoStartMaxDuration"
+                class="settings__number"
+                type="number"
+                min="0"
+                max="3600"
+                :rules="[intRange(0, 3600)]"
+                :aria-label="t('autoStart.maxDuration')"
+                hide-details="auto"
+              />
+            </SettingRow>
+          </div>
         </v-expand-transition>
       </v-list>
 

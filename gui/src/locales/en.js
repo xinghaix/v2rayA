@@ -1,4 +1,30 @@
 export default {
+  autoStart: {
+    title: "Startup auto-start",
+    hint: "Controls bounded proxy startup when v2rayA starts. Values are saved in the database; V2RAYA_AUTO_START_* environment variables act as initial defaults until changed here.",
+    policy: "Startup policy",
+    policies: {
+      default: "Default (restore if running before exit)",
+      recover: "Recover (also after crash; keep manual stop)",
+      always: "Always (start whenever a node is selected)",
+      off: "Off (never auto-start on boot)",
+    },
+    delay: "Initial delay (s)",
+    delayHint:
+      "Wait before the first startup attempt (0–600s) so host networking and firewall rules settle.",
+    maxRetries: "Max retries",
+    maxRetriesHint:
+      "Retries after a transient startup failure (0–20; 0 disables retries).",
+    retryInterval: "Retry interval (s)",
+    retryIntervalHint: "Base delay before the next retry (1–300s).",
+    retryBackoff: "Exponential backoff",
+    retryBackoffHint:
+      "Double the wait after each failed retry, capped at 120s.",
+    maxDuration: "Max retry duration (s)",
+    maxDurationHint:
+      "Time limit for the startup retry window (0–3600s; 0 for unlimited).",
+    rangeError: "Enter an integer between {min} and {max}.",
+  },
   nodeProbe: {
     mode: "Node check mode",
     server: "To server",

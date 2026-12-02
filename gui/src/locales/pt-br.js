@@ -1,4 +1,30 @@
 export default {
+  autoStart: {
+    title: "Inicialização automática do proxy",
+    hint: "Controla a inicialização limitada do proxy quando o v2rayA inicia. Os valores são salvos no banco de dados; as variáveis V2RAYA_AUTO_START_* servem como padrão inicial até serem alteradas aqui.",
+    policy: "Política de inicialização",
+    policies: {
+      default: "Padrão (restaurar se estava em execução ao sair)",
+      recover: "Recuperar (também após falha; manter parada manual)",
+      always: "Sempre (iniciar sempre que houver um nó selecionado)",
+      off: "Desligado (nunca iniciar automaticamente)",
+    },
+    delay: "Atraso inicial (s)",
+    delayHint:
+      "Aguarda antes da primeira tentativa (0–600s) para a rede e o firewall do host ficarem prontos.",
+    maxRetries: "Máximo de tentativas",
+    maxRetriesHint:
+      "Repetições após falha temporária na inicialização (0–20; 0 desativa repetições).",
+    retryInterval: "Intervalo de repetição (s)",
+    retryIntervalHint: "Espera base antes da próxima tentativa (1–300s).",
+    retryBackoff: "Backoff exponencial",
+    retryBackoffHint:
+      "Dobra a espera após cada tentativa falha, limitado a 120s.",
+    maxDuration: "Duração máxima de tentativas (s)",
+    maxDurationHint:
+      "Limite de tempo da janela de tentativas (0–3600s; 0 para ilimitado).",
+    rangeError: "Insira um número inteiro entre {min} e {max}.",
+  },
   nodeProbe: {
     mode: "Modo de verificação dos nós",
     server: "Até o servidor",

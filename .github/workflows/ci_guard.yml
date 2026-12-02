@@ -57,6 +57,9 @@ jobs:
             service/go.sum
       - name: Build, vet, and test service
         working-directory: service
+        env:
+          # Prevent host nftables detection on ubuntu-latest from rewriting legacy iptables commands in upstream unit tests.
+          V2RAYA_NFTABLES_SUPPORT: "off"
         run: |
           go build ./...
           go vet ./...

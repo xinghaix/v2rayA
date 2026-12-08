@@ -122,6 +122,12 @@ func GetV2rayLocationAsset(filename string) (string, error) {
 		return searchPaths[0], nil
 	} else {
 		if runtime.GOOS != "windows" {
+			// A regular file in the configuration directory is a persisted
+			// copy (for example inside Docker's /etc/v2raya volume) and takes
+			// precedence over image or system data directories.
+			if configAsset, ok := persistedConfigAsset(filename); ok {
+				return linkAsset(configAsset, filepath.Join(runtimeAssetDir(), filename))
+			}
 			// search XDG data directories on non windows platform
 			// symlink all assets into XDG_RUNTIME_DIR so xray-core can find them
 			relpath := filepath.Join(folder, filename)
@@ -152,6 +158,120 @@ func linkAsset(source, link string) (string, error) {
 		return "", err
 	}
 	return source, nil
+}
+
+// persistedConfigAsset returns the file inside the configuration directory
+// when it is a regular file rather than a symlink created by linkAsset.
+func persistedConfigAsset(filename string) (string, bool) {
+	cfgDir := conf.GetEnvironmentConfig().Config
+	if cfgDir == "" {
+		return "", false
+	}
+	p := filepath.Join(cfgDir, filename)
+	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
+		return p, true
+	}
+	return "", false
+}
+
+// V2rayAssetWritePath returns the persistent destination for a downloaded
+// asset without creating directories.
+func V2rayAssetWritePath(filename string) string {
+	if location := os.Getenv("XRAY_LOCATION_ASSET"); location != "" {
+		return filepath.Join(location, filename)
+	}
+	cfgDir := conf.GetEnvironmentConfig().Config
+	if cfgDir == "" {
+		return ""
+	}
+	return filepath.Join(cfgDir, filename)
+}
+
+// GetV2rayAssetWritePath returns the persistent destination for downloading or
+// updating an asset file so updates survive container upgrades instead of
+// overwriting image-bundled files under /usr/share.
+func GetV2rayAssetWritePath(filename string) (string, error) {
+	target := V2rayAssetWritePath(filename)
+	if target == "" {
+		return GetV2rayLocationAsset(filename)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// RefreshRuntimeAsset updates the symlink inside the core asset directory
+// after a downloaded asset is installed or removed.
+func RefreshRuntimeAsset(filename string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	assetDir := os.Getenv("XRAY_LOCATION_ASSET")
+	if assetDir == "" {
+		assetDir = GetV2rayLocationAssetOverride()
+	}
+	if assetDir == "" {
+		return
+	}
+	target := filepath.Join(assetDir, filename)
+	if fi, err := os.Lstat(target); err == nil {
+		if fi.Mode().IsRegular() {
+			return
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(target)
+		}
+	}
+	if source := findAssetOutsideDir(filename, assetDir); source != "" {
+		if err := os.MkdirAll(assetDir, 0755); err == nil {
+			_ = os.Symlink(source, target)
+		}
+	}
+}
+
+// HasPersistedAsset reports whether filename exists as a regular file at its
+// persistent write destination rather than a symlink to a built-in copy.
+func HasPersistedAsset(filename string) bool {
+	p := V2rayAssetWritePath(filename)
+	if p == "" {
+		return false
+	}
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// HasBuiltinAsset reports whether a fallback copy of filename exists outside
+// the persistent write directory that GetV2rayLocationAsset will resolve to
+// if the persisted copy is removed.
+func HasBuiltinAsset(filename string) bool {
+	if runtime.GOOS == "windows" {
+		return false
+	}
+	writePath := V2rayAssetWritePath(filename)
+	if writePath == "" {
+		return false
+	}
+	writeDir := filepath.Clean(filepath.Dir(writePath))
+	var candidates []string
+	if os.Getenv("XRAY_LOCATION_ASSET") == "" {
+		if p, err := xdg.SearchDataFile(filepath.Join("v2raya", filename)); err == nil {
+			candidates = append(candidates, p)
+		}
+	}
+	candidates = append(candidates,
+		filepath.Join("/usr/local/share", "v2raya", filename),
+		filepath.Join("/usr/share", "v2raya", filename),
+	)
+	for _, c := range candidates {
+		if filepath.Clean(filepath.Dir(c)) == writeDir {
+			continue
+		}
+		if _, err := os.Stat(c); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // coreAssets are the files v2raya_core itself loads by name; it is given
@@ -195,6 +315,9 @@ func EnsureCoreAssets(assetDir string) {
 // directories a distribution package installs into.
 func findAssetOutsideDir(name string, assetDir string) string {
 	var candidates []string
+	if p, ok := persistedConfigAsset(name); ok {
+		candidates = append(candidates, p)
+	}
 	if p, err := xdg.SearchDataFile(filepath.Join("v2raya", name)); err == nil {
 		candidates = append(candidates, p)
 	}
@@ -232,6 +355,15 @@ func GFWListMissingError() error {
 
 func GetGFWListModTime() (time.Time, error) {
 	fullpath, err := GetV2rayLocationAsset("LoyalsoldierSite.dat")
+	if err != nil {
+		return time.Now(), err
+	}
+	return files.GetFileModTime(fullpath)
+}
+
+// GetGeoIPModTime returns the modification time of the GeoIP database.
+func GetGeoIPModTime() (time.Time, error) {
+	fullpath, err := GetV2rayLocationAsset("geoip.dat")
 	if err != nil {
 		return time.Now(), err
 	}
@@ -316,6 +448,11 @@ func download(c *http.Client, url string, to string) (err error) {
 			"host":   host,
 			"status": status,
 		})
+	}
+	if lm := resp.Header.Get("Last-Modified"); lm != "" {
+		if t, parseErr := http.ParseTime(lm); parseErr == nil && t.Year() >= 2000 {
+			_ = os.Chtimes(to, t, t)
+		}
 	}
 	return nil
 }

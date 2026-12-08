@@ -15,7 +15,7 @@ func initUpdatingTicker() {
 	conf.TickerUpdateGFWList = time.NewTicker(24 * time.Hour * 365 * 100)
 	go func() {
 		for range conf.TickerUpdateGFWList.C {
-			version, err := dat.CheckAndUpdateGFWList("")
+			version, err := dat.CheckAndUpdateGFWList(configure.GetGFWListCustomLink())
 			switch {
 			case errors.Is(err, dat.ErrGFWListUpToDate):
 				log.Info("[AutoUpdate] GFWList is already at %v", version)
@@ -45,6 +45,7 @@ func initUpdatingTicker() {
 			}
 		}
 	}()
+	startGeoAssetsAutoUpdater()
 }
 
 func checkUpdate() {
@@ -64,7 +65,7 @@ func checkUpdate() {
 		case configure.GfwlistMode:
 			go func() {
 				/* Update LoyalsoldierSite.dat */
-				localGFWListVersion, err := dat.CheckAndUpdateGFWList("")
+				localGFWListVersion, err := dat.CheckAndUpdateGFWList(configure.GetGFWListCustomLink())
 				if errors.Is(err, dat.ErrGFWListUpToDate) {
 					log.Info("PAC file is already at %v", localGFWListVersion)
 					return

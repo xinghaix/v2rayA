@@ -759,11 +759,44 @@ export default {
       "Please note: Wrong file may cause service startup failure. If the service cannot be started after downloading, you can click the Delete GFWList button",
     ],
     formName: "Custom Download Link",
+    linkHint:
+      "Leave empty for the default GitHub source; saved links persist and are used for auto-updates",
+    saveLink: "Save Link Only",
+    linkSaved: "Custom download link saved",
+    linkCleared:
+      "Custom download link cleared; the default GitHub source will be used",
+    linkSaveFailed: "Failed to save custom download link: {message}",
     wrongCustomLink:
       "The custom download link must start with http:// or https://",
     updated: "GFWList updated",
     saveFailed: "Failed to update GFWList: {message}",
     alreadyUpToDate: "GFWList is already the latest version ({version})",
+  },
+  geoAssets: {
+    title: "GeoIP & GeoSite Databases",
+    subtitle: "Custom download links, persistent storage, and auto-updates",
+    urlLabel: "Custom Download Link",
+    urlHint:
+      "Leave empty for the default GitHub source; saved links persist and are used for auto-updates",
+    autoUpdate: "Automatically Update",
+    updateWhenStart: "Update When Service Starts",
+    updateAtIntervals: "Update Regularly (Unit: hour)",
+    intervalHours: "Update interval (hours)",
+    sourcePersisted: "Persisted custom file",
+    sourceBuiltin: "Built-in default",
+    fallbackNote:
+      "Downloaded files are validated and persisted in the configuration directory. If any update or reload fails, the previous working local or built-in file is kept automatically.",
+    resetBuiltin: "Reset to Built-in",
+    saveConfig: "Save Settings",
+    wrongCustomLink:
+      "The custom download link must start with http:// or https://",
+    invalidInterval: "Update interval must be an integer between 1 and 8760",
+    saved: "{file} settings saved",
+    saveFailed: "Failed to save {file} settings: {message}",
+    updated: "{file} updated",
+    updateFailed: "Failed to update {file}: {message}",
+    resetDone: "{file} reset to built-in copy",
+    resetFailed: "Failed to reset {file}: {message}",
   },
   tun: {
     routeScript: {

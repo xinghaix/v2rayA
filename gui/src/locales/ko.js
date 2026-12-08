@@ -750,11 +750,44 @@ export default {
       "주의: 잘못된 파일은 서비스 시작 실패를 일으킬 수 있습니다. 다운로드 후 서비스를 시작할 수 없으면 GFWList 삭제 버튼을 클릭하세요",
     ],
     formName: "사용자 지정 다운로드 링크",
+    linkHint:
+      "비워 두면 기본 GitHub 소스를 사용합니다. 저장된 링크는 유지되며 자동 업데이트에도 사용됩니다",
+    saveLink: "링크만 저장",
+    linkSaved: "사용자 지정 다운로드 링크가 저장되었습니다",
+    linkCleared:
+      "사용자 지정 다운로드 링크가 지워졌습니다. 기본 GitHub 소스를 사용합니다",
+    linkSaveFailed: "사용자 지정 다운로드 링크 저장 실패: {message}",
     wrongCustomLink:
       "사용자 지정 다운로드 링크는 http:// 또는 https://로 시작해야 합니다",
     updated: "GFWList 업데이트됨",
     saveFailed: "GFWList 업데이트 실패: {message}",
     alreadyUpToDate: "GFWList는 이미 최신 버전입니다({version})",
+  },
+  geoAssets: {
+    title: "GeoIP / GeoSite 규칙 데이터베이스",
+    subtitle: "사용자 지정 다운로드 링크, 영구 저장 및 자동 업데이트",
+    urlLabel: "사용자 지정 다운로드 링크",
+    urlHint:
+      "비워 두면 기본 GitHub 소스를 사용합니다. 저장된 링크는 유지되며 자동 업데이트에도 사용됩니다",
+    autoUpdate: "자동 업데이트",
+    updateWhenStart: "서비스 시작 시 업데이트",
+    updateAtIntervals: "정기적으로 업데이트(단위: 시간)",
+    intervalHours: "업데이트 간격(시간)",
+    sourcePersisted: "영구 저장된 사용자 지정 파일",
+    sourceBuiltin: "내장 기본값",
+    fallbackNote:
+      "다운로드한 파일은 검증 후 설정 디렉터리에 영구 저장됩니다. 업데이트나 코어 재시작에 실패하더라도 기존 정상 파일 또는 내장 파일이 자동으로 유지됩니다.",
+    resetBuiltin: "내장 기본값으로 복원",
+    saveConfig: "설정만 저장",
+    wrongCustomLink:
+      "사용자 지정 다운로드 링크는 http:// 또는 https://로 시작해야 합니다",
+    invalidInterval: "업데이트 간격은 1에서 8760 사이의 정수여야 합니다",
+    saved: "{file} 설정이 저장되었습니다",
+    saveFailed: "{file} 설정 저장 실패: {message}",
+    updated: "{file} 업데이트됨",
+    updateFailed: "{file} 업데이트 실패: {message}",
+    resetDone: "{file}을(를) 내장 파일로 복원했습니다",
+    resetFailed: "{file} 복원 실패: {message}",
   },
   tun: {
     routeScript: {

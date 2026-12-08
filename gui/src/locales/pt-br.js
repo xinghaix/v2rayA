@@ -769,11 +769,47 @@ export default {
       "Atenção: um arquivo incorreto pode impedir a inicialização do serviço. Se o serviço não iniciar após o download, clique no botão Excluir GFWList.",
     ],
     formName: "Link de download personalizado",
+    linkHint:
+      "Deixe vazio para usar a fonte padrão do GitHub; links salvos persistem e são usados nas atualizações automáticas",
+    saveLink: "Salvar apenas o link",
+    linkSaved: "Link de download personalizado salvo",
+    linkCleared:
+      "Link de download personalizado limpo; a fonte padrão do GitHub será usada",
+    linkSaveFailed:
+      "Falha ao salvar o link de download personalizado: {message}",
     wrongCustomLink:
       "O link de download personalizado deve começar com http:// ou https://",
     updated: "GFWList atualizada",
     saveFailed: "Falha ao atualizar a GFWList: {message}",
     alreadyUpToDate: "A GFWList já está na versão mais recente ({version})",
+  },
+  geoAssets: {
+    title: "Bases de dados GeoIP e GeoSite",
+    subtitle:
+      "Links personalizados, armazenamento persistente e atualização automática",
+    urlLabel: "Link de download personalizado",
+    urlHint:
+      "Deixe vazio para usar a fonte padrão do GitHub; links salvos persistem e são usados nas atualizações automáticas",
+    autoUpdate: "Atualizar automaticamente",
+    updateWhenStart: "Atualizar ao iniciar o serviço",
+    updateAtIntervals: "Atualizar regularmente (unidade: hora)",
+    intervalHours: "Intervalo de atualização (horas)",
+    sourcePersisted: "Arquivo personalizado persistente",
+    sourceBuiltin: "Padrão integrado",
+    fallbackNote:
+      "Os arquivos baixados são validados e salvos no diretório de configuração. Se qualquer atualização ou recarga falhar, o arquivo local funcional anterior ou o integrado é mantido automaticamente.",
+    resetBuiltin: "Restaurar padrão",
+    saveConfig: "Salvar configurações",
+    wrongCustomLink:
+      "O link de download personalizado deve começar com http:// ou https://",
+    invalidInterval:
+      "O intervalo de atualização deve ser um número inteiro entre 1 e 8760",
+    saved: "Configurações de {file} salvas",
+    saveFailed: "Falha ao salvar configurações de {file}: {message}",
+    updated: "{file} atualizado",
+    updateFailed: "Falha ao atualizar {file}: {message}",
+    resetDone: "{file} restaurado para a cópia integrada",
+    resetFailed: "Falha ao restaurar {file}: {message}",
   },
   tun: {
     routeScript: {

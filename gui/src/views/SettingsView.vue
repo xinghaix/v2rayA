@@ -14,6 +14,7 @@ import DocsLink from "@/components/DocsLink.vue";
 import CustomInboundDialog from "@/dialogs/settings/CustomInbound.vue";
 import DnsDialog from "@/dialogs/settings/Dns.vue";
 import DomainsExcludedDialog from "@/dialogs/settings/DomainsExcluded.vue";
+import GeoAssetsDialog from "@/dialogs/settings/GeoAssets.vue";
 import GfwListDialog from "@/dialogs/settings/GfwList.vue";
 import PortsDialog from "@/dialogs/settings/Ports.vue";
 import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
@@ -208,6 +209,11 @@ async function openGfwList() {
   ).result;
   if (changed) settings.load().catch(() => {});
 }
+async function openGeoAssets() {
+  const changed = await open<boolean>(GeoAssetsDialog, {}, { width: 560 })
+    .result;
+  if (changed) settings.load().catch(() => {});
+}
 const openDomains = () => open(DomainsExcludedDialog, {}, { width: 520 });
 const openRoutingA = () => open(RoutingADialog, {}, { width: 960 });
 const openDns = () => open(DnsDialog, {}, { width: 640 });
@@ -388,6 +394,12 @@ defineExpose({ sync: () => settings.load() });
             </v-expand-transition>
           </div>
         </v-expand-transition>
+        <SettingRow
+          :title="t('geoAssets.title')"
+          :subtitle="t('geoAssets.subtitle')"
+          action
+          @click="openGeoAssets"
+        />
       </v-list>
 
       <v-list class="mb-4" bg-color="surface-container-low" rounded="xl">

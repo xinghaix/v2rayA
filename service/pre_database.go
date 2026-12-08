@@ -177,13 +177,21 @@ func initConfigure() {
 			})
 			go e.RunListener(l)
 			if !asset.DoesV2rayAssetExist("geoip.dat") {
-				err := dat.UpdateLocalGeoIP()
+				if customURL := configure.GetGeoAssetSource(dat.GeoAssetGeoIP).URL; customURL != "" {
+					_, err = dat.UpdateGeoAsset(dat.GeoAssetGeoIP, customURL)
+				} else {
+					err = dat.UpdateLocalGeoIP()
+				}
 				if err != nil {
 					log.Fatal("UpdateLocalGeoIP: %v", err)
 				}
 			}
 			if !asset.DoesV2rayAssetExist("geosite.dat") {
-				err = dat.UpdateLocalGeoSite()
+				if customURL := configure.GetGeoAssetSource(dat.GeoAssetGeoSite).URL; customURL != "" {
+					_, err = dat.UpdateGeoAsset(dat.GeoAssetGeoSite, customURL)
+				} else {
+					err = dat.UpdateLocalGeoSite()
+				}
 				if err != nil {
 					log.Fatal("UpdateLocalGeoSite: %v", err)
 				}

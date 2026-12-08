@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -162,17 +163,14 @@ func installGeoSiteFile(downloadedPath, targetPath string) error {
 }
 
 func UpdateLocalGFWListByCustomLink(downloadLink string) (localGFWListVersionAfterUpdate string, err error) {
-	pathSiteDat, err := asset.GetV2rayLocationAsset("LoyalsoldierSite.dat")
+	pathSiteDat, err := asset.GetV2rayAssetWritePath("LoyalsoldierSite.dat")
 	if err != nil {
 		return "", err
 	}
+	defer os.Remove(pathSiteDat + ".new")
 	if err = asset.Download(downloadLink, pathSiteDat+".new"); err != nil {
 		log.Warn("UpdateLocalGFWList: %v", err)
 		return "", err
-	}
-	gfwlist, err := GetRemoteGFWListUpdateTime(http.DefaultClient)
-	if err == nil {
-		_ = os.Chtimes(pathSiteDat+".new", gfwlist.UpdateTime, gfwlist.UpdateTime)
 	}
 	t, err := files.GetFileModTime(pathSiteDat + ".new")
 	if err != nil {
@@ -182,6 +180,7 @@ func UpdateLocalGFWListByCustomLink(downloadLink string) (localGFWListVersionAft
 	if err := installGeoSiteFile(pathSiteDat+".new", pathSiteDat); err != nil {
 		return "", err
 	}
+	asset.RefreshRuntimeAsset("LoyalsoldierSite.dat")
 	log.Info("download: %v -> SUCCESS\n", downloadLink)
 	return localGFWListVersionAfterUpdate, nil
 }
@@ -192,10 +191,11 @@ func UpdateLocalGFWList() (localGFWListVersionAfterUpdate string, err error) {
 	if err != nil {
 		return
 	}
-	pathSiteDat, err := asset.GetV2rayLocationAsset("LoyalsoldierSite.dat")
+	pathSiteDat, err := asset.GetV2rayAssetWritePath("LoyalsoldierSite.dat")
 	if err != nil {
 		return "", err
 	}
+	defer os.Remove(pathSiteDat + ".new")
 	u := fmt.Sprintf(`https://github.com/v2rayA/dist-v2ray-rules-dat/raw/%v/geosite.dat`, gfwlist.Tag)
 	if err = asset.Download(u, pathSiteDat+".new"); err != nil {
 		log.Warn("UpdateLocalGFWList: %v", err)
@@ -228,6 +228,7 @@ func UpdateLocalGFWList() (localGFWListVersionAfterUpdate string, err error) {
 	if err := os.Rename(pathSiteDat+".new", pathSiteDat); err != nil {
 		return "", err
 	}
+	asset.RefreshRuntimeAsset("LoyalsoldierSite.dat")
 	log.Info("download[%v]: %v -> SUCCESS\n", i+1, u)
 	return
 }
@@ -237,6 +238,7 @@ func UpdateLocalGFWList() (localGFWListVersionAfterUpdate string, err error) {
 var ErrGFWListUpToDate = errors.New("GFWList is already up to date")
 
 func CheckAndUpdateGFWList(downloadLink string) (localGFWListVersionAfterUpdate string, err error) {
+	downloadLink = strings.TrimSpace(downloadLink)
 	if downloadLink == "" {
 		update, tRemote, err := IsGFWListUpdate()
 		if err != nil {
@@ -272,15 +274,28 @@ func CheckAndUpdateGFWList(downloadLink string) (localGFWListVersionAfterUpdate 
 }
 
 func DeleteGFWList() error {
+	if writePath := asset.V2rayAssetWritePath("LoyalsoldierSite.dat"); writePath != "" {
+		if fi, err := os.Lstat(writePath); err == nil && fi.Mode().IsRegular() {
+			if err := os.Remove(writePath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			asset.RefreshRuntimeAsset("LoyalsoldierSite.dat")
+			return nil
+		}
+	}
 	pathSiteDat, err := asset.GetV2rayLocationAsset("LoyalsoldierSite.dat")
 	if err != nil {
 		return err
+	}
+	if target, err := filepath.EvalSymlinks(pathSiteDat); err == nil && target != "" {
+		pathSiteDat = target
 	}
 	// Deleting what is already gone is the result the caller asked for; it
 	// used to answer "remove …: no such file or directory".
 	if err := os.Remove(pathSiteDat); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	asset.RefreshRuntimeAsset("LoyalsoldierSite.dat")
 	return nil
 }
 

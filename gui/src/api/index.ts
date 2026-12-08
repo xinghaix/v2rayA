@@ -193,8 +193,17 @@ export const getRemoteGFWListVersion = () =>
     url: "remoteGFWListVersion",
     method: "get",
   });
-export const putGfwList = (body: { downloadLink: string }) =>
-  call<{ localGFWListVersion: string; alreadyUpToDate?: boolean }>({
+export const getGfwList = () =>
+  call<{ downloadLink: string }>({ url: "gfwList", method: "get" });
+export const putGfwList = (body: {
+  downloadLink: string;
+  saveOnly?: boolean;
+}) =>
+  call<{
+    localGFWListVersion?: string;
+    alreadyUpToDate?: boolean;
+    downloadLink?: string;
+  }>({
     url: "gfwList",
     method: "put",
     data: body,
@@ -202,6 +211,42 @@ export const putGfwList = (body: { downloadLink: string }) =>
   });
 export const deleteGfwList = () =>
   call<unknown>({ url: "gfwList", method: "delete" });
+
+export type GeoAssetKind = "geoip" | "geosite";
+export type GeoAssetAutoUpdateMode =
+  "none" | "auto_update" | "auto_update_at_intervals";
+export interface GeoAssetStatus {
+  url: string;
+  autoUpdate: GeoAssetAutoUpdateMode;
+  intervalHours: number;
+  localVersion: string;
+  customInstalled: boolean;
+  hasBuiltin: boolean;
+}
+export const getGeoAssets = () =>
+  call<Record<GeoAssetKind, GeoAssetStatus>>({
+    url: "geoAssets",
+    method: "get",
+  });
+export const putGeoAsset = (body: {
+  asset: GeoAssetKind;
+  url: string;
+  autoUpdate: GeoAssetAutoUpdateMode;
+  intervalHours: number;
+  saveOnly?: boolean;
+}) =>
+  call<{ asset: GeoAssetKind; status: GeoAssetStatus }>({
+    url: "geoAssets",
+    method: "put",
+    data: body,
+    timeout: timeouts.none,
+  });
+export const deleteGeoAsset = (asset: GeoAssetKind) =>
+  call<{ asset: GeoAssetKind; status: GeoAssetStatus }>({
+    url: "geoAssets",
+    method: "delete",
+    params: { asset },
+  });
 
 // ---- logs ------------------------------------------------------------------------
 /** GET /logger answers plain text from the byte offset `skip`, not the envelope. */

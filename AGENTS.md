@@ -48,3 +48,53 @@ Reach for what is already there before adding anything: a dependency the module 
 - Do not touch code the change does not require: no reformatting, no renaming, no regenerated lockfiles.
 - Do not present a guess as a result. If you did not run it, say so.
 - Do not open or comment on an issue or a pull request on your own. Leave the "Submitted and answered for by" line and the boxes about what the human did or understands as the template has them, and tell the human to fill them in before submitting. The human submits, and answers for what is submitted.
+
+---
+
+## Fork contract (`xinghaix/v2rayA` vs `upstream/main`)
+
+This repository is a maintained fork of `v2rayA/v2rayA`. Both gates below are mandatory.
+
+### Gate 1 — Syncing or merging `upstream/main`
+1. **Audit touchpoints**: inspect every file under **Upstream touchpoints** in the registry below so upstream changes do not silently drop or alter fork wiring, defaults, precedence, or CI/Docker parity.
+2. **Static, build & unit checks** (mirroring `.github/workflows/ci_guard.yml`): run GUI checks (`cd gui && yarn lint && yarn typecheck && yarn i18n-check && yarn test`), build embedded web + runnable binaries via `./build.sh`, then run Service (`cd service && V2RAYA_NFTABLES_SUPPORT=off go build ./... && go vet ./... && go test -skip '^(TestResolvHijackerConcurrentResetRemove|TestDnsHijackModeKeepsTheRedirectLandingAddresses)$' ./...`) and Core (`cd core && go build ./... && go vet ./...`).
+3. **Full live regression**: execute the **Real regression** for **every feature in the registry** against the built `./v2raya` and `./v2raya_core` (isolated `-c` dir, live API/GUI actions, real process restarts, observed outputs).
+4. **Done criterion**: every feature in the registry passes build/lint, automated tests, and observed live runtime verification; report any untested path explicitly. Passing unit tests alone is not done.
+
+### Gate 2 — Adding, changing, or removing fork-only features
+- Update the **Fork feature registry** below in the same commit/PR: append new features, revise changed invariants/touchpoints/tests/regression steps, and remove retired entries (including when upstream adopts a feature).
+- **Done criterion**: `git log --no-merges upstream/main..HEAD` maps 1:1 to the registry below with current invariants, touchpoints, tests, and real regression steps.
+
+### Fork feature registry
+
+#### 1. Bounded startup auto-start policy
+- **Behaviour & invariants**:
+  - Policies: `default` (upstream behaviour; clears stale `running` flag after crash), `recover` (restores after running or crash; respects `LastKernelExitStopped`), `always` (starts every boot), `off` (never auto-starts); unrecognized stored values fail safe to `off`.
+  - Flags / `V2RAYA_*` env vars: `--auto-start-policy`, `--auto-start-delay` (0–600s), `--auto-start-max-retries` (0–20), `--auto-start-retry-interval` (1–300s, default 5), `--auto-start-retry-backoff` (`on`/`off`, default `true`, exponential cap 120s), `--auto-start-max-duration` (0–3600s, default 120, `0` = unlimited).
+  - Precedence: env/flags seed `system/setting` on startup only while `system/autoStartUserModified` is `false`. Any auto-start change saved via `PUT /api/setting` sets `autoStartUserModified=true` so persisted DB values override env on later restarts (and rolls back the flag if `ApplyCoreConfig` fails).
+  - `GetSettingNotNil()` must preserve explicit zero values (`autoStartDelay`, `autoStartMaxRetries`, `autoStartMaxDuration`) and default missing `autoStartRetryBackoff` to `true` despite `common.FillEmpty`.
+  - Non-retryable errors halt retries immediately: `context.Canceled`, `context.DeadlineExceeded`, `v2ray.NoConnectedServerErr`, `ErrAssetsMissing`, `where.NotFoundErr`, and coded `NO_SERVER_SELECTED`, `GFWLIST_MISSING`, `CORE_NOT_FOUND`.
+  - `StartStartupAutoStart` runs asynchronously under `ConfigurationMu` per attempt; `CancelStartupAutoStart()` aborts pending delay/retries immediately on manual start/stop/connect/disconnect/outbound mutation, switching policy to `off`, or shutdown (`stopAutoStart()`).
+  - UI & docs: Settings page (`SettingsView.vue`), all 6 `gui/src/locales/*`, all 6 `gui/src/docs/*/parameters.md`.
+- **Upstream touchpoints**: `service/conf/environmentConfig.go`, `service/db/configure/{configure,const,migrate_dns,setting}.go`, `service/pre_database.go`, `service/pre_run.go`, `service/server/controller/{connection,outbound,setting}.go`, `service/server/service/{connect,setting}.go`, `gui/src/api/types.ts`, `gui/src/views/SettingsView.vue`, `gui/src/views/settings/model.ts`.
+- **Tests**: `service/conf/autostart_test.go`, `service/db/configure/autostart_test.go`, `service/server/controller/setting_autostart_test.go`, `service/server/service/startup_autostart_test.go`, `gui/src/views/settings/SettingsView.spec.ts`.
+- **Real regression**: Start `./v2raya` with `V2RAYA_AUTO_START_*` in a fresh `-c` dir and confirm seeded values in `GET /api/setting` + Settings UI; edit & save in UI, restart with different env vars, and confirm DB wins; verify `off` prevents boot start, `recover`/`always` with delay cancels immediately on manual core control, and out-of-range values return HTTP 400.
+
+#### 2. Persistent custom GFWList, GeoIP & GeoSite links and assets
+- **Behaviour & invariants**:
+  - Asset write priority: `XRAY_LOCATION_ASSET` > `-c` (`Config` dir, e.g. Docker `/etc/v2raya`) > `GetV2rayLocationAsset`. On non-Windows, a regular file in `Config` overrides XDG and image-bundled `/usr/local/share/v2raya`, `/usr/share/v2raya`. `RefreshRuntimeAsset` syncs runtime symlinks after install/delete/rollback; `download()` preserves HTTP `Last-Modified` (>= 2000) via `os.Chtimes`.
+  - GFWList (`LoyalsoldierSite.dat`): custom `http(s)://` link persisted in `system/gfwListCustomLink`. `GET/PUT/DELETE /api/gfwList`; `PUT` supports `saveOnly: true` (persists link without downloading) and normal update (persists link only on success or `ErrGFWListUpToDate`). Custom links download directly without hitting GitHub API; boot/interval auto-updates (`service/pre_update.go`) pass the saved link. `GfwList.vue` preloads the link and offers Save Link Only.
+  - GeoIP & GeoSite (`geoip.dat`, `geosite.dat`): per-asset `{url, autoUpdate: none|auto_update|auto_update_at_intervals, intervalHours: 1–8760 (default 24)}` persisted in `system/geoAssetsConfig`. `GET/PUT/DELETE /api/geoAssets` (`DELETE ?asset=geoip|geosite` removes the persisted copy to fall back to built-in and refuses when no built-in fallback exists). Managed in Settings -> `GeoAssets.vue`.
+  - Validation & rollback (`geo_custom.go`): downloaded GeoIP/GeoSite files are protobuf-validated (`GeoIPList` non-empty valid IPv4/IPv6 CIDRs; `GeoSiteList` non-empty with >=1 domain) before atomic rename. Prior regular file or symlink is backed up; if reloading the running core fails, backup (or built-in symlink) is restored and the core is reloaded automatically.
+  - Boot & auto-update (`pre_database.go`, `pre_update_geoassets.go`): first-boot downloads of missing `geoip.dat`/`geosite.dat` honor saved custom URLs; background updater runs `auto_update` on boot and `auto_update_at_intervals` on a 1-min ticker (enabling interval mode or editing URL schedules next run from `now` rather than downloading immediately on Save).
+- **Upstream touchpoints**: `service/kernel/v2ray/asset/asset.go` (lookup priority & `download()`), `service/kernel/v2ray/asset/dat/gfwlist.go` (write path, symlink refresh, no GitHub API on custom link), `service/pre_database.go`, `service/pre_update.go`, `service/server/controller/gfwlist.go`, `service/server/router/index.go`, `gui/src/api/index.ts`, `gui/src/dialogs/settings/GfwList.vue`, `gui/src/views/SettingsView.vue`, all 6 `gui/src/locales/*`.
+- **Tests**: `service/db/configure/{gfwlist_source,geo_assets_source}_test.go`, `service/kernel/v2ray/asset/asset_persistence_test.go`, `service/kernel/v2ray/asset/dat/{gfwlist_persistence,geo_custom}_test.go`, `service/server/controller/{gfwlist,geoassets}_test.go`, `gui/src/dialogs/settings/{GfwList,GeoAssets}.spec.ts`.
+- **Real regression**: Start `./v2raya` with an isolated `-c` dir, a built-in fallback asset dir, and a local HTTP server serving valid and corrupt `.dat` files. Verify GFWList `saveOnly` persistence across reload/restart, custom download into `-c` + runtime symlink update, and delete; verify GeoIP/GeoSite `saveOnly` + schedule persistence, valid update overriding built-in, corrupt file rejection keeping prior file intact, reset to built-in (and refusal without built-in), and running-core reload/rollback.
+
+#### 3. Fork CI Gate, GHCR multi-arch release, CodeQL & governance
+- **Behaviour & invariants**:
+  - `.github/workflows/ci_guard.yml`: required `CI Gate` on `main`/PRs running GUI checks+build, Service build/vet/test (`V2RAYA_NFTABLES_SUPPORT=off`, skipping only the two privileged Linux tests), and Core build/vet.
+  - `.github/workflows/release_ghcr.yml` + `install/docker/Dockerfile.ghcr`: triggered by fork tags `vX.Y.Z-N` (or `workflow_dispatch`); builds GUI + Linux `amd64/arm64/armv7/riscv64` `v2raya` & `v2raya_core`, bundles Loyalsoldier `geoip.dat`/`geosite.dat`/`LoyalsoldierSite.dat` under `/usr/share/v2raya`, publishes GitHub Release + SHA256s + multi-arch GHCR image (`provenance: mode=max`, `sbom: true`).
+  - `.github/workflows/codeql.yml` (Go manual build using stub `service/server/router/web/index.html` + JS/TS), `.github/dependabot.yml`, `.github/CODEOWNERS` (`* @xinghaix`), `SECURITY.md`, `CODE_OF_CONDUCT.md`.
+- **Upstream touchpoints**: Go/Node versions (`service/go.mod`, `core/go.mod`, `gui/package.json`), build ldflags & web embed path, `install/docker/{Dockerfile.Action,docker_helper.sh,iptables.sh,ip6tables.sh}`, upstream `.github/workflows/*`.
+- **Real regression**: Verify Go/Node versions, ldflags, and `Dockerfile.ghcr` dependencies match upstream (`go.mod`, `package.json`, `install/docker/`); run Gate 1 build/test commands locally (and build `Dockerfile.ghcr` when Docker/release paths change).

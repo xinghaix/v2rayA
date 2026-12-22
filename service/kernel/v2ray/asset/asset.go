@@ -91,6 +91,10 @@ func runtimeAssetDirIn(runtimeDir, fallback string) string {
 	return dir
 }
 
+func isValidAssetFilename(filename string) bool {
+	return filename != "." && filename != ".." && filepath.Base(filename) == filename
+}
+
 func GetV2rayLocationAsset(filename string) (string, error) {
 	// All variants use XRAY_LOCATION_ASSET; dat files are stored under
 	// v2raya's own XDG data subdirectory ("v2raya/"), not under "xray/".
@@ -98,7 +102,7 @@ func GetV2rayLocationAsset(filename string) (string, error) {
 	const folder = "v2raya"
 
 	// RoutingA rules supply the name, so it must not reach outside the asset directory.
-	if filename == "." || filename == ".." || filepath.Base(filename) != filename {
+	if !isValidAssetFilename(filename) {
 		return "", fmt.Errorf("invalid asset file name %q", filename)
 	}
 
@@ -197,6 +201,9 @@ func persistedConfigAsset(filename string) (string, bool) {
 // V2rayAssetWritePath returns the persistent destination for a downloaded
 // asset without creating directories.
 func V2rayAssetWritePath(filename string) string {
+	if !isValidAssetFilename(filename) {
+		return ""
+	}
 	if location := os.Getenv("XRAY_LOCATION_ASSET"); location != "" {
 		return filepath.Join(location, filename)
 	}
@@ -211,6 +218,9 @@ func V2rayAssetWritePath(filename string) string {
 // updating an asset file so updates survive container upgrades instead of
 // overwriting image-bundled files under /usr/share.
 func GetV2rayAssetWritePath(filename string) (string, error) {
+	if !isValidAssetFilename(filename) {
+		return "", fmt.Errorf("invalid asset file name %q", filename)
+	}
 	target := V2rayAssetWritePath(filename)
 	if target == "" {
 		return GetV2rayLocationAsset(filename)
@@ -224,7 +234,7 @@ func GetV2rayAssetWritePath(filename string) (string, error) {
 // RefreshRuntimeAsset updates the symlink inside the core asset directory
 // after a downloaded asset is installed or removed.
 func RefreshRuntimeAsset(filename string) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || !isValidAssetFilename(filename) {
 		return
 	}
 	assetDir := os.Getenv("XRAY_LOCATION_ASSET")
@@ -235,15 +245,23 @@ func RefreshRuntimeAsset(filename string) {
 		return
 	}
 	target := filepath.Join(assetDir, filename)
+	assetLinkMu.Lock()
+	defer assetLinkMu.Unlock()
+	source := findAssetOutsideDir(filename, assetDir)
 	if fi, err := os.Lstat(target); err == nil {
 		if fi.Mode().IsRegular() {
 			return
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
+			if source != "" {
+				if dst, err := os.Readlink(target); err == nil && dst == source {
+					return
+				}
+			}
 			_ = os.Remove(target)
 		}
 	}
-	if source := findAssetOutsideDir(filename, assetDir); source != "" {
+	if source != "" {
 		if err := os.MkdirAll(assetDir, 0755); err == nil {
 			_ = os.Symlink(source, target)
 		}

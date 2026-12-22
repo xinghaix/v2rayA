@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,4 +103,75 @@ func TestDownloadAppliesValidLastModified(t *testing.T) {
 	if !fi.ModTime().UTC().Equal(wantTime) {
 		t.Fatalf("mtime = %v, want %v", fi.ModTime().UTC(), wantTime)
 	}
+}
+
+func TestAssetHelpersRejectInvalidFilenames(t *testing.T) {
+	prev := *conf.GetEnvironmentConfig()
+	t.Cleanup(func() { conf.SetConfig(prev) })
+
+	cfgDir := t.TempDir()
+	cfg := prev
+	cfg.Config = cfgDir
+	conf.SetConfig(cfg)
+	t.Setenv("XRAY_LOCATION_ASSET", "")
+
+	for _, name := range []string{"", ".", "..", "../escape.dat", "sub/geoip.dat"} {
+		if got, err := GetV2rayLocationAsset(name); err == nil {
+			t.Errorf("GetV2rayLocationAsset(%q) = %q, nil; want error", name, got)
+		}
+		if got := V2rayAssetWritePath(name); got != "" {
+			t.Errorf("V2rayAssetWritePath(%q) = %q; want empty", name, got)
+		}
+		if got, err := GetV2rayAssetWritePath(name); err == nil {
+			t.Errorf("GetV2rayAssetWritePath(%q) = %q, nil; want error", name, got)
+		}
+	}
+}
+
+func TestRefreshRuntimeAssetStableUnderConcurrency(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink behavior")
+	}
+	prev := *conf.GetEnvironmentConfig()
+	t.Cleanup(func() { conf.SetConfig(prev) })
+
+	cfgDir := t.TempDir()
+	runtimeDir := t.TempDir()
+	cfg := prev
+	cfg.Config = cfgDir
+	cfg.V2rayAssetsDirectory = runtimeDir
+	conf.SetConfig(cfg)
+	t.Setenv("XRAY_LOCATION_ASSET", "")
+	t.Setenv("V2RAY_LOCATION_ASSET", "")
+
+	source := filepath.Join(cfgDir, "geoip.dat")
+	if err := os.WriteFile(source, []byte("persisted"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(runtimeDir, "geoip.dat")
+	if _, err := linkAsset(source, link); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 32 {
+				RefreshRuntimeAsset("geoip.dat")
+			}
+		})
+		wg.Go(func() {
+			for range 32 {
+				if _, err := linkAsset(source, link); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := os.Stat(link); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

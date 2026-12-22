@@ -55,6 +55,9 @@ func GetV2rayLocationAssetOverride() string {
 	if assetDir := conf.GetEnvironmentConfig().V2rayAssetsDirectory; assetDir != "" {
 		return assetDir
 	}
+	if assetDir := os.Getenv("XRAY_LOCATION_ASSET"); assetDir != "" {
+		return assetDir
+	}
 	if assetDir := os.Getenv("V2RAY_LOCATION_ASSET"); assetDir != "" {
 		return assetDir
 	}

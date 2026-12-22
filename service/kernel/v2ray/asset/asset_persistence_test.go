@@ -175,3 +175,35 @@ func TestRefreshRuntimeAssetStableUnderConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestGetV2rayLocationAssetOverridePrecedence(t *testing.T) {
+	prev := *conf.GetEnvironmentConfig()
+	t.Cleanup(func() { conf.SetConfig(prev) })
+
+	cfgDir := t.TempDir()
+	v2rayDir := t.TempDir()
+	xrayDir := t.TempDir()
+	flagDir := t.TempDir()
+
+	cfg := prev
+	cfg.Config = cfgDir
+	cfg.V2rayAssetsDirectory = ""
+	conf.SetConfig(cfg)
+
+	t.Setenv("XRAY_LOCATION_ASSET", "")
+	t.Setenv("V2RAY_LOCATION_ASSET", v2rayDir)
+	if got := GetV2rayLocationAssetOverride(); got != v2rayDir {
+		t.Fatalf("V2RAY_LOCATION_ASSET only: got %q, want %q", got, v2rayDir)
+	}
+
+	t.Setenv("XRAY_LOCATION_ASSET", xrayDir)
+	if got := GetV2rayLocationAssetOverride(); got != xrayDir {
+		t.Fatalf("XRAY_LOCATION_ASSET over V2RAY_LOCATION_ASSET: got %q, want %q", got, xrayDir)
+	}
+
+	cfg.V2rayAssetsDirectory = flagDir
+	conf.SetConfig(cfg)
+	if got := GetV2rayLocationAssetOverride(); got != flagDir {
+		t.Fatalf("V2rayAssetsDirectory over env vars: got %q, want %q", got, flagDir)
+	}
+}

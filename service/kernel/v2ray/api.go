@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/devfeel/mapper"
@@ -81,6 +82,7 @@ func getObservatoryResponses(conn *grpc.ClientConn, observatoryTags []string) (r
 // observatory gRPC service and publishes to ApiFeed.
 func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func()) {
 	closed := make(chan struct{})
+	var closeOnce sync.Once
 	go func() {
 		const product = "observatory"
 		var conn *grpc.ClientConn
@@ -150,7 +152,9 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 		}
 	}()
 	return func() {
-		close(closed)
+		closeOnce.Do(func() {
+			close(closed)
+		})
 	}
 }
 

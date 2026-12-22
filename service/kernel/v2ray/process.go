@@ -42,12 +42,11 @@ type Process struct {
 func NewProcess(tmpl *Template,
 	prestart func() error, poststart func() error,
 	postUnexpectedStop func(p *Process),
-) (*Process, error) {
+) (ret *Process, err error) {
 	process := &Process{
 		template: tmpl,
 		done:     make(chan struct{}),
 	}
-	var err error
 	var rollbackStage int
 	defer func() {
 		if err != nil {
@@ -138,8 +137,8 @@ func NewProcess(tmpl *Template,
 	startTime := time.Now()
 	startTimeOut := time.Duration(conf.GetEnvironmentConfig().CoreStartupTimeout) * time.Second
 	for i := 0; i < len(portList); {
-		conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", portList[i]))
-		if err == nil {
+		conn, dialErr := net.Dial("tcp", net.JoinHostPort("127.0.0.1", portList[i]))
+		if dialErr == nil {
 			conn.Close()
 			i++
 			continue
@@ -149,9 +148,10 @@ func NewProcess(tmpl *Template,
 		}
 		if time.Since(startTime) > startTimeOut {
 			log.Info("Attempting to terminate timed-out process with SIGTERM")
+			process.expectedStop.Store(true)
 			_ = proc.Signal(syscall.SIGTERM)
-			err := fmt.Errorf("v2raya_core did not open its API port within %d s (--core-startup-timeout); the reason is in the v2rayA log", int(startTimeOut/time.Second))
-			return nil, common.Coded("CORE_START_FAILED", err, map[string]interface{}{"detail": err.Error()})
+			timeoutErr := fmt.Errorf("v2raya_core did not open its API port within %d s (--core-startup-timeout); the reason is in the v2rayA log", int(startTimeOut/time.Second))
+			return nil, common.Coded("CORE_START_FAILED", timeoutErr, map[string]interface{}{"detail": timeoutErr.Error()})
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -426,6 +426,7 @@ func (p *Process) rollback(stage int) {
 	if stage == 1 {
 		// xray 已启动 → 回滚
 		if p.procCancel != nil {
+			p.expectedStop.Store(true)
 			p.procCancel()
 			p.procCancel = nil
 		}

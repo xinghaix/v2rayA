@@ -44,7 +44,9 @@ type Template struct {
 }
 
 func (t *Template) Close() error {
-	for _, f := range t.ApiCloses {
+	closes := t.ApiCloses
+	t.ApiCloses = nil
+	for _, f := range closes {
 		f()
 	}
 	return nil
@@ -67,6 +69,13 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	}
 	tmplJson.Variant, tmplJson.CoreVersion, _ = where.GetV2rayServiceVersion()
 	t = &tmplJson
+	// Validation after SetAPI can still fail; stop producers started with this template.
+	tmpl := t
+	defer func() {
+		if err != nil {
+			_ = tmpl.Close()
+		}
+	}()
 	t.Setting = setting
 	// log
 	logLevel := setting.LogLevel

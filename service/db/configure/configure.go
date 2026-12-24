@@ -525,9 +525,13 @@ func InitDefaultOutbound() error {
 }
 
 func AddOutbound(outbound string) (err error) {
-	if outbound == "proxy" ||
-		outbound == "direct" ||
-		outbound == "block" {
+	outbound = strings.TrimSpace(outbound)
+	if outbound == "" {
+		return fmt.Errorf("outbound name cannot be empty")
+	}
+	if strings.EqualFold(outbound, "proxy") ||
+		strings.EqualFold(outbound, "direct") ||
+		strings.EqualFold(outbound, "block") {
 		return fmt.Errorf("%q is a reserved outbound name (proxy, direct, block); choose another", outbound)
 	}
 	if err = db.SetAdd("outbounds", "names", outbound); err != nil {
@@ -556,7 +560,13 @@ func RemoveOutbound(outbound string) (err error) {
 	if err = db.BucketClear(fmt.Sprintf("outbound.%v", outbound)); err != nil {
 		return err
 	}
-	return db.SetRemove("outbounds", "names", outbound)
+	if err = db.SetRemove("outbounds", "names", outbound); err != nil {
+		return err
+	}
+	if GetActiveOutboundRaw() == outbound {
+		return SetActiveOutbound(DefaultOutboundName)
+	}
+	return nil
 }
 
 func SetAccount(username, password string) (err error) {

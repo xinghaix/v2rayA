@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"sort"
 	"strings"
@@ -232,6 +233,10 @@ func (t *Template) setInbound(setting *configure.Setting) error {
 
 		// Generate per-inbound routing rules based on the bound outbound group
 		if ci.Outbound != "" && ci.OutboundType != "" {
+			outboundTags := t.outNames()
+			if _, ok := outboundTags[ci.Outbound]; !ok {
+				return fmt.Errorf("custom inbound %q is bound to outbound %q, which has no connected servers", ci.Tag, ci.Outbound)
+			}
 			switch ci.OutboundType {
 			case "direct":
 				// Direct single outbound: route all traffic from this inbound to the bound outbound group
@@ -245,11 +250,24 @@ func (t *Template) setInbound(setting *configure.Setting) error {
 				if ci.RoutingARules != "" {
 					rules, err := parseRoutingARules(ci.RoutingARules, ci.Tag)
 					if err != nil {
-						log.Warn("setInbound: failed to parse RoutingA rules for inbound %s: %v", ci.Tag, err)
-					} else {
-						t.Routing.Rules = append(t.Routing.Rules, rules...)
+						return fmt.Errorf("custom inbound %q: failed to parse RoutingA rules: %w", ci.Tag, err)
 					}
+					for _, rr := range rules {
+						if rr.OutboundTag != "" {
+							if _, ok := outboundTags[rr.OutboundTag]; !ok {
+								return fmt.Errorf("custom inbound %q depends on outbound %q, which has no connected servers", ci.Tag, rr.OutboundTag)
+							}
+						}
+					}
+					t.Routing.Rules = append(t.Routing.Rules, rules...)
 				}
+				// Route unmatched traffic from this inbound to its bound outbound group
+				// rather than falling through to the global active default outbound.
+				t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
+					Type:        "field",
+					OutboundTag: ci.Outbound,
+					InboundTag:  []string{ci.Tag},
+				})
 			}
 		}
 	}

@@ -63,11 +63,55 @@ func (t *Template) FirstProxyOutboundName(filter func(outboundName string, isGro
 	return
 }
 
+func (t *Template) proxyOutboundSet() (map[string]struct{}, []string) {
+	available := make(map[string]struct{})
+	var order []string
+	for _, o := range t.Outbounds {
+		switch o.Tag {
+		case "direct", "block", "dns-out", "api-out":
+			continue
+		}
+		if len(o.Balancers) > 0 {
+			for _, v := range o.Balancers {
+				if _, ok := available[v]; !ok {
+					available[v] = struct{}{}
+					order = append(order, v)
+				}
+			}
+		} else if o.Tag != "" {
+			if _, ok := available[o.Tag]; !ok {
+				available[o.Tag] = struct{}{}
+				order = append(order, o.Tag)
+			}
+		}
+	}
+	return available, order
+}
+
+func (t *Template) resolveEffectiveOutbound() string {
+	preferred := configure.GetActiveOutbound()
+	available, order := t.proxyOutboundSet()
+	effective := configure.ResolveEffectiveOutboundForAvailable(preferred, available, order)
+	if effective != "" && preferred != "" && preferred != effective {
+		log.Warn("[v2ray] active outbound group %q has no connected servers; falling back to %q", preferred, effective)
+	}
+	t.EffectiveOutbound = effective
+	return effective
+}
+
+func (t *Template) defaultProxyOutboundName() string {
+	if t.EffectiveOutbound != "" {
+		return t.EffectiveOutbound
+	}
+	name, _ := t.FirstProxyOutboundName(nil)
+	return name
+}
+
 // dnsRuleToLines converts a configure.DnsRule to the "server -> outbound" line format
 // and the domain list used for the DNS server object.
 // Returns (serverLine, []domains). serverLine is empty if server is empty.
 func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds []string) (err error) {
-	firstOutboundTag, _ := t.FirstProxyOutboundName(nil)
+	firstOutboundTag := t.defaultProxyOutboundName()
 	// apple pushing. #495 #479
 	t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 		Type:        "field",
@@ -98,7 +142,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 		t.Routing.Rules = append(t.Routing.Rules,
 			coreObj.RoutingRule{
 				Type:        "field",
-				OutboundTag: "proxy",
+				OutboundTag: firstOutboundTag,
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				// https://github.com/v2rayA/v2rayA/issues/285
 				Domain: []string{"geosite:google"},
@@ -111,7 +155,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
-				OutboundTag: "proxy",
+				OutboundTag: firstOutboundTag,
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				IP:          []string{"geoip:hk", "geoip:mo"},
 			},
@@ -197,7 +241,18 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 		log.Warn("parseRoutingA: %v", err)
 		return err
 	}
-	defaultOutbound, _ := t.FirstProxyOutboundName(nil)
+	effectiveDefault := t.defaultProxyOutboundName()
+	defaultOutbound := effectiveDefault
+	reservedOrGroup := make(map[string]struct{})
+	for name := range t.outNames() {
+		reservedOrGroup[name] = struct{}{}
+	}
+	for _, name := range configure.GetOutbounds() {
+		reservedOrGroup[name] = struct{}{}
+	}
+	for _, reserved := range []string{"proxy", "direct", "block", "dns-out", "api-out"} {
+		reservedOrGroup[reserved] = struct{}{}
+	}
 	for _, rule := range rules {
 		switch rule := rule.(type) {
 		case RoutingA.Define:
@@ -205,6 +260,11 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 			case "inbound", "outbound":
 				switch o := rule.Value.(type) {
 				case RoutingA.Bound:
+					if rule.Name == "outbound" {
+						if _, conflict := reservedOrGroup[o.Name]; conflict {
+							return fmt.Errorf("RoutingA outbound %q conflicts with an existing proxy group or reserved outbound name", o.Name)
+						}
+					}
 					proto := o.Value
 					switch proto.Name {
 					case "http", "socks":
@@ -281,6 +341,12 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 		}
 	}
 	outboundTags := t.outNames()
+	resolveTarget := func(target string) string {
+		if target == configure.DefaultOutboundName && effectiveDefault != "" {
+			return effectiveDefault
+		}
+		return target
+	}
 	for _, rule := range rules {
 		switch rule := rule.(type) {
 		case RoutingA.Define:
@@ -288,8 +354,8 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 			case "default":
 				switch v := rule.Value.(type) {
 				case string:
-					defaultOutbound = v
-					if _, ok := outboundTags[v]; !ok {
+					defaultOutbound = resolveTarget(v)
+					if _, ok := outboundTags[defaultOutbound]; !ok {
 						return fmt.Errorf(`your RoutingA rules depend on the outbound "%v", thus you should select at least one server in this outbound`, v)
 					}
 				}
@@ -297,7 +363,7 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 		case RoutingA.Routing:
 			rr := deepcopy.Copy(coreObj.RoutingRule{
 				Type:        "field",
-				OutboundTag: rule.Out,
+				OutboundTag: resolveTarget(rule.Out),
 				InboundTag:  routingInboundTags,
 			}).(coreObj.RoutingRule)
 			for _, f := range rule.And {
@@ -478,7 +544,7 @@ func (t *Template) setTransparentRouting() (err error) {
 			Port:        "53",
 		}}, t.Routing.Rules...)
 	}
-	defaultOutbound, _ := t.FirstProxyOutboundName(nil)
+	defaultOutbound := t.defaultProxyOutboundName()
 	switch t.Setting.Transparent {
 	case configure.TransparentProxy:
 		// Global transparent: route all transparent inbound to default outbound

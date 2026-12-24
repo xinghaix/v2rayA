@@ -34,13 +34,14 @@ type Template struct {
 	// DnsModuleConfig 是新 DNS 模块的配置，由 v2raya-core 启动时解析并启动 DNS 监听器。
 	DnsModuleConfig json.RawMessage `json:"dns_module,omitempty"`
 
-	Variant       where.Variant          `json:"-"`
-	CoreVersion   string                 `json:"-"`
-	OutboundTags  []string               `json:"-"`
-	ApiCloses     []func()               `json:"-"`
-	ApiPort       int                    `json:"-"`
-	Setting       *configure.Setting     `json:"-"`
-	serverInfoMap map[string]*serverInfo `json:"-"` // outbound tag -> server info
+	Variant           where.Variant          `json:"-"`
+	CoreVersion       string                 `json:"-"`
+	OutboundTags      []string               `json:"-"`
+	EffectiveOutbound string                 `json:"-"`
+	ApiCloses         []func()               `json:"-"`
+	ApiPort           int                    `json:"-"`
+	Setting           *configure.Setting     `json:"-"`
+	serverInfoMap     map[string]*serverInfo `json:"-"` // outbound tag -> server info
 }
 
 func (t *Template) Close() error {
@@ -110,6 +111,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 		return nil, err
 	}
 	t.OutboundTags = outboundTags
+	t.resolveEffectiveOutbound()
 
 	//set inbound ports according to the setting
 	if err = t.setInbound(setting); err != nil {
@@ -156,7 +158,9 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	t.updatePrivateRouting()
 
 	// add spare tire outbound routing. Fix: https://github.com/v2rayA/v2rayA/issues/447
-	t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{Type: "field", Port: "0-65535", OutboundTag: "proxy"})
+	if defaultOutbound := t.defaultProxyOutboundName(); defaultOutbound != "" {
+		t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{Type: "field", Port: "0-65535", OutboundTag: defaultOutbound})
+	}
 
 	// Set group routing. This should be put in the end of routing setters.
 	t.setGroupRouting()

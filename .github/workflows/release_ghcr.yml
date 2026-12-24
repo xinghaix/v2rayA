@@ -60,7 +60,7 @@ jobs:
           yarn typecheck
           yarn i18n-check
           yarn test
-          yarn build
+          VITE_REPO_URL="https://github.com/${{ github.repository }}" yarn build
       - name: Archive web bundle
         run: tar -czf web.tar.gz web/
       - uses: actions/upload-artifact@v7

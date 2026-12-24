@@ -9,7 +9,12 @@ import {
   mdiClose,
   mdiInformationOutline,
 } from "@mdi/js";
-import { bannerState, withdrawBanner } from "@/composables/useBanner";
+import {
+  bannerState,
+  withdrawBanner,
+  type Banner,
+  type BannerAction,
+} from "@/composables/useBanner";
 
 const { t } = useI18n();
 const icons = {
@@ -25,6 +30,11 @@ const iconColors = {
   warning: "error",
   error: "error",
 };
+
+function actionsOf(banner: Banner): readonly BannerAction[] {
+  if (banner.actions?.length) return banner.actions;
+  return banner.action ? [banner.action] : [];
+}
 </script>
 
 <template>
@@ -37,13 +47,21 @@ const iconColors = {
     :text="b.text"
     lines="two"
     rounded="lg"
-    class="mb-3"
+    class="banner mb-3"
     density="comfortable"
   >
     <template #actions>
-      <v-btn v-if="b.action" variant="text" @click="b.action.onClick">{{
-        b.action.label
-      }}</v-btn>
+      <v-btn
+        v-for="(a, i) in actionsOf(b)"
+        :key="`${b.key}:${i}:${a.label}`"
+        variant="text"
+        :href="a.href"
+        :target="a.href ? '_blank' : undefined"
+        :rel="a.href ? 'noreferrer' : undefined"
+        :title="a.title"
+        @click="a.onClick?.()"
+        >{{ a.label }}</v-btn
+      >
       <v-btn
         v-if="b.dismissible"
         :icon="mdiClose"
@@ -55,3 +73,10 @@ const iconColors = {
     </template>
   </v-banner>
 </template>
+
+<style scoped>
+.banner :deep(.v-banner-actions) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+</style>

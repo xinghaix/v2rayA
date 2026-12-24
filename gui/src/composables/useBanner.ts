@@ -4,11 +4,19 @@ import { reactive, readonly } from "vue";
 // not match, a backend that cannot be reached — shown at the top of the
 // page until dismissed or withdrawn, with an action when there is one.
 // A notice with the same key replaces the earlier one.
+export interface BannerAction {
+  label: string;
+  href?: string;
+  title?: string;
+  onClick?: () => void;
+}
+
 export interface Banner {
   key: string;
   kind: "info" | "warning" | "error";
   text: string;
-  action?: { label: string; onClick: () => void };
+  action?: BannerAction;
+  actions?: readonly BannerAction[];
   /** the user may close it; false keeps it until withdrawn */
   dismissible: boolean;
 }

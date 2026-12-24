@@ -511,6 +511,10 @@ export default {
     report: "在使用中如果发现任何问题，欢迎到{discussions}反馈。",
     discussions: "讨论区",
     website: "官网",
+    currentRepo: "当前仓库",
+    upstreamRepo: "上游 GitHub",
+    currentReleases: "当前仓库发布页",
+    upstreamReleases: "上游发布页",
   },
   axios: {
     messages: {

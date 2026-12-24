@@ -523,6 +523,10 @@ export default {
     report: "사용 중 발견한 문제는 {discussions}에 제보할 수 있습니다.",
     discussions: "discussions",
     website: "웹사이트",
+    currentRepo: "현재 저장소",
+    upstreamRepo: "업스트림 GitHub",
+    currentReleases: "현재 저장소 릴리스",
+    upstreamReleases: "업스트림 릴리스",
   },
   axios: {
     messages: {

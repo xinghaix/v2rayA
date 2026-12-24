@@ -526,6 +526,10 @@ export default {
       "مشکلات مشاهده‌شده هنگام استفاده را می‌توانید در {discussions} گزارش کنید.",
     discussions: "discussions",
     website: "وب‌سایت",
+    currentRepo: "مخزن فعلی",
+    upstreamRepo: "GitHub بالادستی",
+    currentReleases: "انتشارهای مخزن فعلی",
+    upstreamReleases: "انتشارهای بالادستی",
   },
   axios: {
     messages: {

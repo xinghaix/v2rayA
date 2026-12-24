@@ -5,8 +5,10 @@ import {
   mdiBookOpenPageVariantOutline,
   mdiForumOutline,
   mdiGithub,
+  mdiSourceFork,
   mdiWeb,
 } from "@mdi/js";
+import { getRepoLinks } from "@/lib/repo";
 import { useAppStore } from "@/stores/app";
 
 defineOptions({ name: "AboutView" });
@@ -14,13 +16,22 @@ const { t } = useI18n();
 const store = useAppStore();
 
 const website = "https://daeuniverse.org/";
-const repo = "https://github.com/v2rayA/v2rayA";
+const repo = getRepoLinks();
 </script>
 
 <template>
   <div class="about">
     <v-sheet color="surface-container-low" rounded="xl" class="pa-6 pa-sm-8">
-      <h1 class="md3-headline-medium mb-2">v2rayA</h1>
+      <div class="about__head mb-2">
+        <h1 class="md3-headline-medium">v2rayA</h1>
+        <span
+          v-if="repo.isFork"
+          class="about__repo md3-label-medium text-on-surface-variant"
+          dir="ltr"
+        >
+          {{ repo.currentSlug }} &larr; {{ repo.upstreamSlug }}
+        </span>
+      </div>
       <p class="md3-body-large mb-1">{{ t("about.intro") }}</p>
       <p class="md3-body-medium mb-1">{{ t("about.protocols") }}</p>
       <p v-if="store.version" class="md3-body-medium text-on-surface-variant">
@@ -40,12 +51,35 @@ const repo = "https://github.com/v2rayA/v2rayA";
           :prepend-icon="mdiWeb"
           >{{ t("about.website") }}</v-btn
         >
+        <template v-if="repo.isFork">
+          <v-btn
+            variant="tonal"
+            color="primary"
+            :href="repo.current"
+            target="_blank"
+            rel="noreferrer"
+            :prepend-icon="mdiSourceFork"
+            :title="repo.currentSlug"
+            >{{ t("about.currentRepo") }}</v-btn
+          >
+          <v-btn
+            variant="tonal"
+            :href="repo.upstream"
+            target="_blank"
+            rel="noreferrer"
+            :prepend-icon="mdiGithub"
+            :title="repo.upstreamSlug"
+            >{{ t("about.upstreamRepo") }}</v-btn
+          >
+        </template>
         <v-btn
+          v-else
           variant="tonal"
-          :href="repo"
+          :href="repo.upstream"
           target="_blank"
           rel="noreferrer"
           :prepend-icon="mdiGithub"
+          :title="repo.upstreamSlug"
           >GitHub</v-btn
         >
         <v-btn
@@ -56,10 +90,11 @@ const repo = "https://github.com/v2rayA/v2rayA";
         >
         <v-btn
           variant="tonal"
-          :href="`${repo}/discussions`"
+          :href="repo.discussions"
           target="_blank"
           rel="noreferrer"
           :prepend-icon="mdiForumOutline"
+          :title="repo.upstreamSlug"
           >{{ t("about.discussions") }}</v-btn
         >
       </div>
@@ -70,5 +105,16 @@ const repo = "https://github.com/v2rayA/v2rayA";
 <style scoped>
 .about {
   overflow-wrap: anywhere;
+}
+.about__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.about__repo {
+  font-family: ui-monospace, "Cascadia Mono", "Fira Mono", Menlo, monospace;
+  unicode-bidi: isolate;
 }
 </style>

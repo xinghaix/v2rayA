@@ -59,6 +59,7 @@ import NavRail from "@/components/NavRail.vue";
 import ShellMenus from "@/components/ShellMenus.vue";
 import { destinations } from "@/components/destinations";
 import { isSection } from "@/docs";
+import { getRepoLinks } from "@/lib/repo";
 import { languages } from "@/components/languages";
 import LoginDialog from "@/dialogs/Login.vue";
 import OnboardingDialog, {
@@ -199,17 +200,34 @@ async function announceVersion() {
       }),
     );
   // what stays true stays on screen: a banner, not a toast
-  if (v.foundNew)
+  if (v.foundNew) {
+    const repo = getRepoLinks();
     banner.show({
       key: "newVersion",
       kind: "info",
       text: t("welcome.newVersion", { version: v.remoteVersion }),
-      action: {
-        label: "GitHub",
-        onClick: () =>
-          window.open("https://github.com/v2rayA/v2rayA/releases", "_blank"),
-      },
+      actions: repo.isFork
+        ? [
+            {
+              label: t("about.currentReleases"),
+              href: repo.currentReleases,
+              title: repo.currentSlug,
+            },
+            {
+              label: t("about.upstreamReleases"),
+              href: repo.upstreamReleases,
+              title: repo.upstreamSlug,
+            },
+          ]
+        : [
+            {
+              label: "GitHub",
+              href: repo.upstreamReleases,
+              title: repo.upstreamSlug,
+            },
+          ],
     });
+  }
   if (v.coreVersionValid === false)
     banner.show({
       key: "coreVersion",

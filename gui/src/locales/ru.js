@@ -531,6 +531,10 @@ export default {
       "О проблемах, обнаруженных при использовании, можно сообщить в разделе {discussions}.",
     discussions: "discussions",
     website: "Сайт",
+    currentRepo: "Текущий репозиторий",
+    upstreamRepo: "Исходный GitHub",
+    currentReleases: "Релизы форка",
+    upstreamReleases: "Исходные релизы",
   },
   axios: {
     messages: {

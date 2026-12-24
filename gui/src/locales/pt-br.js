@@ -536,6 +536,10 @@ export default {
       "Problemas encontrados durante o uso podem ser relatados em {discussions}.",
     discussions: "discussões",
     website: "Site",
+    currentRepo: "Repositório atual",
+    upstreamRepo: "GitHub original",
+    currentReleases: "Lançamentos do fork",
+    upstreamReleases: "Lançamentos originais",
   },
   axios: {
     messages: {

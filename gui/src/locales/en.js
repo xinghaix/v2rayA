@@ -528,6 +528,10 @@ export default {
     report: "Problems found during use can be reported in {discussions}.",
     discussions: "discussions",
     website: "Website",
+    currentRepo: "Current Repo",
+    upstreamRepo: "Upstream GitHub",
+    currentReleases: "Fork Releases",
+    upstreamReleases: "Upstream Releases",
   },
   axios: {
     messages: {

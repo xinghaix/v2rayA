@@ -26,7 +26,7 @@ ip(geoip:private, geoip:cn) -> direct
 
 ## Saídas
 
-`proxy`, `direct` e `block` são integradas. Qualquer outro grupo de proxy é uma saída com seu próprio nome assim que tem um membro conectado; caso contrário, as regras não podem ser aplicadas. Um servidor SOCKS ou HTTP externo ao v2rayA é declarado uma vez e usado como um grupo (um arquivo `ext:` fica no diretório de dados de regras):
+`proxy`, `direct` e `block` são integradas. Nas regras globais do RoutingA, `proxy` direciona para o grupo de proxy padrão ativo no momento (voltando para `proxy` ou o primeiro grupo com membros se vazio). Qualquer outro grupo de proxy é uma saída explícita com seu próprio nome assim que tem um membro conectado (use letras, dígitos ou sublinhado, como `PROXY_US`, nas regras RoutingA); caso contrário, as regras não podem ser aplicadas. Um servidor SOCKS ou HTTP externo ao v2rayA é declarado uma vez com nome sem conflito e usado como um grupo (um arquivo `ext:` fica no diretório de dados de regras):
 
 ```
 outbound: office = socks(address: 192.168.1.10, port: 1080)

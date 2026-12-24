@@ -33,7 +33,7 @@ Nodes are used through proxy groups. The group `proxy` always exists; more are c
 
 The group **Type** selects Xray’s native `leastping`, `leastload`, `roundrobin`, or `random` strategy without changing group membership. All four use health checks. If a strategy cannot select a member (for example, the probe URL fails through every member), it tries the group's first connected member in connection order. `leastping` and `leastload` also use this fallback before their first usable measurement; `random` and `roundrobin` may select unobserved members. This fallback does not prove internet access: if that member is also unavailable, the connection fails. Group traffic never falls back to direct access or another group's default outbound. Health checks continue, and normal selection resumes when usable results return. Detection follows the core's sampling window, not an immediate per-request test.
 
-The routing rules name groups as outbounds: `proxy` by default, and any other group by its name once it has a connected member.
+Selecting a group in the proxy group menu persists it on the service as the active default proxy group across restarts and devices. All splitting modes (whitelist, GFWList, global transparent proxy, default ports, and `proxy` targets in global RoutingA) route through the active group; if the active group is deleted or currently has no connected members, routing falls back safely to `proxy` (or the first group with connected members). Explicit multi-group RoutingA rules (such as `-> PROXY_US`, using letters, digits, or underscores) and custom inbound bindings continue to target their named groups independently.
 
 ## Start the core
 

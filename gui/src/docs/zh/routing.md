@@ -26,7 +26,7 @@ ip(geoip:private, geoip:cn) -> direct
 
 ## 出口
 
-`proxy`、`direct`、`block` 内置。其他代理分组在有已连接成员后即可按名称作为出口，否则规则无法应用。v2rayA 之外的 SOCKS 或 HTTP 服务器声明一次后像分组一样使用（`ext:` 的文件放在规则数据目录）：
+`proxy`、`direct`、`block` 内置。在全局 RoutingA 规则中，`proxy` 指向当前激活（使用中）的默认代理组（空组时自动回退至 `proxy` 或首个有节点的分组）。其他代理分组在有已连接成员后即可按名称显式作为出口（RoutingA 规则中的分组标识需使用字母、数字或下划线，如 `PROXY_US`），否则规则无法应用。v2rayA 之外的 SOCKS 或 HTTP 服务器使用不与现有分组重名的名称声明一次后即可像分组一样使用（`ext:` 的文件放在规则数据目录）：
 
 ```
 outbound: office = socks(address: 192.168.1.10, port: 1080)

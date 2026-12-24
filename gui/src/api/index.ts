@@ -14,6 +14,7 @@ import type {
   Param,
   DnsRule,
   DnsRulesResponse,
+  OutboundsResponse,
   Ports,
   Setting,
   SettingResponse,
@@ -108,7 +109,7 @@ export const deleteV2ray = () =>
 
 // ---- outbound groups ---------------------------------------------------------
 export const getOutbounds = () =>
-  call<{ outbounds: string[] }>({ url: "outbounds", method: "get" });
+  call<OutboundsResponse>({ url: "outbounds", method: "get" });
 export interface OutboundSetting {
   probeURL: string;
   probeInterval: string;
@@ -125,15 +126,37 @@ export const getOutbound = (outbound: string) =>
 export const postOutbound = (
   body: Record<string, unknown>,
   o: RequestOptions = {},
-) => call<unknown>({ url: "outbound", method: "post", data: body, ...o });
+) =>
+  call<OutboundsResponse>({
+    url: "outbound",
+    method: "post",
+    data: body,
+    ...o,
+  });
 export const putOutbound = (body: {
   outbound: string;
   setting: OutboundSetting;
 }) => call<unknown>({ url: "outbound", method: "put", data: body });
+export const putOutboundActive = (
+  body: { outbound: string },
+  o: RequestOptions = {},
+) =>
+  call<OutboundsResponse>({
+    url: "outboundActive",
+    method: "put",
+    data: body,
+    ...o,
+  });
 export const deleteOutbound = (
   body: Record<string, unknown>,
   o: RequestOptions = {},
-) => call<unknown>({ url: "outbound", method: "delete", data: body, ...o });
+) =>
+  call<OutboundsResponse>({
+    url: "outbound",
+    method: "delete",
+    data: body,
+    ...o,
+  });
 
 // ---- settings ------------------------------------------------------------------
 export const getSetting = () =>

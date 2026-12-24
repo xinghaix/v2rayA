@@ -78,6 +78,8 @@ export default {
       desc: "Maior latência primeiro",
     },
     inUse: "Em uso",
+    moreGroups: "+{n} outros grupos de proxy",
+    memberOfGroups: "Em 1 grupo de proxy | Em {n} grupos de proxy",
     addToGroup: "Adicionar ao grupo de proxy",
     removeFromGroup: "Remover do grupo de proxy",
     selectAll: "Selecionar todos",
@@ -683,13 +685,18 @@ export default {
     saveFailed: "Falha ao salvar o RoutingA: {message}",
   },
   outbound: {
-    addMessage: "Insira o nome do grupo de proxy que deseja adicionar:",
+    addMessage:
+      "Insira o nome do grupo de proxy que deseja adicionar (use letras, dígitos ou sublinhado como PROXY_US para referenciá-lo nas regras do RoutingA):",
     deleteMessage:
       'Excluir o grupo de proxy "{outboundName}"? Os nós serão desconectados. Esta ação não pode ser desfeita.',
     added: "Grupo de proxy adicionado",
     addFailed: "Falha ao adicionar o grupo de proxy: {message}",
     deleted: "Grupo de proxy excluído",
     deleteFailed: "Falha ao excluir o grupo de proxy {group}: {message}",
+    switchFailed: "Falha ao alternar o grupo de proxy: {message}",
+    fallbackShort: "Fallback",
+    fallbackTo: "Fallback para {group}",
+    fallbackOnStart: "Ao iniciar, usará {group}",
     settingSaved: "Configurações do grupo de proxy salvas",
     settingSaveFailed:
       "Falha ao salvar as configurações do grupo de proxy: {message}",

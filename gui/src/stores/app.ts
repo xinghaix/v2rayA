@@ -44,6 +44,9 @@ export const useAppStore = defineStore("app", {
     networkPaused: false,
     connectedServer: [] as Which[],
     outboundName: localStorage.getItem("outboundName") ?? "proxy",
+    activeOutbound: localStorage.getItem("outboundName") ?? "proxy",
+    effectiveOutbound: "",
+    outboundRev: -1,
     outbounds: ["proxy"] as string[],
     /** the last observatory frame of each outbound group: what the core sees of its members */
     observatory: {} as Record<string, OutboundStatus[]>,
@@ -98,13 +101,52 @@ export const useAppStore = defineStore("app", {
       this.running = running;
       this.networkPaused = networkPaused;
     },
-    setOutbounds(outbounds: unknown) {
-      this.outbounds = normalizeOutbounds(outbounds);
-      if (!this.outbounds.includes(this.outboundName))
+    syncOutboundState(payload: {
+      outbounds?: unknown;
+      activeOutbound?: string;
+      effectiveOutbound?: string;
+      outboundRev?: number;
+    }): boolean {
+      const incomingRev =
+        typeof payload.outboundRev === "number"
+          ? payload.outboundRev
+          : undefined;
+      if (
+        incomingRev !== undefined &&
+        this.outboundRev >= 0 &&
+        incomingRev < this.outboundRev
+      ) {
+        return false;
+      }
+      if (incomingRev !== undefined) this.outboundRev = incomingRev;
+      if (payload.outbounds !== undefined) {
+        this.outbounds = normalizeOutbounds(payload.outbounds);
+        // a deleted group's last frame would otherwise outlive it
+        for (const name of Object.keys(this.observatory))
+          if (!this.outbounds.includes(name)) delete this.observatory[name];
+      }
+      if (
+        typeof payload.activeOutbound === "string" &&
+        payload.activeOutbound
+      ) {
+        this.activeOutbound = payload.activeOutbound;
+        this.outboundName = payload.activeOutbound;
+        localStorage.setItem("outboundName", payload.activeOutbound);
+      } else if (
+        payload.outbounds !== undefined &&
+        !this.outbounds.includes(this.outboundName)
+      ) {
         this.outboundName = "proxy";
-      // a deleted group's last frame would otherwise outlive it
-      for (const name of Object.keys(this.observatory))
-        if (!this.outbounds.includes(name)) delete this.observatory[name];
+        this.activeOutbound = "proxy";
+        localStorage.setItem("outboundName", "proxy");
+      }
+      if (typeof payload.effectiveOutbound === "string") {
+        this.effectiveOutbound = payload.effectiveOutbound;
+      }
+      return true;
+    },
+    setOutbounds(outbounds: unknown) {
+      this.syncOutboundState({ outbounds });
     },
     setTheme(preference: ThemePreference) {
       this.themePreference = preference;

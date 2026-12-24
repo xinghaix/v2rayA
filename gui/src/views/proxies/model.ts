@@ -140,6 +140,20 @@ export function useProxies() {
       selected.value.every((r) => r._type === "server"),
   );
   const preferred = computed(() => inUse(store.outboundName));
+  /** Definite single/pinned egress node of the effective group while running. */
+  const egressRow = computed<Row | null>(() => {
+    if (store.running !== "running") return null;
+    const group =
+      store.effectiveOutbound || store.activeOutbound || store.outboundName;
+    const connected = store.connectedServer.filter(
+      (w) => (w.outbound ?? "proxy") === group,
+    );
+    if (!connected.length) return null;
+    const pinned = connected.find((w) => w.selected);
+    if (pinned) return locate(nodes.touch.value, pinned);
+    if (connected.length === 1) return locate(nodes.touch.value, connected[0]);
+    return null;
+  });
 
   watch(view, (value) => localStorage.setItem("proxiesView", value));
   watch(source, (value) => localStorage.setItem("proxiesSource", value));
@@ -433,6 +447,7 @@ export function useProxies() {
     allSelected,
     canDelete,
     preferred,
+    egressRow,
     isMember,
     memberGroups,
     isSelected,

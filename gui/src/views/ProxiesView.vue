@@ -16,6 +16,7 @@ import {
 } from "@mdi/js";
 import { rowKey } from "./nodes/model";
 import { useProxies } from "./proxies/model";
+import OutboundMenu from "@/components/OutboundMenu.vue";
 import { focusInput, useHotkeys } from "@/composables";
 import NodeCard from "./proxies/NodeCard.vue";
 import NodeListItem from "./proxies/NodeListItem.vue";
@@ -45,7 +46,7 @@ const {
   selected,
   allSelected,
   canDelete,
-  preferred,
+  egressRow,
   sync,
 } = model;
 const disabled = computed(() => busy.value || loading.value);
@@ -133,6 +134,7 @@ onMounted(sync);
               rows.length
             }}</span>
           </h2>
+          <OutboundMenu variant="chip" @changed="sync" />
           <v-select
             v-model="source"
             :items="sources"
@@ -356,7 +358,10 @@ onMounted(sync);
               :member="model.isMember(row)"
               :groups="store.outbounds"
               :member-groups="model.memberGroups(row)"
-              :in-use="!!preferred && rowKey(preferred) === rowKey(row)"
+              :active-outbound="store.outboundName"
+              :effective-outbound="store.effectiveOutbound"
+              :running="store.running === 'running'"
+              :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
               :checked="model.isSelected(row)"
               :disabled="disabled"
               :testing="testing"
@@ -378,7 +383,10 @@ onMounted(sync);
               :member="model.isMember(row)"
               :groups="store.outbounds"
               :member-groups="model.memberGroups(row)"
-              :in-use="!!preferred && rowKey(preferred) === rowKey(row)"
+              :active-outbound="store.outboundName"
+              :effective-outbound="store.effectiveOutbound"
+              :running="store.running === 'running'"
+              :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
               :checked="model.isSelected(row)"
               :disabled="disabled"
               :testing="testing"

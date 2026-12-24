@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { useI18n } from "vue-i18n";
-import { mdiCheck } from "@mdi/js";
 import type { Row } from "../nodes/model";
 import type { NodeAction } from "./model";
+import NodeGroups from "./NodeGroups.vue";
 import NodeLatency from "./NodeLatency.vue";
 import NodeMenu from "./NodeMenu.vue";
 defineOptions({ name: "NodeCard" });
@@ -13,6 +12,9 @@ defineProps<{
   /** every proxy group, and the ones this node is a member of */
   groups: string[];
   memberGroups: string[];
+  activeOutbound: string;
+  effectiveOutbound: string;
+  running: boolean;
   inUse: boolean;
   checked: boolean;
   disabled: boolean;
@@ -22,7 +24,6 @@ const emit = defineEmits<{
   check: [value: boolean];
   action: [action: NodeAction, group?: string];
 }>();
-const { t } = useI18n();
 </script>
 <template>
   <v-card
@@ -42,23 +43,9 @@ const { t } = useI18n();
       />
       <div class="node-card__body flex-grow-1">
         <div class="d-flex align-center ga-2">
-          <v-icon
-            v-if="member"
-            :icon="mdiCheck"
-            size="20"
-            color="primary"
-            class="flex-shrink-0"
-          />
           <h3 class="node-card__name md3-title-small" dir="auto">
             {{ row.name }}
           </h3>
-          <v-chip
-            v-if="inUse"
-            size="small"
-            variant="tonal"
-            class="flex-shrink-0"
-            >{{ t("proxies.inUse") }}</v-chip
-          >
           <NodeMenu
             class="node-card__menu"
             :groups="groups"
@@ -67,6 +54,16 @@ const { t } = useI18n();
             :disabled="disabled"
             :testing="testing"
             @action="(action, group) => emit('action', action, group)"
+          />
+        </div>
+        <div v-if="memberGroups.length" class="mt-1">
+          <NodeGroups
+            :groups="memberGroups"
+            :active-outbound="activeOutbound"
+            :effective-outbound="effectiveOutbound"
+            :running="running"
+            :egress="inUse"
+            :max-visible="2"
           />
         </div>
         <div class="d-flex align-center ga-2 mt-1">

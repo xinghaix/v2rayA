@@ -193,6 +193,7 @@ export function useDashboard() {
   function apply(response: TouchResponse) {
     touch.value = response.touch;
     store.connectedServer = response.touch.connectedServer ?? [];
+    store.syncOutboundState(response);
     store.setRunning(
       runningOf(response.running, response.networkPaused),
       response.networkPaused,

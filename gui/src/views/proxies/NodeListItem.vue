@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { useI18n } from "vue-i18n";
-import { mdiCheck } from "@mdi/js";
+import { computed } from "vue";
+import { useDisplay } from "vuetify";
 import type { Row } from "../nodes/model";
 import type { NodeAction } from "./model";
+import NodeGroups from "./NodeGroups.vue";
 import NodeLatency from "./NodeLatency.vue";
 import NodeMenu from "./NodeMenu.vue";
 defineOptions({ name: "NodeListItem" });
@@ -13,6 +14,9 @@ defineProps<{
   /** every proxy group, and the ones this node is a member of */
   groups: string[];
   memberGroups: string[];
+  activeOutbound: string;
+  effectiveOutbound: string;
+  running: boolean;
   inUse: boolean;
   checked: boolean;
   disabled: boolean;
@@ -22,7 +26,9 @@ const emit = defineEmits<{
   check: [value: boolean];
   action: [action: NodeAction, group?: string];
 }>();
-const { t } = useI18n();
+const { width } = useDisplay();
+const compact = computed(() => width.value < 600);
+const maxVisible = computed(() => (width.value >= 960 ? 2 : 1));
 </script>
 <template>
   <v-list-item class="node-list-item" :disabled="disabled">
@@ -40,18 +46,30 @@ const { t } = useI18n();
     <v-list-item-subtitle class="md3-body-small"
       >{{ row.net }} {{ source }}</v-list-item-subtitle
     >
+    <div v-if="compact && memberGroups.length" class="mt-1">
+      <NodeGroups
+        :groups="memberGroups"
+        :active-outbound="activeOutbound"
+        :effective-outbound="effectiveOutbound"
+        :running="running"
+        :egress="inUse"
+        :max-visible="1"
+      />
+    </div>
     <template #append>
       <div class="node-list-item__append d-flex align-center ga-2">
-        <NodeLatency :latency="row.pingLatency" />
-        <v-chip v-if="inUse" size="small" variant="tonal">{{
-          t("proxies.inUse")
-        }}</v-chip>
-        <v-icon
-          v-else-if="member"
-          :icon="mdiCheck"
-          size="20"
-          :aria-label="t('proxies.membersOnly')"
+        <NodeGroups
+          v-if="!compact && memberGroups.length"
+          :groups="memberGroups"
+          :active-outbound="activeOutbound"
+          :effective-outbound="effectiveOutbound"
+          :running="running"
+          :egress="inUse"
+          :max-visible="maxVisible"
         />
+        <span class="node-list-item__latency">
+          <NodeLatency :latency="row.pingLatency" />
+        </span>
         <NodeMenu
           :groups="groups"
           :member-groups="memberGroups"
@@ -71,6 +89,12 @@ const { t } = useI18n();
 .node-list-item__append {
   flex-shrink: 0;
   white-space: nowrap;
+}
+.node-list-item__latency {
+  display: inline-flex;
+  justify-content: flex-end;
+  min-width: 60px;
+  font-variant-numeric: tabular-nums;
 }
 .node-list-item :deep(.v-list-item__prepend > .v-list-item__spacer) {
   width: 8px;

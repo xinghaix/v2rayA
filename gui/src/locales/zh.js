@@ -74,6 +74,8 @@ export default {
       desc: "延迟从高到低",
     },
     inUse: "使用中",
+    moreGroups: "还有 {n} 个代理分组",
+    memberOfGroups: "已加入 {n} 个代理分组",
     addToGroup: "添加到代理组",
     removeFromGroup: "从代理组移除",
     selectAll: "全选",
@@ -650,13 +652,18 @@ export default {
     saveFailed: "无法保存 RoutingA：{message}",
   },
   outbound: {
-    addMessage: "请输入你想要添加的代理分组名称：",
+    addMessage:
+      "请输入你想要添加的代理分组名称（如需在 RoutingA 规则中按名称引用，请使用字母、数字或下划线，如 PROXY_US）：",
     deleteMessage:
       '确定删除代理分组 "{outboundName}"？其中的节点将断开，此操作不可撤销。',
     added: "代理分组已添加",
     addFailed: "无法添加代理分组：{message}",
     deleted: "代理分组已删除",
     deleteFailed: "无法删除代理分组 {group}：{message}",
+    switchFailed: "无法切换代理分组：{message}",
+    fallbackShort: "回退生效",
+    fallbackTo: "无节点 · 已回退至 {group}",
+    fallbackOnStart: "无节点 · 启动将回退至 {group}",
     settingSaved: "代理分组设置已保存",
     settingSaveFailed: "无法保存代理分组设置：{message}",
     probeUrl: "探测 URL",

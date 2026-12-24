@@ -77,6 +77,8 @@ export default {
       desc: "지연 시간 높은 순",
     },
     inUse: "사용 중",
+    moreGroups: "프록시 그룹 +{n}개 더 보기",
+    memberOfGroups: "프록시 그룹 {n}개에 포함됨",
     addToGroup: "프록시 그룹에 추가",
     removeFromGroup: "프록시 그룹에서 제거",
     selectAll: "전체 선택",
@@ -665,13 +667,18 @@ export default {
     saveFailed: "RoutingA 저장 실패: {message}",
   },
   outbound: {
-    addMessage: "추가할 프록시 그룹 이름을 입력하세요:",
+    addMessage:
+      "추가할 프록시 그룹 이름을 입력하세요(RoutingA 규칙에서 이름으로 참조하려면 PROXY_US처럼 영문자·숫자·밑줄을 사용하세요):",
     deleteMessage:
       '프록시 그룹 "{outboundName}"을(를) 삭제하시겠습니까? 해당 그룹의 노드 연결이 해제됩니다. 이 작업은 취소할 수 없습니다.',
     added: "프록시 그룹 추가됨",
     addFailed: "프록시 그룹 추가 실패: {message}",
     deleted: "프록시 그룹 삭제됨",
     deleteFailed: "프록시 그룹 {group} 삭제 실패: {message}",
+    switchFailed: "프록시 그룹 전환 실패: {message}",
+    fallbackShort: "대체 적용",
+    fallbackTo: "{group}(으)로 대체됨",
+    fallbackOnStart: "시작 시 {group}(으)로 대체됨",
     settingSaved: "프록시 그룹 설정 저장됨",
     settingSaveFailed: "프록시 그룹 설정 저장 실패: {message}",
     probeUrl: "탐색 URL",

@@ -120,6 +120,7 @@ export function useNodes() {
   );
   function apply(res: TouchResponse) {
     if (probes.signal.aborted) return;
+    store.syncOutboundState(res);
     const next = res.touch;
     next.subscriptions.forEach((s, i) => {
       s.status = dayjs(s.status)

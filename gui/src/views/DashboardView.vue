@@ -123,6 +123,11 @@ const selectionItems = computed(() => [
     subtitle: `${m.row.net}  ${m.latency}`,
   })),
 ]);
+const isFallback = computed(
+  () =>
+    !!store.effectiveOutbound &&
+    store.effectiveOutbound !== store.activeOutbound,
+);
 function pick(value: string) {
   const outbound = store.outboundName;
   const member = members.value.find((m) => m.key === value);
@@ -231,6 +236,38 @@ defineExpose({ sync });
           />
           <h2 class="md3-title-small">{{ t("dashboard.proxyGroup") }}</h2>
           <OutboundMenu variant="chip" @changed="sync" />
+          <v-chip
+            v-if="store.running === 'running' && isFallback"
+            size="small"
+            variant="tonal"
+            color="tertiary"
+          >
+            {{
+              t("outbound.fallbackTo", {
+                group: store.effectiveOutbound.toUpperCase(),
+              })
+            }}
+          </v-chip>
+          <v-chip
+            v-else-if="store.running === 'running' && members.length"
+            size="small"
+            variant="tonal"
+            color="primary"
+          >
+            {{ t("proxies.inUse") }}
+          </v-chip>
+          <v-chip
+            v-else-if="store.running !== 'running' && isFallback"
+            size="small"
+            variant="tonal"
+            color="tertiary"
+          >
+            {{
+              t("outbound.fallbackOnStart", {
+                group: store.effectiveOutbound.toUpperCase(),
+              })
+            }}
+          </v-chip>
         </div>
         <v-skeleton-loader
           v-if="loading"

@@ -60,6 +60,17 @@ export interface TouchResponse {
   running: boolean;
   networkPaused: boolean;
   touch: Touch;
+  activeOutbound?: string;
+  effectiveOutbound?: string;
+  outboundRev?: number;
+}
+
+/** GET /outbounds, POST /outbound, PUT /outboundActive, DELETE /outbound */
+export interface OutboundsResponse {
+  outbounds: string[];
+  activeOutbound?: string;
+  effectiveOutbound?: string;
+  outboundRev?: number;
 }
 
 /** GET /version */

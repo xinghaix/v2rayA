@@ -256,7 +256,7 @@ async function startSession() {
   });
   void getOutbounds()
     .then((r) => {
-      store.setOutbounds(r.outbounds);
+      store.syncOutboundState(r);
       if (shouldShowOnboarding())
         openDialog(OnboardingDialog, {}, { width: 560 });
     })
@@ -330,6 +330,7 @@ async function toggleRunning() {
           touch.networkPaused,
         );
         store.connectedServer = touch.touch.connectedServer ?? [];
+        store.syncOutboundState(touch);
         void pageRef.value?.sync?.();
       } catch (err) {
         notify.warning(t("v2ray.startFailed", { message: errorText(err) }));
@@ -341,6 +342,7 @@ async function toggleRunning() {
         const res = await deleteV2ray();
         store.setRunning("stopped");
         store.connectedServer = res.touch.connectedServer ?? [];
+        store.syncOutboundState(res);
         void pageRef.value?.sync?.();
       } catch (err) {
         notify.warning(t("v2ray.stopFailed", { message: errorText(err) }));

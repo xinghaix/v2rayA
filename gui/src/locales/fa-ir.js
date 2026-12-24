@@ -78,6 +78,8 @@ export default {
       desc: "بیشترین تأخیر اول",
     },
     inUse: "در حال استفاده",
+    moreGroups: "+{n} گروه پروکسی دیگر",
+    memberOfGroups: "عضو {n} گروه پروکسی",
     addToGroup: "افزودن به گروه پروکسی",
     removeFromGroup: "حذف از گروه پروکسی",
     selectAll: "انتخاب همه",
@@ -669,13 +671,18 @@ export default {
     saveFailed: "ذخیره RoutingA ناموفق بود: {message}",
   },
   outbound: {
-    addMessage: "نام گروه پروکسی را که می‌خواهید اضافه کنید وارد کنید:",
+    addMessage:
+      "نام گروه پروکسی را که می‌خواهید اضافه کنید وارد کنید (برای ارجاع در قوانین RoutingA از حروف، ارقام یا زیرخط مانند PROXY_US استفاده کنید):",
     deleteMessage:
       "گروه پروکسی «{outboundName}» حذف شود؟ اتصال گره‌های آن قطع خواهد شد. این عمل قابل بازگشت نیست.",
     added: "گروه پروکسی اضافه شد",
     addFailed: "افزودن گروه پروکسی ناموفق بود: {message}",
     deleted: "گروه پروکسی حذف شد",
     deleteFailed: "حذف گروه پروکسی {group} ناموفق بود: {message}",
+    switchFailed: "تغییر گروه پروکسی ناموفق بود: {message}",
+    fallbackShort: "جایگزین",
+    fallbackTo: "جایگزین به {group}",
+    fallbackOnStart: "هنگام شروع به {group} بازمی‌گردد",
     settingSaved: "تنظیمات گروه پروکسی ذخیره شد",
     settingSaveFailed: "ذخیره تنظیمات گروه پروکسی ناموفق بود: {message}",
     probeUrl: "نشانی آزمون",

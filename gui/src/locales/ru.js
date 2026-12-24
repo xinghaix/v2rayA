@@ -78,6 +78,8 @@ export default {
       desc: "Сначала с большей задержкой",
     },
     inUse: "Используется",
+    moreGroups: "Ещё +{n} групп прокси",
+    memberOfGroups: "В {n} группах прокси",
     addToGroup: "Добавить в группу прокси",
     removeFromGroup: "Удалить из группы прокси",
     selectAll: "Выбрать все",
@@ -676,13 +678,18 @@ export default {
     saveFailed: "Не удалось сохранить RoutingA: {message}",
   },
   outbound: {
-    addMessage: "Введите имя группы прокси, которую хотите добавить:",
+    addMessage:
+      "Введите имя группы прокси, которую хотите добавить (для ссылки по имени в правилах RoutingA используйте буквы, цифры или подчёркивание, например PROXY_US):",
     deleteMessage:
       'Удалить группу прокси "{outboundName}"? Её узлы будут отключены. Это действие нельзя отменить.',
     added: "Группа прокси добавлена",
     addFailed: "Не удалось добавить группу прокси: {message}",
     deleted: "Группа прокси удалена",
     deleteFailed: "Не удалось удалить группу прокси {group}: {message}",
+    switchFailed: "Не удалось переключить группу прокси: {message}",
+    fallbackShort: "Резерв",
+    fallbackTo: "Переход на {group}",
+    fallbackOnStart: "При запуске перейдёт на {group}",
     settingSaved: "Настройки группы прокси сохранены",
     settingSaveFailed:
       "Не удалось сохранить настройки группы прокси: {message}",

@@ -32,9 +32,9 @@ export function useOutboundGroups() {
       );
       if (res) {
         notify.success(t("outbound.added"));
-        store.setOutbounds((res as { outbounds: unknown }).outbounds);
+        store.syncOutboundState(res);
       } else {
-        store.setOutbounds((await getOutbounds()).outbounds);
+        store.syncOutboundState(await getOutbounds());
       }
       return true;
     } catch (err) {
@@ -52,11 +52,9 @@ export function useOutboundGroups() {
     });
     if (!ok) return false;
     try {
-      const res = (await deleteOutbound({ outbound })) as {
-        outbounds: unknown;
-      };
+      const res = await deleteOutbound({ outbound });
       notify.success(t("outbound.deleted"));
-      store.setOutbounds(res.outbounds);
+      store.syncOutboundState(res);
       return true;
     } catch (err) {
       notify.warning(

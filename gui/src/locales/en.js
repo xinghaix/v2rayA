@@ -78,6 +78,8 @@ export default {
       desc: "Highest latency first",
     },
     inUse: "In use",
+    moreGroups: "+{n} more proxy groups",
+    memberOfGroups: "In 1 proxy group | In {n} proxy groups",
     addToGroup: "Add to proxy group",
     removeFromGroup: "Remove from proxy group",
     selectAll: "Select all",
@@ -675,13 +677,18 @@ export default {
     saveFailed: "Failed to save RoutingA: {message}",
   },
   outbound: {
-    addMessage: "Please input the proxy group name you want to add:",
+    addMessage:
+      "Please input the proxy group name you want to add (use letters, digits, or underscores like PROXY_US to reference it by name in RoutingA rules):",
     deleteMessage:
       'Delete proxy group "{outboundName}"? Its nodes will be disconnected. This cannot be undone.',
     added: "Proxy group added",
     addFailed: "Failed to add proxy group: {message}",
     deleted: "Proxy group deleted",
     deleteFailed: "Failed to delete proxy group {group}: {message}",
+    switchFailed: "Failed to switch proxy group: {message}",
+    fallbackShort: "Fallback",
+    fallbackTo: "Fallback to {group}",
+    fallbackOnStart: "Will fall back to {group}",
     settingSaved: "Proxy group settings saved",
     settingSaveFailed: "Failed to save proxy group settings: {message}",
     probeUrl: "Probe URL",

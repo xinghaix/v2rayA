@@ -10,6 +10,7 @@ import {
   postV2ray,
   getPorts,
   putSetting,
+  putOutboundActive,
   putOutboundConnections,
   putOutboundSelection,
   getNodeLatency,
@@ -38,6 +39,7 @@ vi.mock("@/api", async (original) => ({
   deleteV2ray: vi.fn(),
   getPorts: vi.fn(),
   putSetting: vi.fn(),
+  putOutboundActive: vi.fn(),
   putOutboundSelection: vi.fn(),
   putOutboundConnections: vi.fn(),
   getNodeLatency: vi.fn(),
@@ -263,6 +265,12 @@ describe("dashboard", () => {
   });
 
   test("names the proxy group in view on the card and switches it from there", async () => {
+    vi.mocked(putOutboundActive).mockResolvedValueOnce({
+      outbounds: ["proxy", "work"],
+      activeOutbound: "work",
+      effectiveOutbound: "work",
+      outboundRev: 1,
+    });
     wrapper = mountWithApp(DashboardView);
     useAppStore().setOutbounds(["proxy", "work"]);
     await flushPromises();
@@ -278,6 +286,7 @@ describe("dashboard", () => {
       new MouseEvent("click", { bubbles: true }),
     );
     await flushPromises();
+    expect(putOutboundActive).toHaveBeenCalledWith({ outbound: "work" });
     expect(useAppStore().outboundName).toBe("work");
     expect(wrapper.get(".dashboard-connection").text()).toContain("Subscribed");
   });

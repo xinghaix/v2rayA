@@ -18,6 +18,7 @@ import OutboundMenu from "@/components/OutboundMenu.vue";
 import TrafficChart from "@/components/TrafficChart.vue";
 import { useTraffic } from "@/composables/useTraffic";
 import { formatBytes, formatRate } from "@/lib/format";
+import EgressCard from "./dashboard/EgressCard.vue";
 import { useDashboard } from "./dashboard/model";
 import type { SubscriptionAction } from "./proxies/model";
 import {
@@ -128,12 +129,19 @@ const isFallback = computed(
     !!store.effectiveOutbound &&
     store.effectiveOutbound !== store.activeOutbound,
 );
+const egressCard = ref<{
+  refresh: (force?: boolean) => Promise<void>;
+} | null>(null);
+async function syncAll() {
+  await sync();
+  void egressCard.value?.refresh(false);
+}
 function pick(value: string) {
   const outbound = store.outboundName;
   const member = members.value.find((m) => m.key === value);
   void selectNode(member ? member.which : null, outbound);
 }
-defineExpose({ sync });
+defineExpose({ sync: syncAll });
 </script>
 
 <template>
@@ -141,518 +149,530 @@ defineExpose({ sync });
     <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{
       error
     }}</v-alert>
-    <div class="dashboard-grid" :class="{ 'dashboard-grid--wide': wide }">
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-wide pa-4"
-      >
-        <div class="d-flex align-center flex-wrap ga-2 mb-3">
-          <v-icon :icon="mdiChartLine" size="20" color="on-surface-variant" />
-          <h2 class="md3-title-small flex-grow-1">
-            {{ t("dashboard.networkSpeed") }}
-          </h2>
-          <div
-            class="d-flex flex-wrap ga-4 md3-label-large dashboard-figures"
+    <div class="dashboard-sections">
+      <div class="dashboard-top" :class="{ 'dashboard-grid--wide': wide }">
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-speed pa-4"
+        >
+          <div class="d-flex align-center flex-wrap ga-2 mb-3">
+            <v-icon :icon="mdiChartLine" size="20" color="on-surface-variant" />
+            <h2 class="md3-title-small flex-grow-1">
+              {{ t("dashboard.networkSpeed") }}
+            </h2>
+            <div
+              class="d-flex flex-wrap ga-4 md3-label-large dashboard-figures"
+              dir="ltr"
+            >
+              <span
+                :aria-label="`${t('traffic.download')}: ${formatRate(traffic.down.value)}`"
+                >↓ {{ formatRate(traffic.down.value) }}</span
+              >
+              <span
+                :aria-label="`${t('traffic.upload')}: ${formatRate(traffic.up.value)}`"
+                >↑ {{ formatRate(traffic.up.value) }}</span
+              >
+            </div>
+          </div>
+          <div class="dashboard-chart">
+            <TrafficChart
+              :down="traffic.downSeries.value"
+              :up="traffic.upSeries.value"
+            />
+          </div>
+          <p
+            class="md3-body-small text-on-surface-variant dashboard-figures mt-2 mb-0"
             dir="ltr"
           >
-            <span
-              :aria-label="`${t('traffic.download')}: ${formatRate(traffic.down.value)}`"
-              >↓ {{ formatRate(traffic.down.value) }}</span
-            >
-            <span
-              :aria-label="`${t('traffic.upload')}: ${formatRate(traffic.up.value)}`"
-              >↑ {{ formatRate(traffic.up.value) }}</span
-            >
+            {{ t("dashboard.trafficUsage") }}: ↓
+            {{ formatBytes(traffic.downTotal.value) }} ↑
+            {{ formatBytes(traffic.upTotal.value) }}
+          </p>
+        </v-card>
+
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-status pa-4"
+        >
+          <div class="d-flex align-center ga-2 mb-3">
+            <v-icon :icon="mdiPower" size="20" color="on-surface-variant" />
+            <h2 class="md3-title-small">{{ t("dashboard.status") }}</h2>
           </div>
-        </div>
-        <div class="dashboard-chart">
-          <TrafficChart
-            :down="traffic.downSeries.value"
-            :up="traffic.upSeries.value"
-          />
-        </div>
-        <p
-          class="md3-body-small text-on-surface-variant dashboard-figures mt-2 mb-0"
-          dir="ltr"
-        >
-          {{ t("dashboard.trafficUsage") }}: ↓
-          {{ formatBytes(traffic.downTotal.value) }} ↑
-          {{ formatBytes(traffic.upTotal.value) }}
-        </p>
-      </v-card>
+          <p
+            class="md3-headline-small mb-1 d-flex align-center ga-3"
+            role="status"
+          >
+            <span
+              class="dashboard-state-dot"
+              :class="`dashboard-state-dot--${store.running}`"
+              aria-hidden="true"
+            />
+            {{ stateLabel }}
+          </p>
+          <p class="md3-body-small text-on-surface-variant mb-5" dir="ltr">
+            {{ store.version?.variant || "" }}
+            {{ store.version?.coreVersion || "" }}
+          </p>
+          <div class="dashboard-actions d-flex flex-wrap align-center ga-2">
+            <v-btn
+              color="primary"
+              variant="flat"
+              :prepend-icon="mdiPower"
+              :loading="busy"
+              :disabled="!canToggle"
+              @click="toggleRunning"
+            >
+              {{
+                t(store.running === "running" ? "v2ray.stop" : "v2ray.start")
+              }}
+            </v-btn>
+            <v-btn variant="text" @click="store.view = 'logs'">{{
+              t("common.log")
+            }}</v-btn>
+          </div>
+        </v-card>
 
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-status pa-4"
-      >
-        <div class="d-flex align-center ga-2 mb-3">
-          <v-icon :icon="mdiPower" size="20" color="on-surface-variant" />
-          <h2 class="md3-title-small">{{ t("dashboard.status") }}</h2>
-        </div>
-        <p
-          class="md3-headline-small mb-1 d-flex align-center ga-3"
-          role="status"
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-connection pa-4"
         >
-          <span
-            class="dashboard-state-dot"
-            :class="`dashboard-state-dot--${store.running}`"
-            aria-hidden="true"
-          />
-          {{ stateLabel }}
-        </p>
-        <p class="md3-body-small text-on-surface-variant mb-5" dir="ltr">
-          {{ store.version?.variant || "" }}
-          {{ store.version?.coreVersion || "" }}
-        </p>
-        <div class="dashboard-actions d-flex flex-wrap align-center ga-2">
-          <v-btn
-            color="primary"
-            variant="flat"
-            :prepend-icon="mdiPower"
-            :loading="busy"
-            :disabled="!canToggle"
-            @click="toggleRunning"
-          >
-            {{ t(store.running === "running" ? "v2ray.stop" : "v2ray.start") }}
-          </v-btn>
-          <v-btn variant="text" @click="store.view = 'logs'">{{
-            t("common.log")
-          }}</v-btn>
-        </div>
-      </v-card>
-
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-connection pa-4"
-      >
-        <div class="d-flex align-center flex-wrap ga-2 mb-3">
-          <v-icon
-            :icon="mdiServerNetwork"
-            size="20"
-            color="on-surface-variant"
-          />
-          <h2 class="md3-title-small">{{ t("dashboard.proxyGroup") }}</h2>
-          <OutboundMenu variant="chip" @changed="sync" />
-          <v-chip
-            v-if="store.running === 'running' && isFallback"
-            size="small"
-            variant="tonal"
-            color="tertiary"
-          >
-            {{
-              t("outbound.fallbackTo", {
-                group: store.effectiveOutbound.toUpperCase(),
-              })
-            }}
-          </v-chip>
-          <v-chip
-            v-else-if="store.running === 'running' && members.length"
-            size="small"
-            variant="tonal"
-            color="primary"
-          >
-            {{ t("proxies.inUse") }}
-          </v-chip>
-          <v-chip
-            v-else-if="store.running !== 'running' && isFallback"
-            size="small"
-            variant="tonal"
-            color="tertiary"
-          >
-            {{
-              t("outbound.fallbackOnStart", {
-                group: store.effectiveOutbound.toUpperCase(),
-              })
-            }}
-          </v-chip>
-        </div>
-        <v-skeleton-loader
-          v-if="loading"
-          type="list-item-two-line"
-          class="bg-transparent"
-        />
-        <template v-else-if="members.length">
-          <v-menu>
-            <template #activator="{ props: menu }">
-              <v-btn
-                v-bind="menu"
-                variant="text"
-                class="dashboard-node-name text-none px-2 ms-n2 mb-1"
-                :append-icon="mdiChevronDown"
-                :disabled="selecting"
-                :aria-label="t('dashboard.switchNode')"
-              >
-                <span class="md3-title-medium dashboard-wrap" dir="auto">{{
-                  nodeInUse
-                    ? nodeInUse.row.name || nodeInUse.row.address
-                    : t("dashboard.autoFastest")
-                }}</span>
-              </v-btn>
-            </template>
-            <v-list density="compact" min-width="280">
-              <v-list-item
-                v-for="item in selectionItems"
-                :key="item.value"
-                :title="item.title"
-                :subtitle="item.subtitle || undefined"
-                :active="item.value === selectionValue"
-                role="menuitemradio"
-                :aria-checked="item.value === selectionValue"
-                @click="pick(item.value)"
-              />
-            </v-list>
-          </v-menu>
           <div class="d-flex align-center flex-wrap ga-2 mb-3">
-            <span
-              v-if="nodeInUse"
-              class="md3-body-medium text-on-surface-variant"
-              dir="ltr"
-              >{{ nodeInUse.row.net }}</span
-            >
-            <span
-              v-if="nodeInUse"
-              class="md3-body-medium text-on-surface-variant dashboard-figures"
-              dir="ltr"
-              >{{ nodeInUse.latency }}</span
-            >
+            <v-icon
+              :icon="mdiServerNetwork"
+              size="20"
+              color="on-surface-variant"
+            />
+            <h2 class="md3-title-small">{{ t("dashboard.proxyGroup") }}</h2>
+            <OutboundMenu variant="chip" @changed="syncAll" />
             <v-chip
-              v-if="nodeInUse?.which.selected"
+              v-if="store.running === 'running' && isFallback"
               size="small"
               variant="tonal"
-              >{{ t("dashboard.pinned") }}</v-chip
+              color="tertiary"
             >
+              {{
+                t("outbound.fallbackTo", {
+                  group: store.effectiveOutbound.toUpperCase(),
+                })
+              }}
+            </v-chip>
             <v-chip
-              v-else-if="members.length >= 2"
+              v-else-if="store.running === 'running' && members.length"
               size="small"
               variant="tonal"
-              >{{ t("dashboard.balanced", members.length) }}</v-chip
+              color="primary"
             >
+              {{ t("proxies.inUse") }}
+            </v-chip>
+            <v-chip
+              v-else-if="store.running !== 'running' && isFallback"
+              size="small"
+              variant="tonal"
+              color="tertiary"
+            >
+              {{
+                t("outbound.fallbackOnStart", {
+                  group: store.effectiveOutbound.toUpperCase(),
+                })
+              }}
+            </v-chip>
           </div>
-          <div class="dashboard-actions d-flex justify-end">
+          <v-skeleton-loader
+            v-if="loading"
+            type="list-item-two-line"
+            class="bg-transparent"
+          />
+          <template v-else-if="members.length">
+            <v-menu>
+              <template #activator="{ props: menu }">
+                <v-btn
+                  v-bind="menu"
+                  variant="text"
+                  class="dashboard-node-name text-none px-2 ms-n2 mb-1"
+                  :append-icon="mdiChevronDown"
+                  :disabled="selecting"
+                  :aria-label="t('dashboard.switchNode')"
+                >
+                  <span class="md3-title-medium dashboard-wrap" dir="auto">{{
+                    nodeInUse
+                      ? nodeInUse.row.name || nodeInUse.row.address
+                      : t("dashboard.autoFastest")
+                  }}</span>
+                </v-btn>
+              </template>
+              <v-list density="compact" min-width="280">
+                <v-list-item
+                  v-for="item in selectionItems"
+                  :key="item.value"
+                  :title="item.title"
+                  :subtitle="item.subtitle || undefined"
+                  :active="item.value === selectionValue"
+                  role="menuitemradio"
+                  :aria-checked="item.value === selectionValue"
+                  @click="pick(item.value)"
+                />
+              </v-list>
+            </v-menu>
+            <div class="d-flex align-center flex-wrap ga-2 mb-3">
+              <span
+                v-if="nodeInUse"
+                class="md3-body-medium text-on-surface-variant"
+                dir="ltr"
+                >{{ nodeInUse.row.net }}</span
+              >
+              <span
+                v-if="nodeInUse"
+                class="md3-body-medium text-on-surface-variant dashboard-figures"
+                dir="ltr"
+                >{{ nodeInUse.latency }}</span
+              >
+              <v-chip
+                v-if="nodeInUse?.which.selected"
+                size="small"
+                variant="tonal"
+                >{{ t("dashboard.pinned") }}</v-chip
+              >
+              <v-chip
+                v-else-if="members.length >= 2"
+                size="small"
+                variant="tonal"
+                >{{ t("dashboard.balanced", members.length) }}</v-chip
+              >
+            </div>
+            <div class="dashboard-actions d-flex justify-end">
+              <v-btn variant="text" @click="editGroup">{{
+                t("dashboard.editGroup")
+              }}</v-btn>
+            </div>
+          </template>
+          <template v-else>
+            <p class="md3-body-medium mb-4">{{ t("dashboard.emptyGroup") }}</p>
             <v-btn variant="text" @click="editGroup">{{
               t("dashboard.editGroup")
             }}</v-btn>
-          </div>
-        </template>
-        <template v-else>
-          <p class="md3-body-medium mb-4">{{ t("dashboard.emptyGroup") }}</p>
-          <v-btn variant="text" @click="editGroup">{{
-            t("dashboard.editGroup")
-          }}</v-btn>
-        </template>
-      </v-card>
+          </template>
+        </v-card>
 
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-transparent pa-4"
-        :loading="quickSaving"
-      >
-        <div class="d-flex align-center ga-2 mb-3">
-          <v-icon
-            :icon="mdiShieldOutline"
-            size="20"
-            color="on-surface-variant"
+        <EgressCard ref="egressCard" :node-in-use-key="nodeInUse?.key ?? ''" />
+      </div>
+
+      <div class="dashboard-grid" :class="{ 'dashboard-grid--wide': wide }">
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-transparent pa-4"
+          :loading="quickSaving"
+        >
+          <div class="d-flex align-center ga-2 mb-3">
+            <v-icon
+              :icon="mdiShieldOutline"
+              size="20"
+              color="on-surface-variant"
+            />
+            <h2 class="md3-title-small">{{ t("setting.transparentProxy") }}</h2>
+          </div>
+          <v-skeleton-loader
+            v-if="quickLoading"
+            type="list-item"
+            class="bg-transparent"
           />
-          <h2 class="md3-title-small">{{ t("setting.transparentProxy") }}</h2>
-        </div>
-        <v-skeleton-loader
-          v-if="quickLoading"
-          type="list-item"
-          class="bg-transparent"
-        />
-        <template v-else>
-          <v-select
-            :model-value="quick.transparent"
-            :aria-label="t('setting.transparentProxy')"
-            :items="transparentItems"
-            :disabled="quickDisabled"
-            density="compact"
-            hide-details
-            @update:model-value="(value) => setQuick('transparent', value)"
-          />
-          <v-expand-transition>
+          <template v-else>
             <v-select
-              v-if="quick.transparent !== 'close'"
-              :model-value="quick.transparentType"
-              :aria-label="t('setting.transparentType')"
-              :label="t('setting.transparentType')"
-              :items="transparentTypeItems"
+              :model-value="quick.transparent"
+              :aria-label="t('setting.transparentProxy')"
+              :items="transparentItems"
               :disabled="quickDisabled"
               density="compact"
               hide-details
-              class="mt-3"
-              @update:model-value="
-                (value) => setQuick('transparentType', value)
-              "
+              @update:model-value="(value) => setQuick('transparent', value)"
             />
-          </v-expand-transition>
-          <v-switch
-            :model-value="quick.portSharing"
-            :label="t('setting.portSharingOn')"
-            :disabled="quickDisabled"
-            hide-details
-            class="mt-2"
-            @update:model-value="(value) => setQuick('portSharing', !!value)"
-          />
-          <v-switch
-            v-if="store.version?.os === 'linux' && !store.lite"
-            :model-value="quick.ipforward"
-            :label="t('setting.ipForwardOn')"
-            :disabled="quickDisabled"
-            hide-details
-            @update:model-value="(value) => setQuick('ipforward', !!value)"
-          />
-        </template>
-      </v-card>
-
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-splitting pa-4"
-        :loading="quickSaving"
-      >
-        <div class="d-flex align-center ga-2 mb-3">
-          <v-icon :icon="mdiRoutes" size="20" color="on-surface-variant" />
-          <h2 class="md3-title-small">{{ t("setting.pacMode") }}</h2>
-        </div>
-        <v-skeleton-loader
-          v-if="quickLoading"
-          type="list-item@3"
-          class="bg-transparent"
-        />
-        <v-radio-group
-          v-else
-          :model-value="quick.pacMode"
-          :aria-label="t('setting.pacMode')"
-          :disabled="quickDisabled"
-          hide-details
-          @update:model-value="
-            (value) => value !== null && setQuick('pacMode', value)
-          "
-        >
-          <v-radio
-            v-for="item in pacItems"
-            :key="item.value"
-            :value="item.value"
-            :label="item.title"
-          />
-        </v-radio-group>
-        <div class="dashboard-actions d-flex flex-wrap ga-2">
-          <v-btn variant="text" @click="editRoutingA">{{
-            t("routingA.title")
-          }}</v-btn>
-          <v-btn variant="text" @click="editPorts">{{
-            t("customAddressPort.title")
-          }}</v-btn>
-        </div>
-      </v-card>
-
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-latency pa-4"
-      >
-        <div class="d-flex align-center ga-2 mb-3">
-          <v-icon :icon="mdiSpeedometer" size="20" color="on-surface-variant" />
-          <h2 class="md3-title-small flex-grow-1">
-            {{ t("dashboard.nodeLatency") }}
-          </h2>
-          <v-btn
-            variant="tonal"
-            size="small"
-            :loading="testing === 'all'"
-            :disabled="!members.length || !!testing"
-            @click="testMembers"
-            >{{ t("dashboard.testLatency") }}</v-btn
-          >
-        </div>
-        <v-skeleton-loader
-          v-if="loading"
-          type="list-item-two-line@2"
-          class="bg-transparent"
-        />
-        <v-list
-          v-else-if="members.length"
-          ref="latencyList"
-          bg-color="transparent"
-          class="pa-0 dashboard-latency-list"
-        >
-          <v-list-item
-            v-for="member in ranked.slice(0, latencyRows)"
-            :key="member.key"
-            class="px-0 py-1"
-            min-height="0"
-          >
-            <div class="d-flex align-center ga-2 mb-1">
-              <span
-                v-if="member.key === nodeInUse?.key"
-                class="dashboard-active-dot"
-                :aria-label="t('dashboard.inUse')"
-                role="img"
+            <v-expand-transition>
+              <v-select
+                v-if="quick.transparent !== 'close'"
+                :model-value="quick.transparentType"
+                :aria-label="t('setting.transparentType')"
+                :label="t('setting.transparentType')"
+                :items="transparentTypeItems"
+                :disabled="quickDisabled"
+                density="compact"
+                hide-details
+                class="mt-3"
+                @update:model-value="
+                  (value) => setQuick('transparentType', value)
+                "
               />
-              <span
-                class="md3-body-medium flex-grow-1 dashboard-wrap"
-                dir="auto"
-                >{{ member.row.name || member.row.address }}</span
-              >
-              <span
-                class="md3-label-medium flex-shrink-0 dashboard-figures"
+            </v-expand-transition>
+            <v-switch
+              :model-value="quick.portSharing"
+              :label="t('setting.portSharingOn')"
+              :disabled="quickDisabled"
+              hide-details
+              class="mt-2"
+              @update:model-value="(value) => setQuick('portSharing', !!value)"
+            />
+            <v-switch
+              v-if="store.version?.os === 'linux' && !store.lite"
+              :model-value="quick.ipforward"
+              :label="t('setting.ipForwardOn')"
+              :disabled="quickDisabled"
+              hide-details
+              @update:model-value="(value) => setQuick('ipforward', !!value)"
+            />
+          </template>
+        </v-card>
+
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-splitting pa-4"
+          :loading="quickSaving"
+        >
+          <div class="d-flex align-center ga-2 mb-3">
+            <v-icon :icon="mdiRoutes" size="20" color="on-surface-variant" />
+            <h2 class="md3-title-small">{{ t("setting.pacMode") }}</h2>
+          </div>
+          <v-skeleton-loader
+            v-if="quickLoading"
+            type="list-item@3"
+            class="bg-transparent"
+          />
+          <v-radio-group
+            v-else
+            :model-value="quick.pacMode"
+            :aria-label="t('setting.pacMode')"
+            :disabled="quickDisabled"
+            hide-details
+            @update:model-value="
+              (value) => value !== null && setQuick('pacMode', value)
+            "
+          >
+            <v-radio
+              v-for="item in pacItems"
+              :key="item.value"
+              :value="item.value"
+              :label="item.title"
+            />
+          </v-radio-group>
+          <div class="dashboard-actions d-flex flex-wrap ga-2">
+            <v-btn variant="text" @click="editRoutingA">{{
+              t("routingA.title")
+            }}</v-btn>
+            <v-btn variant="text" @click="editPorts">{{
+              t("customAddressPort.title")
+            }}</v-btn>
+          </div>
+        </v-card>
+
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-latency pa-4"
+        >
+          <div class="d-flex align-center ga-2 mb-3">
+            <v-icon
+              :icon="mdiSpeedometer"
+              size="20"
+              color="on-surface-variant"
+            />
+            <h2 class="md3-title-small flex-grow-1">
+              {{ t("dashboard.nodeLatency") }}
+            </h2>
+            <v-btn
+              variant="tonal"
+              size="small"
+              :loading="testing === 'all'"
+              :disabled="!members.length || !!testing"
+              @click="testMembers"
+              >{{ t("dashboard.testLatency") }}</v-btn
+            >
+          </div>
+          <v-skeleton-loader
+            v-if="loading"
+            type="list-item-two-line@2"
+            class="bg-transparent"
+          />
+          <v-list
+            v-else-if="members.length"
+            ref="latencyList"
+            bg-color="transparent"
+            class="pa-0 dashboard-latency-list"
+          >
+            <v-list-item
+              v-for="member in ranked.slice(0, latencyRows)"
+              :key="member.key"
+              class="px-0 py-1"
+              min-height="0"
+            >
+              <div class="d-flex align-center ga-2 mb-1">
+                <span
+                  v-if="member.key === nodeInUse?.key"
+                  class="dashboard-active-dot"
+                  :aria-label="t('dashboard.inUse')"
+                  role="img"
+                />
+                <span
+                  class="md3-body-medium flex-grow-1 dashboard-wrap"
+                  dir="auto"
+                  >{{ member.row.name || member.row.address }}</span
+                >
+                <span
+                  class="md3-label-medium flex-shrink-0 dashboard-figures"
+                  dir="ltr"
+                  >{{ member.latency }}</span
+                >
+              </div>
+              <v-progress-linear
+                :model-value="
+                  member.ms === undefined ? 0 : (member.ms / slowest) * 100
+                "
+                :aria-label="member.row.name || member.row.address"
+                height="4"
+                rounded
+                color="primary"
+              />
+            </v-list-item>
+          </v-list>
+          <p v-else class="md3-body-medium">{{ t("dashboard.emptyGroup") }}</p>
+          <div
+            v-if="members.length > latencyRows"
+            class="dashboard-actions d-flex"
+          >
+            <v-btn variant="text" @click="store.view = 'proxies'">{{
+              t("dashboard.moreMembers", members.length - latencyRows)
+            }}</v-btn>
+          </div>
+        </v-card>
+
+        <v-card
+          color="surface-container-low"
+          rounded="xl"
+          class="dashboard-subscriptions pa-4"
+        >
+          <div class="d-flex align-center flex-wrap ga-2 mb-3">
+            <v-icon :icon="mdiRss" size="20" color="on-surface-variant" />
+            <h2 class="md3-title-small flex-grow-1">
+              {{ t("common.subscriptions") }}
+              <span class="md3-label-medium text-on-surface-variant ms-1">{{
+                loading ? "" : subscriptions.length
+              }}</span>
+            </h2>
+            <v-tooltip :text="t('operations.import')">
+              <template #activator="{ props }">
+                <v-btn
+                  v-bind="props"
+                  :icon="mdiPlus"
+                  size="40"
+                  variant="text"
+                  :aria-label="t('operations.import')"
+                  :disabled="loading"
+                  @click="importNodes('subscription')"
+                />
+              </template>
+            </v-tooltip>
+            <v-btn
+              variant="tonal"
+              class="dashboard-text-button"
+              :loading="updatingAll"
+              :disabled="loading || !subscriptions.length || subscriptionsBusy"
+              @click="updateAll"
+              >{{ t("dashboard.updateAll") }}</v-btn
+            >
+          </div>
+          <v-skeleton-loader
+            v-if="loading"
+            type="list-item-two-line@2"
+            class="bg-transparent"
+          />
+          <v-list
+            v-else-if="subscriptions.length"
+            bg-color="transparent"
+            class="pa-0"
+          >
+            <v-list-item
+              v-for="subscription in subscriptions.slice(0, 2)"
+              :key="subscription.id"
+              class="px-0 py-2"
+            >
+              <p class="md3-title-small mb-1 dashboard-wrap" dir="auto">
+                {{ subscription.name }}
+              </p>
+              <p
+                v-if="
+                  subscription.host && subscription.name !== subscription.host
+                "
+                class="md3-body-small text-on-surface-variant mb-1 dashboard-wrap"
                 dir="ltr"
-                >{{ member.latency }}</span
               >
-            </div>
-            <v-progress-linear
-              :model-value="
-                member.ms === undefined ? 0 : (member.ms / slowest) * 100
-              "
-              :aria-label="member.row.name || member.row.address"
-              height="4"
-              rounded
-              color="primary"
-            />
-          </v-list-item>
-        </v-list>
-        <p v-else class="md3-body-medium">{{ t("dashboard.emptyGroup") }}</p>
-        <div
-          v-if="members.length > latencyRows"
-          class="dashboard-actions d-flex"
-        >
-          <v-btn variant="text" @click="store.view = 'proxies'">{{
-            t("dashboard.moreMembers", members.length - latencyRows)
-          }}</v-btn>
-        </div>
-      </v-card>
-
-      <v-card
-        color="surface-container-low"
-        rounded="xl"
-        class="dashboard-subscriptions pa-4"
-      >
-        <div class="d-flex align-center flex-wrap ga-2 mb-3">
-          <v-icon :icon="mdiRss" size="20" color="on-surface-variant" />
-          <h2 class="md3-title-small flex-grow-1">
-            {{ t("common.subscriptions") }}
-            <span class="md3-label-medium text-on-surface-variant ms-1">{{
-              loading ? "" : subscriptions.length
-            }}</span>
-          </h2>
-          <v-tooltip :text="t('operations.import')">
-            <template #activator="{ props }">
-              <v-btn
-                v-bind="props"
-                :icon="mdiPlus"
-                size="40"
-                variant="text"
-                :aria-label="t('operations.import')"
-                :disabled="loading"
-                @click="importNodes('subscription')"
+                {{ subscription.host }}
+              </p>
+              <p
+                class="md3-body-small text-on-surface-variant mb-2 dashboard-wrap"
+                dir="auto"
+              >
+                {{ subscription.summary }}
+              </p>
+              <v-progress-linear
+                v-if="subscription.usage?.percent !== undefined"
+                :model-value="subscription.usage.percent"
+                :aria-label="subscription.summary"
+                height="4"
+                rounded
+                color="primary"
+                class="mb-2"
               />
-            </template>
-          </v-tooltip>
-          <v-btn
-            variant="tonal"
-            class="dashboard-text-button"
-            :loading="updatingAll"
-            :disabled="loading || !subscriptions.length || subscriptionsBusy"
-            @click="updateAll"
-            >{{ t("dashboard.updateAll") }}</v-btn
-          >
-        </div>
-        <v-skeleton-loader
-          v-if="loading"
-          type="list-item-two-line@2"
-          class="bg-transparent"
-        />
-        <v-list
-          v-else-if="subscriptions.length"
-          bg-color="transparent"
-          class="pa-0"
-        >
-          <v-list-item
-            v-for="subscription in subscriptions.slice(0, 2)"
-            :key="subscription.id"
-            class="px-0 py-2"
-          >
-            <p class="md3-title-small mb-1 dashboard-wrap" dir="auto">
-              {{ subscription.name }}
+              <p class="md3-body-small text-on-surface-variant ma-0">
+                {{ t("dashboard.updatedAt", { time: subscription.updatedAt }) }}
+              </p>
+              <template #append>
+                <v-menu>
+                  <template #activator="{ props: menu }">
+                    <v-btn
+                      v-bind="menu"
+                      :icon="mdiDotsVertical"
+                      size="40"
+                      variant="text"
+                      :aria-label="`${t('common.menu')}: ${subscription.name}`"
+                      :loading="updating === subscription.id"
+                      :disabled="subscriptionsBusy"
+                    >
+                      <v-icon :icon="mdiDotsVertical" size="20" />
+                    </v-btn>
+                  </template>
+                  <v-list density="compact" min-width="200">
+                    <v-list-item
+                      v-for="action in ['update', 'edit', 'share', 'delete']"
+                      :key="action"
+                      :title="t(`operations.${actionKeys[action]}`)"
+                      @click="
+                        subscriptionAction(
+                          subscription,
+                          action as SubscriptionAction,
+                        )
+                      "
+                    />
+                  </v-list>
+                </v-menu>
+              </template>
+            </v-list-item>
+          </v-list>
+          <div v-else>
+            <p class="md3-body-medium my-4">
+              {{ t("dashboard.noSubscriptions") }}
             </p>
-            <p
-              v-if="
-                subscription.host && subscription.name !== subscription.host
-              "
-              class="md3-body-small text-on-surface-variant mb-1 dashboard-wrap"
-              dir="ltr"
-            >
-              {{ subscription.host }}
-            </p>
-            <p
-              class="md3-body-small text-on-surface-variant mb-2 dashboard-wrap"
-              dir="auto"
-            >
-              {{ subscription.summary }}
-            </p>
-            <v-progress-linear
-              v-if="subscription.usage?.percent !== undefined"
-              :model-value="subscription.usage.percent"
-              :aria-label="subscription.summary"
-              height="4"
-              rounded
-              color="primary"
-              class="mb-2"
-            />
-            <p class="md3-body-small text-on-surface-variant ma-0">
-              {{ t("dashboard.updatedAt", { time: subscription.updatedAt }) }}
-            </p>
-            <template #append>
-              <v-menu>
-                <template #activator="{ props: menu }">
-                  <v-btn
-                    v-bind="menu"
-                    :icon="mdiDotsVertical"
-                    size="40"
-                    variant="text"
-                    :aria-label="`${t('common.menu')}: ${subscription.name}`"
-                    :loading="updating === subscription.id"
-                    :disabled="subscriptionsBusy"
-                  >
-                    <v-icon :icon="mdiDotsVertical" size="20" />
-                  </v-btn>
-                </template>
-                <v-list density="compact" min-width="200">
-                  <v-list-item
-                    v-for="action in ['update', 'edit', 'share', 'delete']"
-                    :key="action"
-                    :title="t(`operations.${actionKeys[action]}`)"
-                    @click="
-                      subscriptionAction(
-                        subscription,
-                        action as SubscriptionAction,
-                      )
-                    "
-                  />
-                </v-list>
-              </v-menu>
-            </template>
-          </v-list-item>
-        </v-list>
-        <div v-else>
-          <p class="md3-body-medium my-4">
-            {{ t("dashboard.noSubscriptions") }}
-          </p>
-          <v-btn variant="text" @click="store.view = 'subscriptions'">{{
-            t("operations.import")
-          }}</v-btn>
-        </div>
-        <div v-if="subscriptions.length > 2" class="dashboard-actions d-flex">
-          <v-btn variant="text" @click="store.view = 'subscriptions'">{{
-            t("dashboard.moreSubscriptions")
-          }}</v-btn>
-        </div>
-      </v-card>
+            <v-btn variant="text" @click="store.view = 'subscriptions'">{{
+              t("operations.import")
+            }}</v-btn>
+          </div>
+          <div v-if="subscriptions.length > 2" class="dashboard-actions d-flex">
+            <v-btn variant="text" @click="store.view = 'subscriptions'">{{
+              t("dashboard.moreSubscriptions")
+            }}</v-btn>
+          </div>
+        </v-card>
+      </div>
     </div>
   </div>
 </template>
@@ -661,22 +681,31 @@ defineExpose({ sync });
 .dashboard {
   container-type: inline-size;
 }
+.dashboard-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dashboard-top,
 .dashboard-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
 }
+.dashboard-top > *,
 .dashboard-grid > * {
   min-width: 0;
 }
 /* every tile is a column whose action row sits on the bottom edge, so
    the rows of one grid row line up whatever the tiles hold */
+.dashboard-top > .v-card,
 .dashboard-grid > .v-card {
   display: flex;
   flex-direction: column;
 }
 /* nothing but the action row and the latency list takes the tile's spare height (a v-input would) */
+.dashboard-top > .v-card > :not(.dashboard-actions, .dashboard-latency-list),
 .dashboard-grid > .v-card > :not(.dashboard-actions, .dashboard-latency-list) {
   flex: 0 0 auto;
 }
@@ -689,22 +718,22 @@ defineExpose({ sync });
   margin-top: auto;
   padding-top: 12px;
 }
-.dashboard-grid--wide {
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+.dashboard-top.dashboard-grid--wide,
+.dashboard-grid.dashboard-grid--wide {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.dashboard-grid--wide .dashboard-wide {
-  grid-column: span 2;
-}
-/* the subscriptions run the whole row, their rows side by side */
-.dashboard-grid--wide .dashboard-full {
-  grid-column: 1 / -1;
+@container (width >= 1020px) {
+  .dashboard-top.dashboard-grid--wide {
+    grid-template-columns: 1.22fr minmax(200px, 0.78fr) 1fr 1fr;
+  }
+  .dashboard-grid.dashboard-grid--wide {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 @container (width < 536px) {
-  .dashboard-grid--wide {
+  .dashboard-top.dashboard-grid--wide,
+  .dashboard-grid.dashboard-grid--wide {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .dashboard-grid--wide .dashboard-wide {
-    grid-column: span 1;
   }
 }
 .dashboard-wrap {

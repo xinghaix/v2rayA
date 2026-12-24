@@ -5,6 +5,7 @@ import type { VueWrapper } from "@vue/test-utils";
 import type * as api from "@/api";
 import {
   deleteV2ray,
+  getEgress,
   getSetting,
   getTouch,
   postV2ray,
@@ -34,6 +35,7 @@ import DashboardView from "../DashboardView.vue";
 vi.mock("@/api", async (original) => ({
   ...(await original<typeof api>()),
   getTouch: vi.fn(),
+  getEgress: vi.fn(),
   getSetting: vi.fn(),
   postV2ray: vi.fn(),
   deleteV2ray: vi.fn(),
@@ -117,6 +119,17 @@ beforeEach(() => {
   // the tile pings the members once on arrival; a test that wants a
   // result arranges it after the mount
   vi.mocked(getNodeLatency).mockResolvedValue({ whiches: [] });
+  vi.mocked(getEgress).mockResolvedValue({
+    direct: {},
+    proxy: {
+      running: false,
+      activeOutbound: "proxy",
+      effectiveOutbound: "",
+      group: "proxy",
+      unavailableReason: "stopped",
+    },
+    checkedAt: 0,
+  });
   vi.mocked(getTouch).mockResolvedValue(response());
   vi.mocked(getSetting).mockResolvedValue({
     setting: {

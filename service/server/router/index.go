@@ -307,6 +307,7 @@ func Run() error {
 		auth.GET("params", controller.GetParams)
 		auth.PUT("routingA", controller.PutRoutingA)
 		auth.GET("outbounds", controller.GetOutbounds)
+		auth.GET("egress", controller.GetEgress)
 		auth.GET("outbound", controller.GetOutbound)
 		auth.POST("outbound", controller.PostOutbound)
 		auth.PUT("outbound", controller.PutOutbound)

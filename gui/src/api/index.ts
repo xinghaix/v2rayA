@@ -14,6 +14,7 @@ import type {
   Param,
   DnsRule,
   DnsRulesResponse,
+  EgressResponse,
   OutboundsResponse,
   Ports,
   Setting,
@@ -155,6 +156,19 @@ export const deleteOutbound = (
     url: "outbound",
     method: "delete",
     data: body,
+    ...o,
+  });
+export const getEgress = (
+  params: { outbound?: string; refresh?: boolean } = {},
+  o: RequestOptions = {},
+) =>
+  call<EgressResponse>({
+    url: "egress",
+    method: "get",
+    params: {
+      ...(params.outbound ? { outbound: params.outbound } : {}),
+      ...(params.refresh ? { refresh: 1 } : {}),
+    },
     ...o,
   });
 

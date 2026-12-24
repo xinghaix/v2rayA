@@ -73,6 +73,34 @@ export interface OutboundsResponse {
   outboundRev?: number;
 }
 
+/** GET /egress */
+export interface EgressEndpoint {
+  ip: string;
+  countryCode?: string;
+}
+
+export interface EgressGroupResult {
+  ipv4?: EgressEndpoint;
+  ipv6?: EgressEndpoint;
+}
+
+export interface ProxyEgressResult {
+  running: boolean;
+  activeOutbound: string;
+  effectiveOutbound: string;
+  group: string;
+  fallback?: boolean;
+  ipv4?: EgressEndpoint;
+  ipv6?: EgressEndpoint;
+  unavailableReason?: string;
+}
+
+export interface EgressResponse {
+  direct: EgressGroupResult;
+  proxy: ProxyEgressResult;
+  checkedAt: number;
+}
+
 /** GET /version */
 export interface VersionResponse {
   version: string;

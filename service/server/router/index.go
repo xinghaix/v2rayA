@@ -310,6 +310,7 @@ func Run() error {
 		auth.GET("outbound", controller.GetOutbound)
 		auth.POST("outbound", controller.PostOutbound)
 		auth.PUT("outbound", controller.PutOutbound)
+		auth.PUT("outboundActive", controller.PutOutboundActive)
 		auth.PUT("outboundConnections", controller.PutOutboundConnections)
 		auth.PUT("outboundSelection", controller.PutOutboundSelection)
 		auth.DELETE("outbound", controller.DeleteOutbound)

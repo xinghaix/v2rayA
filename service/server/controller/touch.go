@@ -16,10 +16,14 @@ func getTouch(ctx *gin.Context) {
 	running := v2ray.ProcessManager.ServiceRunning()
 	networkPaused := v2ray.ProcessManager.NetworkPaused()
 	t := touch.GenerateTouch()
+	status := currentOutboundStatus()
 	common.ResponseSuccess(ctx, gin.H{
-		"running":       running,
-		"networkPaused": networkPaused,
-		"touch":         t,
+		"running":           running,
+		"networkPaused":     networkPaused,
+		"touch":             t,
+		"activeOutbound":    status.activeOutbound,
+		"effectiveOutbound": status.effectiveOutbound,
+		"outboundRev":       status.rev,
 	})
 }
 
@@ -41,5 +45,6 @@ func DeleteTouch(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }

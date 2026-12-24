@@ -4,17 +4,87 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/db/configure"
+	"github.com/v2rayA/v2rayA/kernel/v2ray"
 	"github.com/v2rayA/v2rayA/server/service"
 )
 
+type outboundStatusSnapshot struct {
+	activeOutbound    string
+	effectiveOutbound string
+	rev               uint64
+}
+
+var (
+	outboundStateMu  sync.RWMutex
+	outboundRev      uint64
+	inFlightSnapshot *outboundStatusSnapshot
+)
+
+func currentOutboundStatus() outboundStatusSnapshot {
+	outboundStateMu.RLock()
+	if inFlightSnapshot != nil {
+		snap := *inFlightSnapshot
+		outboundStateMu.RUnlock()
+		return snap
+	}
+	rev := outboundRev
+	outboundStateMu.RUnlock()
+	return outboundStatusSnapshot{
+		activeOutbound:    configure.GetActiveOutbound(),
+		effectiveOutbound: configure.ResolveEffectiveOutbound(),
+		rev:               rev,
+	}
+}
+
+func bumpOutboundRev() {
+	outboundStateMu.Lock()
+	outboundRev++
+	outboundStateMu.Unlock()
+}
+
+func beginOutboundInFlight(prevActive, prevEffective string) func(committed bool) {
+	outboundStateMu.Lock()
+	inFlightSnapshot = &outboundStatusSnapshot{
+		activeOutbound:    prevActive,
+		effectiveOutbound: prevEffective,
+		rev:               outboundRev,
+	}
+	outboundStateMu.Unlock()
+	var once sync.Once
+	return func(committed bool) {
+		once.Do(func() {
+			outboundStateMu.Lock()
+			if committed {
+				outboundRev++
+			}
+			inFlightSnapshot = nil
+			outboundStateMu.Unlock()
+		})
+	}
+}
+
+func outboundExists(target string) bool {
+	for _, name := range configure.GetOutbounds() {
+		if name == target {
+			return true
+		}
+	}
+	return false
+}
+
 func GetOutbounds(ctx *gin.Context) {
 	outbounds := configure.GetOutbounds()
+	status := currentOutboundStatus()
 	common.ResponseSuccess(ctx, gin.H{
-		"outbounds": outbounds,
+		"outbounds":         outbounds,
+		"activeOutbound":    status.activeOutbound,
+		"effectiveOutbound": status.effectiveOutbound,
+		"outboundRev":       status.rev,
 	})
 }
 
@@ -27,14 +97,89 @@ func PostOutbound(ctx *gin.Context) {
 	var data struct {
 		Outbound string `json:"outbound"`
 	}
-	if err := ctx.ShouldBindJSON(&data); err != nil || data.Outbound == "" {
+	if err := ctx.ShouldBindJSON(&data); err != nil || strings.TrimSpace(data.Outbound) == "" {
 		common.ResponseError(ctx, badRequest("outbound", "request body must be a JSON object with a non-empty \"outbound\" string"))
 		return
 	}
-	if err := configure.AddOutbound(data.Outbound); err != nil {
+	name := strings.TrimSpace(data.Outbound)
+	wasBlank := configure.IsBlankOutboundState()
+	if err := configure.AddOutbound(name); err != nil {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	if wasBlank {
+		_ = configure.SetActiveOutbound(name)
+	}
+	bumpOutboundRev()
+	GetOutbounds(ctx)
+}
+
+func PutOutboundActive(ctx *gin.Context) {
+	release, ok := beginMutation(ctx)
+	if !ok {
+		return
+	}
+	defer release()
+	var data struct {
+		Outbound string `json:"outbound"`
+	}
+	if err := ctx.ShouldBindJSON(&data); err != nil || strings.TrimSpace(data.Outbound) == "" {
+		common.ResponseError(ctx, badRequest("outbound", "request body must be a JSON object with a non-empty \"outbound\" string"))
+		return
+	}
+	target := data.Outbound
+	if !outboundExists(target) {
+		common.ResponseError(ctx, badRequest("outbound", fmt.Sprintf("outbound group %q does not exist", target)))
+		return
+	}
+
+	previousRaw := configure.GetActiveOutboundRaw()
+	previousActive := configure.GetActiveOutbound()
+	previousEffective := configure.ResolveEffectiveOutbound()
+	nextEffective := configure.ResolveEffectiveOutboundFor(target)
+	runningTmpl := v2ray.ProcessManager.GetRunningTemplate()
+	needReload := v2ray.ProcessManager.Running() && (runningTmpl == nil || runningTmpl.EffectiveOutbound != nextEffective)
+
+	restoreActive := func() error {
+		if previousRaw == "" {
+			return configure.ResetActiveOutbound()
+		}
+		return configure.SetActiveOutbound(previousRaw)
+	}
+
+	if !needReload {
+		if err := configure.SetActiveOutbound(target); err != nil {
+			common.ResponseError(ctx, logError(err))
+			return
+		}
+		bumpOutboundRev()
+		GetOutbounds(ctx)
+		return
+	}
+
+	endInFlight := beginOutboundInFlight(previousActive, previousEffective)
+	committed := false
+	defer func() {
+		endInFlight(committed)
+	}()
+	err := service.ApplyCoreConfig(func() func() error {
+		return restoreActive
+	}, func() error {
+		return configure.SetActiveOutbound(target)
+	})
+	if err != nil {
+		endInFlight(false)
+		var failure *service.ApplyCoreConfigError
+		if !errors.As(err, &failure) {
+			common.ResponseError(ctx, logError(err))
+			return
+		}
+		invalidConfigErr := fmt.Errorf("invalid config: %w", failure)
+		common.ResponseError(ctx, common.Coded("INVALID_CONFIG", invalidConfigErr, map[string]interface{}{"detail": failure.Error()}))
+		return
+	}
+	committed = true
+	endInFlight(true)
 	GetOutbounds(ctx)
 }
 
@@ -116,16 +261,39 @@ func DeleteOutbound(ctx *gin.Context) {
 		return
 	}
 
-	if w := configure.GetConnectedServersByOutbound(data.Outbound); w != nil {
+	wasRunning := v2ray.ProcessManager.Running()
+	previousMembers := configure.GetConnectedServersByOutbound(data.Outbound)
+	previousSetting := configure.GetOutboundSetting(data.Outbound)
+	previousActiveRaw := configure.GetActiveOutboundRaw()
+	disconnected := false
+	restoreOnFailure := func(cause error) error {
+		var restoreErrs []string
+		if restoreErr := configure.RestoreOutbound(data.Outbound, previousSetting, previousMembers, previousActiveRaw); restoreErr != nil {
+			restoreErrs = append(restoreErrs, fmt.Sprintf("restore database: %v", restoreErr))
+		}
+		if wasRunning && (disconnected || !v2ray.ProcessManager.Running()) {
+			if coreErr := v2ray.UpdateV2RayConfig(); coreErr != nil {
+				restoreErrs = append(restoreErrs, fmt.Sprintf("restore running core: %v", coreErr))
+			}
+		}
+		if len(restoreErrs) > 0 {
+			return fmt.Errorf("%w (rollback failed: %s)", cause, strings.Join(restoreErrs, "; "))
+		}
+		return cause
+	}
+
+	if previousMembers != nil && previousMembers.Len() > 0 {
 		if err := service.Disconnect(configure.NodeRef{Outbound: data.Outbound}, true); err != nil {
-			common.ResponseError(ctx, logError(err))
+			common.ResponseError(ctx, logError(restoreOnFailure(err)))
 			return
 		}
+		disconnected = true
 	}
 	if err := configure.RemoveOutbound(data.Outbound); err != nil {
-		common.ResponseError(ctx, logError(err))
+		common.ResponseError(ctx, logError(restoreOnFailure(err)))
 		return
 	}
+	bumpOutboundRev()
 	GetOutbounds(ctx)
 }
 
@@ -202,6 +370,7 @@ func PutOutboundConnections(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }
 
@@ -266,5 +435,6 @@ func PutOutboundSelection(ctx *gin.Context) {
 		common.ResponseError(ctx, common.Coded("INVALID_CONFIG", fmt.Errorf("invalid config: %w", failure.UpdateErr), map[string]interface{}{"detail": failure.UpdateErr.Error()}))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }

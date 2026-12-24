@@ -29,6 +29,7 @@ func PostConnection(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }
 
@@ -51,6 +52,7 @@ func DeleteConnection(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }
 

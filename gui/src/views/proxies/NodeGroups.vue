@@ -1,27 +1,113 @@
+<script lang="ts">
+const PILL_GAP = 4;
+const PILL_PADDING = 16;
+const PILL_DOT_WIDTH = 11; // 6px dot + 5px gap
+const PILL_MAX_WIDTH = 116;
+const MORE_PADDING = 14;
+const SAFETY_MARGIN = 4;
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+const textWidthCache = new Map<string, number>();
+
+function measureLabelWidth(text: string): number {
+  const cached = textWidthCache.get(text);
+  if (cached !== undefined) return cached;
+  let width: number;
+  if (measureCtx === undefined && typeof document !== "undefined") {
+    try {
+      const canvas = document.createElement("canvas");
+      measureCtx = canvas.getContext("2d");
+      if (measureCtx) {
+        measureCtx.font =
+          '500 11px "Red Hat Text", -apple-system, BlinkMacSystemFont, sans-serif';
+      }
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (measureCtx) {
+    // Include 0.5px letter-spacing from md3-label-small.
+    width = Math.ceil(measureCtx.measureText(text).width + text.length * 0.5);
+  } else {
+    // Fallback heuristic for non-canvas test environments (e.g. happy-dom).
+    let est = 0;
+    for (const ch of text) est += ch.charCodeAt(0) > 0x7f ? 11.5 : 7.2;
+    width = Math.ceil(est);
+  }
+  if (textWidthCache.size > 512) textWidthCache.clear();
+  textWidthCache.set(text, width);
+  return width;
+}
+
+export function fitVisibleCount(
+  labels: string[],
+  hasDot: boolean[],
+  availableWidth: number,
+  cap?: number,
+): number {
+  const total = labels.length;
+  if (total === 0) return 0;
+  const maxAllowed = cap !== undefined ? Math.min(total, cap) : total;
+  if (availableWidth <= 0) return Math.min(total, cap ?? 2);
+
+  const widths = labels.map((label, i) =>
+    Math.min(
+      PILL_MAX_WIDTH,
+      measureLabelWidth(label) +
+        PILL_PADDING +
+        (hasDot[i] ? PILL_DOT_WIDTH : 0),
+    ),
+  );
+
+  // If every group fits without needing a "+N" button, show them all.
+  const allWidth =
+    widths.reduce((sum, w) => sum + w, 0) + (total - 1) * PILL_GAP;
+  if (total <= maxAllowed && allWidth + SAFETY_MARGIN <= availableWidth) {
+    return total;
+  }
+
+  // Otherwise fit as many pills as possible alongside the "+N" overflow pill.
+  let used = 0;
+  let count = 0;
+  const limit = Math.min(maxAllowed, total - 1);
+  for (let i = 0; i < limit; i++) {
+    const nextUsed = used + (i > 0 ? PILL_GAP : 0) + widths[i];
+    const moreWidth =
+      MORE_PADDING + measureLabelWidth(`+${total - (i + 1)}`) + SAFETY_MARGIN;
+    if (nextUsed + PILL_GAP + moreWidth <= availableWidth) {
+      used = nextUsed;
+      count = i + 1;
+    } else {
+      break;
+    }
+  }
+  return Math.max(1, count);
+}
+</script>
+
 <script setup lang="ts">
 // Node proxy group membership pills with active-group-first ordering,
-// Material 3 borderless tonal hierarchy, and "+N" overflow menu.
+// Material 3 borderless tonal hierarchy, and space-aware "+N" overflow menu.
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
 defineOptions({ name: "NodeGroups" });
-const props = withDefaults(
-  defineProps<{
-    /** proxy groups this node belongs to, in backend order */
-    groups: string[];
-    /** persisted active default proxy group */
-    activeOutbound: string;
-    /** runtime effective proxy group (may differ on empty-group fallback) */
-    effectiveOutbound: string;
-    /** true only while the core is actively running */
-    running: boolean;
-    /** true only when this node is the definite single/pinned egress node of the effective group */
-    egress: boolean;
-    /** maximum pills shown inline before collapsing into +N */
-    maxVisible?: number;
-  }>(),
-  { maxVisible: 2 },
-);
+const props = defineProps<{
+  /** proxy groups this node belongs to, in backend order */
+  groups: string[];
+  /** persisted active default proxy group */
+  activeOutbound: string;
+  /** runtime effective proxy group (may differ on empty-group fallback) */
+  effectiveOutbound: string;
+  /** true only while the core is actively running */
+  running: boolean;
+  /** true only when this node is the definite single/pinned egress node of the effective group */
+  egress: boolean;
+  /** available horizontal budget in px; when set, fits as many pills as space permits */
+  availableWidth?: number;
+  /** optional hard cap (or fallback count when availableWidth is omitted) */
+  maxVisible?: number;
+}>();
 
 const { t } = useI18n();
 
@@ -44,9 +130,6 @@ const ordered = computed(() => {
   });
 });
 
-const visible = computed(() => ordered.value.slice(0, props.maxVisible));
-const hidden = computed(() => ordered.value.slice(props.maxVisible));
-
 function pillTier(group: string): "active" | "fallback" | "neutral" {
   if (group === props.activeOutbound && !isFallbackMode.value) return "active";
   if (isFallbackMode.value && group === props.effectiveOutbound)
@@ -57,6 +140,23 @@ function pillTier(group: string): "active" | "fallback" | "neutral" {
 function showEgressDot(group: string): boolean {
   return props.running && props.egress && group === resolvedEffective.value;
 }
+
+const visibleCount = computed(() => {
+  const list = ordered.value;
+  if (!list.length) return 0;
+  if (props.availableWidth && props.availableWidth > 0) {
+    return fitVisibleCount(
+      list.map((g) => g.toUpperCase()),
+      list.map((g) => showEgressDot(g)),
+      props.availableWidth,
+      props.maxVisible,
+    );
+  }
+  return Math.min(list.length, props.maxVisible ?? 2);
+});
+
+const visible = computed(() => ordered.value.slice(0, visibleCount.value));
+const hidden = computed(() => ordered.value.slice(visibleCount.value));
 
 function pillTitle(group: string): string {
   const label = group.toUpperCase();
@@ -166,7 +266,7 @@ function pillTitle(group: string): string {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  max-width: 104px;
+  max-width: 116px;
   white-space: nowrap;
   flex-shrink: 0;
 }

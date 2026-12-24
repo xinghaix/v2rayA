@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import {
@@ -27,6 +27,52 @@ const { width } = useDisplay();
 const expanded = computed(() => width.value >= 840);
 /** phones: the batch bar keeps the test button and folds the rest into a menu */
 const compact = computed(() => width.value < 600);
+// Track the actual container width with one observer so NodeGroups fills all
+// spare horizontal room before collapsing excess pills into "+N".
+const rootEl = ref<HTMLElement | null>(null);
+const containerWidth = ref(0);
+let resizeObserver: ResizeObserver | undefined;
+let resizeFrame = 0;
+onMounted(() => {
+  if (!rootEl.value) return;
+  containerWidth.value = Math.round(rootEl.value.clientWidth);
+  if (typeof ResizeObserver === "undefined") return;
+  resizeObserver = new ResizeObserver(([entry]) => {
+    const next = Math.round(entry.contentRect.width);
+    if (next === containerWidth.value) return;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      containerWidth.value = next;
+    });
+  });
+  resizeObserver.observe(rootEl.value);
+});
+onUnmounted(() => {
+  cancelAnimationFrame(resizeFrame);
+  resizeObserver?.disconnect();
+});
+const effectiveWidth = computed(() => {
+  if (containerWidth.value > 0) return containerWidth.value;
+  // Fallback before first measurement (or in non-layout test environments).
+  const w = width.value;
+  if (w >= 1200) return Math.min(1352, w - 304);
+  if (w >= 600) return w - 128;
+  return Math.max(280, w - 32);
+});
+const listGroupsMaxWidth = computed(() => {
+  const cw = effectiveWidth.value;
+  // On compact (<600px) rows, NodeGroups sits inside .v-list-item__content
+  // alongside the left checkbox and right latency + menu columns (~232px total).
+  if (compact.value) return Math.max(110, cw - 232);
+  return Math.max(120, Math.min(cw - 360, Math.round(cw * 0.56)));
+});
+const cardGroupsMaxWidth = computed(() => {
+  const cw = effectiveWidth.value;
+  if (!expanded.value) return Math.max(140, cw - 84);
+  const cols = Math.max(1, Math.floor((cw + 12) / (240 + 12)));
+  const cardWidth = (cw - (cols - 1) * 12) / cols;
+  return Math.max(140, Math.floor(cardWidth - 84));
+});
 const model = useProxies();
 const { store } = model;
 const {
@@ -79,7 +125,7 @@ onMounted(sync);
 </script>
 
 <template>
-  <div class="proxies" :class="{ 'proxies--expanded': expanded }">
+  <div ref="rootEl" class="proxies" :class="{ 'proxies--expanded': expanded }">
     <div class="proxies__toolbar">
       <v-text-field
         v-model="query"
@@ -362,6 +408,7 @@ onMounted(sync);
               :effective-outbound="store.effectiveOutbound"
               :running="store.running === 'running'"
               :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
+              :groups-max-width="cardGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"
               :testing="testing"
@@ -387,6 +434,7 @@ onMounted(sync);
               :effective-outbound="store.effectiveOutbound"
               :running="store.running === 'running'"
               :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
+              :groups-max-width="listGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"
               :testing="testing"

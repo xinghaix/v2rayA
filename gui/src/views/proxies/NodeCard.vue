@@ -16,6 +16,7 @@ defineProps<{
   effectiveOutbound: string;
   running: boolean;
   inUse: boolean;
+  groupsMaxWidth?: number;
   checked: boolean;
   disabled: boolean;
   testing: boolean;
@@ -63,7 +64,7 @@ const emit = defineEmits<{
             :effective-outbound="effectiveOutbound"
             :running="running"
             :egress="inUse"
-            :max-visible="2"
+            :available-width="groupsMaxWidth"
           />
         </div>
         <div class="d-flex align-center ga-2 mt-1">

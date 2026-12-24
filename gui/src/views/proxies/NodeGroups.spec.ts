@@ -46,6 +46,38 @@ describe("NodeGroups membership pills and overflow folding", () => {
     expect(items.join(" ")).toContain("PROXY_HK");
   });
 
+  test("shows all groups when availableWidth is wide enough and folds progressively as width shrinks", async () => {
+    wrapper = mountWithApp(NodeGroups, {
+      props: {
+        groups: ["proxy", "PROXY_US", "PROXY-JP", "PROXY_HK"],
+        activeOutbound: "PROXY-JP",
+        effectiveOutbound: "PROXY-JP",
+        running: true,
+        egress: true,
+        availableWidth: 520,
+      },
+    });
+    await flushPromises();
+    expect(wrapper.findAll(".node-groups__pill")).toHaveLength(4);
+    expect(wrapper.find(".node-groups__more").exists()).toBe(false);
+
+    await wrapper.setProps({ availableWidth: 260 });
+    await flushPromises();
+    expect(wrapper.findAll(".node-groups__pill")).toHaveLength(3);
+    expect(wrapper.get(".node-groups__more").text()).toBe("+1");
+
+    await wrapper.setProps({ availableWidth: 200 });
+    await flushPromises();
+    expect(wrapper.findAll(".node-groups__pill")).toHaveLength(2);
+    expect(wrapper.get(".node-groups__more").text()).toBe("+2");
+
+    await wrapper.setProps({ availableWidth: 140 });
+    await flushPromises();
+    expect(wrapper.findAll(".node-groups__pill")).toHaveLength(1);
+    expect(wrapper.get(".node-groups__pill").text()).toBe("PROXY-JP");
+    expect(wrapper.get(".node-groups__more").text()).toBe("+3");
+  });
+
   test("omits egress dot when core is stopped or node is not definite single/pinned egress", async () => {
     wrapper = mountWithApp(NodeGroups, {
       props: {

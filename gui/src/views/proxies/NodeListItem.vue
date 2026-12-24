@@ -18,6 +18,7 @@ defineProps<{
   effectiveOutbound: string;
   running: boolean;
   inUse: boolean;
+  groupsMaxWidth?: number;
   checked: boolean;
   disabled: boolean;
   testing: boolean;
@@ -28,7 +29,6 @@ const emit = defineEmits<{
 }>();
 const { width } = useDisplay();
 const compact = computed(() => width.value < 600);
-const maxVisible = computed(() => (width.value >= 960 ? 2 : 1));
 </script>
 <template>
   <v-list-item class="node-list-item" :disabled="disabled">
@@ -53,7 +53,7 @@ const maxVisible = computed(() => (width.value >= 960 ? 2 : 1));
         :effective-outbound="effectiveOutbound"
         :running="running"
         :egress="inUse"
-        :max-visible="1"
+        :available-width="groupsMaxWidth"
       />
     </div>
     <template #append>
@@ -65,7 +65,7 @@ const maxVisible = computed(() => (width.value >= 960 ? 2 : 1));
           :effective-outbound="effectiveOutbound"
           :running="running"
           :egress="inUse"
-          :max-visible="maxVisible"
+          :available-width="groupsMaxWidth"
         />
         <span class="node-list-item__latency">
           <NodeLatency :latency="row.pingLatency" />

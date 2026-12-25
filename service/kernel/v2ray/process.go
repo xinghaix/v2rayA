@@ -330,6 +330,12 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 	serverInfos := make([]serverInfo, 0, css.Len())
 	loc := configure.NewLocator()
 	for _, cs := range css.Get() {
+		if cs.TYPE == configure.SubscriptionServerType {
+			subs := loc.Subscriptions()
+			if cs.Sub >= 0 && cs.Sub < len(subs) && subs[cs.Sub].Disabled {
+				continue
+			}
+		}
 		sr, err := loc.Locate(cs)
 		if err != nil {
 			return nil, nil, err

@@ -33,17 +33,12 @@ func PatchSubscription(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouch(ctx)
 }
 
 /*更新订阅*/
 func PutSubscription(ctx *gin.Context) {
-	release, ok := beginMutation(ctx)
-	if !ok {
-		return
-	}
-	defer release()
-
 	var data struct {
 		configure.NodeRef
 		// BypassProxy selects a direct route for this one subscription fetch.
@@ -58,22 +53,58 @@ func PutSubscription(ctx *gin.Context) {
 	}
 	err := ctx.ShouldBindJSON(&data)
 	index := data.ID - 1
-	if err != nil || data.TYPE != configure.SubscriptionType || index < 0 || index >= configure.GetLenSubscriptions() {
+	if err != nil || data.TYPE != configure.SubscriptionType || index < 0 {
 		common.ResponseError(ctx, badRequest("subscription", "request body must be a subscription item with _type \"subscription\" and an existing positive id"))
 		return
 	}
-	fetchMeta, err := service.UpdateSubscriptionDetailed(index, false, service.SubscriptionFetchOptions{
+
+	opts := service.SubscriptionFetchOptions{
 		BypassProxy:    data.BypassProxy,
 		FetchMode:      data.FetchMode,
 		UserAgent:      data.UserAgent,
 		ForceOverwrite: data.ForceOverwrite,
 		Content:        data.Content,
 		Address:        data.Address,
-	})
+	}
+
+	// Phase 1: snapshot target metadata under ConfigurationMu briefly without
+	// blocking other subscriptions during slow remote HTTP fetches.
+	service.ConfigurationMu.Lock()
+	subCount := configure.GetLenSubscriptions()
+	if index >= subCount {
+		service.ConfigurationMu.Unlock()
+		common.ResponseError(ctx, badRequest("subscription", "request body must be a subscription item with _type \"subscription\" and an existing positive id"))
+		return
+	}
+	plan, err := service.PrepareSubscriptionUpdate(index, opts)
+	service.ConfigurationMu.Unlock()
 	if err != nil {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	defer plan.Release()
+
+	// Phase 2: fetch/parse outside the global mutation lock so a slow or failing
+	// subscription never stalls other subscriptions or UI operations.
+	nodes, meta, result, err := service.FetchPreparedSubscription(ctx.Request.Context(), plan)
+	if err != nil {
+		common.ResponseError(ctx, logError(err))
+		return
+	}
+
+	// Phase 3: serialize only the DB commit and optional core reload.
+	release, ok := beginMutation(ctx)
+	if !ok {
+		return
+	}
+	defer release()
+
+	fetchMeta, err := service.CommitSubscriptionUpdate(plan, nodes, meta, result, false)
+	if err != nil {
+		common.ResponseError(ctx, logError(err))
+		return
+	}
+	bumpOutboundRev()
 	getTouchWithFetchMeta(ctx, fetchMeta)
 }
 
@@ -114,5 +145,6 @@ func PostSubscriptionRollback(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
+	bumpOutboundRev()
 	getTouchWithFetchMeta(ctx, fetchMeta)
 }

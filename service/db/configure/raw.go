@@ -23,6 +23,7 @@ type SubscriptionRaw struct {
 	AllowDirectRecovery    bool                   `json:"allowDirectRecovery"`
 	UserAgent              string                 `json:"userAgent,omitempty"`
 	Temporary              bool                   `json:"temporary"`
+	Disabled               bool                   `json:"disabled"`
 	Remarks                string                 `json:"remarks,omitempty"`
 	ProfileTitle           string                 `json:"profileTitle,omitempty"`
 	Address                string                 `json:"address"`
@@ -42,21 +43,58 @@ func (s *SubscriptionRaw) IsLocal() bool {
 }
 
 func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
-	s := SubscriptionRaw{UpdateMode: SubscriptionUpdateDisabled, FailureIntervalMinutes: 1}
-	rawList := gjson.GetBytes(b, "servers").Array()
-	for _, raw := range rawList {
-		var obj serverObj.ServerObj
-		obj, err := serverObj.New(raw.Get("serverObj.protocol").String())
-		if err != nil {
-			return nil, err
-		}
-		s.Servers = append(s.Servers, ServerRaw{ServerObj: obj})
+	// Decode scalar metadata first so one malformed server entry cannot discard
+	// the entire subscription or shift later subscription indexes.
+	type subscriptionMeta struct {
+		NodeDns                string                 `json:"nodeDns"`
+		DatabaseID             int64                  `json:"databaseId"`
+		UpdateMode             SubscriptionUpdateMode `json:"updateMode"`
+		UpdateIntervalMinutes  int                    `json:"updateIntervalMinutes"`
+		FailureIntervalMinutes int                    `json:"failureIntervalMinutes"`
+		AllowDirectRecovery    bool                   `json:"allowDirectRecovery"`
+		UserAgent              string                 `json:"userAgent,omitempty"`
+		Temporary              bool                   `json:"temporary"`
+		Disabled               bool                   `json:"disabled"`
+		Remarks                string                 `json:"remarks,omitempty"`
+		ProfileTitle           string                 `json:"profileTitle,omitempty"`
+		Address                string                 `json:"address"`
+		Status                 string                 `json:"status"`
+		Info                   string                 `json:"info"`
+		AutoSelect             bool                   `json:"autoSelect"`
 	}
-	if err := jsoniter.Unmarshal(b, &s); err != nil {
+	meta := subscriptionMeta{UpdateMode: SubscriptionUpdateDisabled, FailureIntervalMinutes: 1}
+	if err := jsoniter.Unmarshal(b, &meta); err != nil {
 		return nil, err
 	}
-	if s.Servers == nil {
-		s.Servers = []ServerRaw{}
+	s := SubscriptionRaw{
+		NodeDns:                meta.NodeDns,
+		DatabaseID:             meta.DatabaseID,
+		UpdateMode:             meta.UpdateMode,
+		UpdateIntervalMinutes:  meta.UpdateIntervalMinutes,
+		FailureIntervalMinutes: meta.FailureIntervalMinutes,
+		AllowDirectRecovery:    meta.AllowDirectRecovery,
+		UserAgent:              meta.UserAgent,
+		Temporary:              meta.Temporary,
+		Disabled:               meta.Disabled,
+		Remarks:                meta.Remarks,
+		ProfileTitle:           meta.ProfileTitle,
+		Address:                meta.Address,
+		Status:                 meta.Status,
+		Info:                   meta.Info,
+		AutoSelect:             meta.AutoSelect,
+		Servers:                []ServerRaw{},
+	}
+	rawList := gjson.GetBytes(b, "servers").Array()
+	if len(rawList) > 0 {
+		s.Servers = make([]ServerRaw, 0, len(rawList))
+		for i, raw := range rawList {
+			sr, err := Bytes2ServerRaw([]byte(raw.Raw))
+			if err != nil {
+				log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription %q: %v", i+1, s.Address, err)
+				continue
+			}
+			s.Servers = append(s.Servers, *sr)
+		}
 	}
 	return &s, nil
 }

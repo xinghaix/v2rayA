@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     allow_direct_recovery INTEGER NOT NULL DEFAULT 0,
     user_agent TEXT NOT NULL DEFAULT '',
     temporary INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
     filter TEXT DEFAULT '',
     group_id TEXT DEFAULT '',
     sort INTEGER NOT NULL DEFAULT 0,
@@ -120,6 +121,7 @@ func MigrateSchema(db *sql.DB) error {
 		{"allow_direct_recovery", "INTEGER NOT NULL DEFAULT 0"},
 		{"user_agent", "TEXT NOT NULL DEFAULT ''"},
 		{"temporary", "INTEGER NOT NULL DEFAULT 0"},
+		{"disabled", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, column := range columns {
 		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name = ?", column.name).Scan(&count); err != nil {

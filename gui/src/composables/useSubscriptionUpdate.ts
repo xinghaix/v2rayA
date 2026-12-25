@@ -25,6 +25,11 @@ export function formatSubscriptionFetchMessage(
       t("subscription.fallbackUA", { ua: meta.userAgentUsed || "clash.meta" }),
     );
   }
+  if (meta.skippedNodes && meta.skippedNodes > 0) {
+    notes.push(
+      t("subscription.skippedInvalidNodes", { count: meta.skippedNodes }),
+    );
+  }
   if (!notes.length) return base;
   return `${base} (${notes.join(" · ")})`;
 }

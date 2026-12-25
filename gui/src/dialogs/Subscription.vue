@@ -31,9 +31,16 @@ const form = reactive({
   failureIntervalMinutes: 1,
   allowDirectRecovery: false,
   temporary: false,
+  disabled: false,
   ...props.subscription,
   servers: [],
   nodeDns: props.subscription.nodeDns || "auto",
+});
+const enabled = computed({
+  get: () => !form.disabled,
+  set: (value: boolean) => {
+    form.disabled = !value;
+  },
 });
 
 const updateModes = computed(() => [
@@ -100,9 +107,15 @@ async function save() {
     ...(props.subscription.temporary !== undefined || form.temporary
       ? { temporary: form.temporary }
       : {}),
+    ...(props.subscription.disabled !== undefined || form.disabled
+      ? { disabled: form.disabled }
+      : {}),
   };
   if (props.subscription.temporary === undefined && !form.temporary) {
     delete (payload as Partial<typeof payload>).temporary;
+  }
+  if (props.subscription.disabled === undefined && !form.disabled) {
+    delete (payload as Partial<typeof payload>).disabled;
   }
   saving.value = true;
   try {
@@ -129,6 +142,28 @@ async function save() {
     </v-card-item>
     <v-card-text class="px-6">
       <v-form ref="validation" @submit.prevent="save">
+        <v-sheet
+          color="surface-container-high"
+          rounded="lg"
+          class="px-4 py-3 mb-4"
+        >
+          <v-switch
+            v-model="enabled"
+            color="primary"
+            inset
+            :label="t('subscription.enabled')"
+            hide-details
+          />
+          <p class="md3-body-small text-medium-emphasis ma-0 mt-1">
+            {{
+              t(
+                form.disabled
+                  ? "subscription.disabledHint"
+                  : "subscription.enabledHint",
+              )
+            }}
+          </p>
+        </v-sheet>
         <v-textarea
           v-model="form.address"
           :label="t('subscription.subscription')"
@@ -161,6 +196,7 @@ async function save() {
           class="update-mode-select"
           :items="updateModes"
           :label="t('subscription.updateMode')"
+          :disabled="form.disabled"
         />
         <p class="md3-body-large mb-4">
           {{ updateModeHelp }}
@@ -175,6 +211,7 @@ async function save() {
             :label="t('subscription.updateIntervalMinutes')"
             :rules="[intervalRule(1)]"
             :hint="t('subscription.regularHelp')"
+            :disabled="form.disabled"
             persistent-hint
           />
         </div>
@@ -188,6 +225,7 @@ async function save() {
             :label="t('subscription.failureIntervalMinutes')"
             :rules="[intervalRule(1)]"
             :hint="t('subscription.failureHelp')"
+            :disabled="form.disabled"
             persistent-hint
           />
         </div>
@@ -195,6 +233,7 @@ async function save() {
           <v-switch
             v-model="form.allowDirectRecovery"
             :label="t('subscription.allowDirectRecovery')"
+            :disabled="form.disabled"
             hide-details
           />
           <p class="md3-body-small text-medium-emphasis mb-4">
@@ -219,6 +258,7 @@ async function save() {
         <v-switch
           v-model="form.temporary"
           :label="t('subscription.temporary')"
+          :disabled="form.disabled"
           hide-details
         />
         <p class="md3-body-small text-medium-emphasis mb-3">
@@ -227,6 +267,7 @@ async function save() {
         <v-switch
           v-model="form.autoSelect"
           :label="t('subscription.autoSelect')"
+          :disabled="form.disabled"
           hide-details
         />
       </v-form>

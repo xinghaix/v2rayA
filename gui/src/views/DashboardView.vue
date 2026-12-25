@@ -48,10 +48,12 @@ const {
   editGroup,
   importNodes,
   subscriptions,
+  enabledSubscriptionCount,
+  eligibleUpdateCount,
   selecting,
   testing,
   updatingAll,
-  subscriptionsBusy,
+  isSubscriptionUpdating,
   toggleRunning,
   sync,
   setQuick,
@@ -59,7 +61,6 @@ const {
   testMembers,
   updateAll,
   subscriptionAction,
-  updating,
 } = useDashboard();
 const traffic = useTraffic();
 const transparentItems = computed(() => transparentModes(t));
@@ -556,7 +557,11 @@ defineExpose({ sync: syncAll });
             <h2 class="md3-title-small flex-grow-1">
               {{ t("common.subscriptions") }}
               <span class="md3-label-medium text-on-surface-variant ms-1">{{
-                loading ? "" : subscriptions.length
+                loading
+                  ? ""
+                  : enabledSubscriptionCount < subscriptions.length
+                    ? `${enabledSubscriptionCount}/${subscriptions.length}`
+                    : subscriptions.length
               }}</span>
             </h2>
             <v-tooltip :text="t('operations.import')">
@@ -576,7 +581,7 @@ defineExpose({ sync: syncAll });
               variant="tonal"
               class="dashboard-text-button"
               :loading="updatingAll"
-              :disabled="loading || !subscriptions.length || subscriptionsBusy"
+              :disabled="loading || !eligibleUpdateCount || updatingAll"
               @click="updateAll"
               >{{ t("dashboard.updateAll") }}</v-btn
             >
@@ -595,6 +600,7 @@ defineExpose({ sync: syncAll });
               v-for="subscription in subscriptions.slice(0, 2)"
               :key="subscription.id"
               class="px-0 py-2"
+              :class="{ 'dashboard-sub--disabled': subscription.disabled }"
             >
               <p
                 class="md3-title-small mb-1 dashboard-wrap d-flex align-center flex-wrap ga-1"
@@ -603,6 +609,13 @@ defineExpose({ sync: syncAll });
                 <span>{{
                   subscription.name || t("subscription.localBadge")
                 }}</span>
+                <v-chip
+                  v-if="subscription.disabled"
+                  size="x-small"
+                  variant="tonal"
+                >
+                  {{ t("subscription.disabledBadge") }}
+                </v-chip>
                 <v-chip
                   v-if="
                     subscription.isLocal ||
@@ -644,11 +657,11 @@ defineExpose({ sync: syncAll });
                 :aria-label="subscription.summary"
                 height="4"
                 rounded
-                color="primary"
+                :color="subscription.disabled ? 'outline' : 'primary'"
                 class="mb-2"
               />
               <p
-                v-if="subscription.lastError"
+                v-if="subscription.lastError && !subscription.disabled"
                 class="md3-body-small text-warning mb-1 text-truncate"
                 :title="subscription.lastError"
               >
@@ -666,13 +679,25 @@ defineExpose({ sync: syncAll });
                       size="40"
                       variant="text"
                       :aria-label="`${t('common.menu')}: ${subscription.name}`"
-                      :loading="updating === subscription.id"
-                      :disabled="subscriptionsBusy"
+                      :loading="isSubscriptionUpdating(subscription.id)"
+                      :disabled="isSubscriptionUpdating(subscription.id)"
                     >
                       <v-icon :icon="mdiDotsVertical" size="20" />
                     </v-btn>
                   </template>
                   <v-list density="compact" min-width="200">
+                    <v-list-item
+                      :title="
+                        t(
+                          subscription.disabled
+                            ? 'subscription.enableAction'
+                            : 'subscription.disableAction',
+                        )
+                      "
+                      @click="
+                        subscriptionAction(subscription, 'toggleDisabled')
+                      "
+                    />
                     <v-list-item
                       v-if="
                         !(
@@ -683,10 +708,12 @@ defineExpose({ sync: syncAll });
                         )
                       "
                       :title="t('operations.update')"
+                      :disabled="Boolean(subscription.disabled)"
                       @click="subscriptionAction(subscription, 'update')"
                     />
                     <v-list-item
                       :title="t('subscription.replaceSourceAction')"
+                      :disabled="Boolean(subscription.disabled)"
                       @click="subscriptionAction(subscription, 'replace')"
                     />
                     <v-list-item
@@ -696,6 +723,7 @@ defineExpose({ sync: syncAll });
                           count: subscription.snapshotCount,
                         })
                       "
+                      :disabled="Boolean(subscription.disabled)"
                       @click="subscriptionAction(subscription, 'rollback')"
                     />
                     <v-list-item
@@ -846,6 +874,9 @@ defineExpose({ sync: syncAll });
   height: auto;
   min-height: 40px;
   max-width: 100%;
+}
+.dashboard-sub--disabled {
+  opacity: 0.7;
 }
 .dashboard-text-button :deep(.v-btn__content) {
   white-space: normal;

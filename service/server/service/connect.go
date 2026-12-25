@@ -114,6 +114,11 @@ func Connect(which *configure.NodeRef) (err error) {
 	if _, err = which.LocateServerRaw(); err != nil {
 		return err
 	}
+	if which.TYPE == configure.SubscriptionServerType {
+		if sub := configure.GetSubscription(which.Sub); sub != nil && sub.Disabled {
+			return subscriptionDisabledError(which.Sub)
+		}
+	}
 	setting := GetSetting()
 	// checkSupport only verifies the geo assets now; the load-balancing
 	// restriction it used to report is gone, so any error it returns is fatal.
@@ -173,6 +178,7 @@ func ReplaceOutboundConnections(outbound string, touches []configure.NodeRef) (e
 	}
 
 	// Normalize outbound and deduplicate touches.
+	disabledSubs := configure.GetDisabledSubscriptionIndexes()
 	normalized := make([]configure.NodeRef, 0, len(touches))
 	seen := make(map[string]struct{})
 	for i, wt := range touches {
@@ -185,6 +191,9 @@ func ReplaceOutboundConnections(outbound string, touches []configure.NodeRef) (e
 		case configure.SubscriptionServerType:
 			if wt.Sub < 0 {
 				return fmt.Errorf("invalid subscription index at index %d: %d", i, wt.Sub)
+			}
+			if _, isDisabled := disabledSubs[wt.Sub]; isDisabled {
+				return subscriptionDisabledError(wt.Sub)
 			}
 		default:
 			return fmt.Errorf("invalid touch type at index %d: %q", i, wt.TYPE)

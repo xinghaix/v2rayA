@@ -93,6 +93,9 @@ export default {
       "Importe um link de compartilhamento ou um endereço de assinatura, ou crie um nó manualmente.",
     deleteSubscriptionNodes:
       "Os nós de uma assinatura não podem ser excluídos individualmente.",
+    disabledSubscriptionsHidden:
+      "{count} assinatura(s) desativada(s) oculta(s) da lista de nós e do filtro de origem.",
+    manageSubscriptions: "Gerenciar assinaturas",
   },
   dashboard: {
     status: "Estado do núcleo",
@@ -279,9 +282,40 @@ export default {
     noSnapshots: "Nenhum instantâneo salvo ainda.",
     rolledBack: "Instantâneo restaurado ({count} servidores)",
     updateAllNoneEligible:
-      "Todas as assinaturas são temporárias ou locais; atualize-as individualmente.",
+      "Todas as assinaturas estão desativadas, temporárias ou locais; ative-as ou atualize-as individualmente.",
     updateAllSkipped:
-      "{count} assinatura(s) temporária(s) ou local(is) ignorada(s)",
+      "{count} assinatura(s) desativada(s), temporária(s) ou local(is) ignorada(s)",
+    enabled: "Ativar esta assinatura",
+    enabledHint:
+      "Assinaturas ativadas participam de atualizações automáticas, listas de nós e grupos de proxy.",
+    disabledHint:
+      "Enquanto desativada, as configurações de atualização e seleção automática são preservadas e restauradas ao reativar. Salvar remove seus nós de todos os grupos de proxy.",
+    disabledBadge: "Desativada",
+    enableAction: "Ativar assinatura",
+    disableAction: "Desativar assinatura",
+    disabledNoUpdate: "Assinaturas desativadas não podem ser atualizadas",
+    enabledNotice: "{name} ativada",
+    disabledNotice: "{name} desativada",
+    disableConfirmTitle: 'Desativar "{name}"?',
+    disableConfirmMessage:
+      "Desativar pausa atualizações automáticas, oculta seus nós da lista e remove {count} nó(s) conectado(s) de: {groups}.",
+    disableConfirmStopCore:
+      "Nenhum nó conectado restará nos grupos de proxy, portanto o núcleo em execução será interrompido.",
+    disableConfirmAction: "Desativar",
+    disableConfirmStopAction: "Desativar e parar núcleo",
+    filterAll: "Todas",
+    filterEnabled: "Ativas",
+    filterDisabled: "Desativadas",
+    inGroupsBadge: "Em grupos: {count}",
+    retryUpdate: "Tentar novamente",
+    skippedInvalidNodes: "{count} nó(s) inválido(s) ignorado(s)",
+    updateAllPartial:
+      "Atualização concluída: {ok} com sucesso, {failed} com falha",
+    updateAllPartialSkipped:
+      "Atualização concluída: {ok} com sucesso, {failed} com falha, {skipped} ignorada(s)",
+    updateAllSuccess: "{ok} assinatura(s) atualizada(s)",
+    updateAllSuccessSkipped:
+      "{ok} assinatura(s) atualizada(s) ({skipped} ignorada(s))",
   },
   operations: {
     refresh: "Atualizar",
@@ -989,6 +1023,8 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "Assinatura local não possui URL remota. Use Trocar link / Atualizar offline.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Nenhum instantâneo disponível para restaurar.",
+    SUBSCRIPTION_DISABLED:
+      "A assinatura #{id} está desativada. Ative-a primeiro.",
     SUBSCRIPTION_NOT_FOUND:
       "A assinatura #{id} não existe. Recarregue a página.",
     SERVER_NOT_FOUND:

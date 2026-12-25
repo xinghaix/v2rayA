@@ -41,7 +41,7 @@ test("offers four modes and only shows fields required by the mode", async () =>
     .find((s) => s.classes().includes("update-mode-select"))!;
   expect(mode.props("items")).toHaveLength(4);
   expect(wrapper.findAll('input[type="number"]')).toHaveLength(0);
-  expect(wrapper.findAllComponents(VSwitch)).toHaveLength(2);
+  expect(wrapper.findAllComponents(VSwitch)).toHaveLength(3);
   expect(
     wrapper
       .findAllComponents(VSwitch)
@@ -251,6 +251,43 @@ test("persists per-subscription User-Agent and temporary link flag", async () =>
       nodeDns: "auto",
       userAgent: "clash_meta",
       temporary: true,
+    },
+  });
+});
+
+test("disabling a subscription preserves saved update settings and sends disabled=true", async () => {
+  wrapper = mountWithApp(Subscription, {
+    props: {
+      subscription: {
+        ...subscription,
+        updateMode: "at_interval",
+        updateIntervalMinutes: 30,
+        autoSelect: true,
+        disabled: false,
+      },
+    },
+  });
+  const enableSwitch = wrapper
+    .findAllComponents(VSwitch)
+    .find((s) => s.props("label") === "Enable this subscription")!;
+  expect(enableSwitch.props("modelValue")).toBe(true);
+  enableSwitch.vm.$emit("update:modelValue", false);
+  await flushPromises();
+
+  const modeSelect = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("update-mode-select"))!;
+  expect(modeSelect.props("disabled")).toBe(true);
+
+  await save();
+  expect(patchSubscription).toHaveBeenCalledWith({
+    subscription: {
+      ...subscription,
+      nodeDns: "auto",
+      updateMode: "at_interval",
+      updateIntervalMinutes: 30,
+      autoSelect: true,
+      disabled: true,
     },
   });
 });

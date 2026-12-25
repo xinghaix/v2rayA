@@ -181,10 +181,20 @@ func SetSubscription(index int, subscription *SubscriptionRaw) (err error) {
 }
 
 func SetSubscriptionAndConnects(index int, subscription *SubscriptionRaw, ws *NodeRefs) error {
+	// Read outbound names before opening the write transaction to avoid
+	// re-entering SQLite while the single write connection holds the tx.
+	outbounds := GetOutbounds()
 	return db.SubscriptionsSet(index, subscription, func(tx *sql.Tx) error {
-		outboundRefs := make(map[string][]*NodeRef)
+		outboundRefs := make(map[string][]*NodeRef, len(outbounds))
+		for _, outbound := range outbounds {
+			outboundRefs[outbound] = nil
+		}
 		for _, ref := range ws.Get() {
-			outboundRefs[ref.Outbound] = append(outboundRefs[ref.Outbound], ref)
+			out := ref.Outbound
+			if out == "" {
+				out = DefaultOutboundName
+			}
+			outboundRefs[out] = append(outboundRefs[out], ref)
 		}
 		for outbound, touches := range outboundRefs {
 			if err := db.SetTx(tx, fmt.Sprintf("outbound.%v", outbound), "connectedServers", &NodeRefs{Touches: touches}); err != nil {
@@ -193,6 +203,15 @@ func SetSubscriptionAndConnects(index int, subscription *SubscriptionRaw, ws *No
 		}
 		return nil
 	})
+}
+
+// GetDisabledSubscriptionIndexes returns the 0-based indexes of disabled subscriptions.
+func GetDisabledSubscriptionIndexes() map[int]struct{} {
+	disabled, err := db.SubscriptionsDisabledSet()
+	if err != nil {
+		return nil
+	}
+	return disabled
 }
 func SetSetting(setting *Setting) (err error) {
 	return db.Set("system", "setting", setting)
@@ -469,8 +488,17 @@ func (ws *NodeRefs) byOutbound() map[string]*NodeRefs {
 // RemoveNodes deletes subscriptions and servers by ordinal together with
 // the connected lists already renumbered for the deletion, atomically.
 func RemoveNodes(subscriptions, servers []int, connected *NodeRefs) error {
+	// Read outbound names before the write transaction so any outbound whose
+	// last member was deleted is also cleared atomically inside the same tx.
+	outbounds := GetOutbounds()
 	return db.RemoveTx(subscriptions, servers, func(tx *sql.Tx) error {
-		for out, refs := range connected.byOutbound() {
+		byOut := connected.byOutbound()
+		for _, out := range outbounds {
+			if _, ok := byOut[out]; !ok {
+				byOut[out] = new(NodeRefs)
+			}
+		}
+		for out, refs := range byOut {
 			if err := db.SetTx(tx, fmt.Sprintf("outbound.%v", out), "connectedServers", refs); err != nil {
 				return err
 			}

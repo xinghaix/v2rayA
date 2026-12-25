@@ -388,4 +388,32 @@ describe("proxy node management", () => {
     expect(model.isFiltered.value).toBe(false);
     expect(model.listed.value).toHaveLength(4);
   });
+
+  test("hides disabled subscriptions from rows, sources, and groupMembers, and resets source filter", async () => {
+    const model = getModel();
+    const feed1 = response.touch.subscriptions[1].address;
+    model.source.value = feed1;
+    await nextTick();
+    expect(model.listed.value.map((r) => r.name)).toEqual(["East"]);
+
+    response.touch.subscriptions[1].disabled = true;
+    await model.sync();
+    await nextTick();
+
+    // Disabled subscription nodes are excluded from rows, listed, sources, and groupMembers.
+    expect(model.rows.value.map((r) => r.name)).toEqual([
+      "North",
+      "South",
+      "West",
+    ]);
+    expect(model.sources.value.map((s) => s.value)).not.toContain(feed1);
+    expect(model.source.value).toBe("all");
+    expect(
+      groupMembers(
+        model.nodes.touch.value,
+        model.nodes.touch.value.connectedServer ?? [],
+        "proxy",
+      ),
+    ).toEqual([]);
+  });
 });

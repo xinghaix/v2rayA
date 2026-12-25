@@ -79,27 +79,37 @@ type clashConfig struct {
 // false when raw is not such a config; err reports a config that is one but
 // yields no usable node.
 func Resolve(raw string) (infos []serverObj.ServerObj, ok bool, err error) {
+	infos, _, ok, err = ResolveWithSkipped(raw)
+	return infos, ok, err
+}
+
+// ResolveWithSkipped parses a Clash/mihomo YAML config and also reports how
+// many individual proxy entries were malformed or unsupported and skipped.
+func ResolveWithSkipped(raw string) (infos []serverObj.ServerObj, skipped int, ok bool, err error) {
 	if !strings.Contains(raw, "proxies:") {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	var cfg clashConfig
 	if e := yaml.Unmarshal([]byte(raw), &cfg); e != nil || len(cfg.Proxies) == 0 {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	unsupported := map[string]int{}
 	for _, p := range cfg.Proxies {
 		link, e := p.link()
 		if e != nil {
 			log.Warn("clash: %v: %v", p.Name, e)
+			skipped++
 			continue
 		}
 		if link == "" {
 			unsupported[p.Type]++
+			skipped++
 			continue
 		}
 		obj, e := serverObj.NewFromLink(strings.SplitN(link, "://", 2)[0], link)
 		if e != nil {
 			log.Warn("clash: %v: %v", p.Name, e)
+			skipped++
 			continue
 		}
 		infos = append(infos, obj)
@@ -108,9 +118,9 @@ func Resolve(raw string) (infos []serverObj.ServerObj, ok bool, err error) {
 		log.Warn("clash: skipped %d %q proxies: type not supported", n, t)
 	}
 	if len(infos) == 0 {
-		return nil, true, fmt.Errorf("no supported proxy in the Clash config (%d entries)", len(cfg.Proxies))
+		return nil, skipped, true, fmt.Errorf("no supported proxy in the Clash config (%d entries)", len(cfg.Proxies))
 	}
-	return infos, true, nil
+	return infos, skipped, true, nil
 }
 
 func (p *clashProxy) hostPort() string {

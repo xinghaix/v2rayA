@@ -33,6 +33,7 @@ type SubscriptionFetchResult struct {
 	UserAgentUsed  string `json:"userAgentUsed,omitempty"`
 	NodeCount      int    `json:"nodeCount"`
 	PrevNodeCount  int    `json:"prevNodeCount,omitempty"`
+	SkippedNodes   int    `json:"skippedNodes,omitempty"`
 }
 
 type httpStatusError struct {
@@ -171,24 +172,29 @@ func clientForSubscriptionRoute(route string) (*http.Client, error) {
 }
 
 func parseSubscriptionRawBytes(b []byte) (infos []serverObj.ServerObj, status string, err error) {
+	infos, status, _, err = parseSubscriptionRawBytesWithSkipped(b)
+	return infos, status, err
+}
+
+func parseSubscriptionRawBytesWithSkipped(b []byte) (infos []serverObj.ServerObj, status string, skipped int, err error) {
 	if int64(len(b)) > maxSubscriptionDocumentSize {
-		return nil, "", fmt.Errorf("subscription document exceeds the 32 MiB limit")
+		return nil, "", 0, fmt.Errorf("subscription document exceeds the 32 MiB limit")
 	}
 	// base64 decode. trapBOM due to https://github.com/v2rayA/v2rayA/issues/612
 	raw, err := common.Base64StdDecode(string(trapBOM(b)))
 	if err != nil {
 		raw, _ = common.Base64URLDecode(string(b))
 	}
-	infos, status, err = ResolveByLines(raw)
+	infos, status, skipped, err = ResolveByLinesWithSkipped(raw)
 	if err != nil {
-		return nil, "", err
+		return nil, "", skipped, err
 	}
 	if len(infos) == 0 {
 		// an update that replaced the list with nothing would drop every
 		// node; treat an unparseable or empty body as a failed fetch
-		return nil, "", common.Coded("SUBSCRIPTION_EMPTY", fmt.Errorf("no server found in the subscription response"), nil)
+		return nil, "", skipped, common.Coded("SUBSCRIPTION_EMPTY", fmt.Errorf("no server found in the subscription response"), nil)
 	}
-	return infos, status, nil
+	return infos, status, skipped, nil
 }
 
 func resolveSubscriptionWithUA(ctx context.Context, source string, client *http.Client, userAgent string, timeout time.Duration) (infos []serverObj.ServerObj, meta subscriptionMetadata, err error) {
@@ -231,7 +237,7 @@ func resolveSubscriptionWithUA(ctx context.Context, source string, client *http.
 	if err != nil {
 		return nil, meta, err
 	}
-	infos, status, err := parseSubscriptionRawBytes(b)
+	infos, status, skipped, err := parseSubscriptionRawBytesWithSkipped(b)
 	if err != nil {
 		return nil, meta, err
 	}
@@ -242,7 +248,11 @@ func resolveSubscriptionWithUA(ctx context.Context, source string, client *http.
 	if sui.Known() {
 		status = sui.String()
 	}
-	return infos, subscriptionMetadata{info: status, profileTitle: parseProfileTitle(res.Header.Get("Profile-Title"))}, nil
+	return infos, subscriptionMetadata{
+		info:         status,
+		profileTitle: parseProfileTitle(res.Header.Get("Profile-Title")),
+		skippedNodes: skipped,
+	}, nil
 }
 
 func fetchSubscriptionWithPlan(ctx context.Context, source string, options SubscriptionFetchOptions, subUA string, totalTimeout time.Duration) ([]serverObj.ServerObj, subscriptionMetadata, SubscriptionFetchResult, error) {
@@ -303,6 +313,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 				FallbackUsed:  idx > 0,
 				UserAgentUsed: primaryPreset,
 				NodeCount:     len(nodes),
+				SkippedNodes:  meta.skippedNodes,
 			}
 			if idx > 0 {
 				log.Info("[Subscriptions] Fetched from %s via fallback route %s", host, route)
@@ -328,6 +339,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 						UAFallbackUsed: true,
 						UserAgentUsed:  candidate.preset,
 						NodeCount:      len(retryNodes),
+						SkippedNodes:   retryMeta.skippedNodes,
 					}, nil
 				}
 				err = retryErr

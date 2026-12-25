@@ -113,13 +113,25 @@ func ResolveEffectiveOutboundForAvailable(preferred string, available map[string
 }
 
 // ResolveEffectiveOutboundFor resolves the effective default proxy group for a
-// candidate preferred group against the currently connected servers in DB.
+// candidate preferred group against the currently connected servers in DB,
+// ignoring any references that belong to disabled subscriptions.
 func ResolveEffectiveOutboundFor(preferred string) string {
 	order := GetOutbounds()
+	disabledSubs := GetDisabledSubscriptionIndexes()
 	available := make(map[string]struct{}, len(order))
 	for _, name := range order {
-		if w := GetConnectedServersByOutbound(name); w != nil && w.Len() > 0 {
+		w := GetConnectedServersByOutbound(name)
+		if w == nil || w.Len() == 0 {
+			continue
+		}
+		for _, ref := range w.Get() {
+			if ref.TYPE == SubscriptionServerType {
+				if _, isDisabled := disabledSubs[ref.Sub]; isDisabled {
+					continue
+				}
+			}
 			available[name] = struct{}{}
+			break
 		}
 	}
 	return ResolveEffectiveOutboundForAvailable(preferred, available, order)

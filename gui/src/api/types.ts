@@ -47,6 +47,7 @@ export interface TouchSubscription {
   allowDirectRecovery?: boolean;
   userAgent?: string;
   temporary?: boolean;
+  disabled?: boolean;
   isLocal?: boolean;
   snapshotCount?: number;
   lastError?: string;
@@ -61,6 +62,7 @@ export interface SubscriptionFetchMeta {
   userAgentUsed?: string;
   nodeCount: number;
   prevNodeCount?: number;
+  skippedNodes?: number;
 }
 
 export interface SubscriptionSnapshotMeta {

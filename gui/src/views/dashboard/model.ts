@@ -6,6 +6,7 @@ import {
   deleteV2ray,
   getNodeLatency,
   getTouch,
+  patchSubscription,
   postV2ray,
   putOutboundConnections,
   putOutboundSelection,
@@ -88,6 +89,7 @@ export function useDashboard() {
   const testing = ref<string>();
   const measured = ref(new Map<string, string>());
   const updating = ref<number>();
+  const updatingIds = ref<number[]>([]);
   const updatingAll = ref(false);
   const members = computed<DashboardMember[]>(() =>
     store.connectedServer
@@ -168,8 +170,8 @@ export function useDashboard() {
     }
     return best ?? (members.value.length === 1 ? members.value[0] : undefined);
   });
-  const subscriptions = computed(() =>
-    (touch.value?.subscriptions ?? []).map((subscription) => {
+  const subscriptions = computed(() => {
+    const mapped = (touch.value?.subscriptions ?? []).map((subscription) => {
       const quota = parseQuota(subscription.info);
       const date = dayjs(subscription.status);
       const dateLocale =
@@ -203,7 +205,25 @@ export function useDashboard() {
             ? date.locale(dateLocale).fromNow()
             : subscription.status || "—",
       };
-    }),
+    });
+    // Keep enabled subscriptions ahead of disabled ones in the compact dashboard tile.
+    return [
+      ...mapped.filter((s) => !s.disabled),
+      ...mapped.filter((s) => !!s.disabled),
+    ];
+  });
+  const enabledSubscriptionCount = computed(
+    () => subscriptions.value.filter((s) => !s.disabled).length,
+  );
+  const eligibleUpdateCount = computed(
+    () =>
+      subscriptions.value.filter(
+        (sub) =>
+          !sub.disabled &&
+          !sub.temporary &&
+          !sub.isLocal &&
+          !sub.address.toLowerCase().startsWith("local://"),
+      ).length,
   );
   const stateLabel = computed(() =>
     t(
@@ -222,8 +242,21 @@ export function useDashboard() {
     () => quickLoading.value || !settings.ready.value || quickSaving.value,
   );
   const subscriptionsBusy = computed(
-    () => updatingAll.value || updating.value !== undefined,
+    () => updatingAll.value || updatingIds.value.length > 0,
   );
+  function isSubscriptionUpdating(id: number) {
+    return updatingIds.value.includes(id);
+  }
+  function markSubscriptionUpdating(id: number, active: boolean) {
+    if (active) {
+      if (!updatingIds.value.includes(id))
+        updatingIds.value = [...updatingIds.value, id];
+      updating.value = id;
+    } else {
+      updatingIds.value = updatingIds.value.filter((item) => item !== id);
+      updating.value = updatingIds.value[0];
+    }
+  }
 
   function apply(response: TouchResponse) {
     touch.value = response.touch;
@@ -381,37 +414,114 @@ export function useDashboard() {
     }
   }
 
-  async function refreshSubscription(id: number, bypassProxy = false) {
-    updating.value = id;
+  async function refreshSubscription(
+    id: number,
+    bypassProxy = false,
+    silentError = false,
+  ): Promise<"ok" | "cancelled" | "failed"> {
+    markSubscriptionUpdating(id, true);
     try {
       const res = await updateWithGuard(
         { _type: "subscription", id },
         bypassProxy ? { bypassProxy: true } : {},
       );
-      if (!res) return;
+      if (!res) return "cancelled";
       apply(res);
       measured.value.clear();
-      if (res.fetchMeta?.fallbackUsed || res.fetchMeta?.uaFallbackUsed) {
+      if (
+        !silentError &&
+        (res.fetchMeta?.fallbackUsed ||
+          res.fetchMeta?.uaFallbackUsed ||
+          (res.fetchMeta?.skippedNodes ?? 0) > 0)
+      ) {
         notify.success(
           formatSubscriptionFetchMessage(t, res.fetchMeta, "update"),
         );
       }
+      return "ok";
     } catch (err) {
-      notify.warning(errorText(err));
+      if (!silentError) notify.warning(errorText(err));
+      return "failed";
     } finally {
-      updating.value = undefined;
+      markSubscriptionUpdating(id, false);
     }
   }
 
   const confirm = useConfirm();
   const subscriptionsModel = useSubscriptions();
+  async function toggleSubscriptionDisabled(subscription: TouchSubscription) {
+    const nextDisabled = !subscription.disabled;
+    const name = subscriptionName(subscription) || t("subscription.localBadge");
+    if (nextDisabled) {
+      const subIndex = (touch.value?.subscriptions ?? []).findIndex(
+        (s) => s.id === subscription.id,
+      );
+      const affected = store.connectedServer.filter(
+        (w) => w._type === "subscriptionServer" && w.sub === subIndex,
+      );
+      if (affected.length > 0) {
+        const affectedGroups = [
+          ...new Set(
+            affected.map((w) => (w.outbound ?? "proxy").toUpperCase()),
+          ),
+        ];
+        const remainingConnected = store.connectedServer.filter(
+          (w) => !(w._type === "subscriptionServer" && w.sub === subIndex),
+        ).length;
+        const willStopCore =
+          store.running === "running" && remainingConnected === 0;
+        const lines = [
+          t("subscription.disableConfirmMessage", {
+            count: affected.length,
+            groups: affectedGroups.join(", "),
+          }),
+          ...(willStopCore ? [t("subscription.disableConfirmStopCore")] : []),
+        ];
+        const ok = await confirm({
+          title: t("subscription.disableConfirmTitle", { name }),
+          message: lines.join("\n"),
+          confirmText: t(
+            willStopCore
+              ? "subscription.disableConfirmStopAction"
+              : "subscription.disableConfirmAction",
+          ),
+          destructive: willStopCore,
+        });
+        if (!ok) return;
+      }
+    }
+    const res = await patchSubscription({
+      subscription: {
+        ...subscription,
+        servers: [],
+        disabled: nextDisabled,
+      },
+    });
+    apply(res);
+    measured.value.clear();
+    notify.success(
+      t(
+        nextDisabled
+          ? "subscription.disabledNotice"
+          : "subscription.enabledNotice",
+        { name },
+      ),
+    );
+  }
   /** subscriptionAction handles the card's menu: update here, the rest through the shared model. */
   async function subscriptionAction(
     subscription: TouchSubscription,
     action: SubscriptionAction,
   ) {
-    if (action === "update") return updateSubscription(subscription.id);
+    if (action === "update") {
+      if (subscription.disabled) return;
+      return updateSubscription(subscription.id);
+    }
     try {
+      if (action === "toggleDisabled") {
+        await toggleSubscriptionDisabled(subscription);
+        return;
+      }
       if (action === "share") {
         const link = await subscriptionsModel.sharingLink(subscription);
         openDialog(
@@ -427,6 +537,7 @@ export function useDashboard() {
         return;
       }
       if (action === "replace") {
+        if (subscription.disabled) return;
         const updated = await openDialog<boolean>(
           SubscriptionUpdateSourceDialog,
           { subscription },
@@ -435,6 +546,7 @@ export function useDashboard() {
         if (!updated) return;
       }
       if (action === "rollback") {
+        if (subscription.disabled) return;
         const restored = await openDialog<boolean>(
           SubscriptionSnapshotsDialog,
           { subscription },
@@ -467,8 +579,8 @@ export function useDashboard() {
   }
 
   async function updateSubscription(id: number) {
-    if (subscriptionsBusy.value) return;
-    updating.value = id;
+    if (isSubscriptionUpdating(id)) return;
+    markSubscriptionUpdating(id, true);
     try {
       const bypassProxy = await subscriptionBypass();
       if (bypassProxy === null) return;
@@ -476,14 +588,15 @@ export function useDashboard() {
     } catch (err) {
       notify.warning(errorText(err));
     } finally {
-      updating.value = undefined;
+      markSubscriptionUpdating(id, false);
     }
   }
 
   async function updateAll() {
-    if (subscriptionsBusy.value) return;
+    if (updatingAll.value) return;
     const eligible = subscriptions.value.filter(
       (sub) =>
+        !sub.disabled &&
         !sub.temporary &&
         !sub.isLocal &&
         !sub.address.toLowerCase().startsWith("local://"),
@@ -497,8 +610,12 @@ export function useDashboard() {
     try {
       const bypassProxy = await subscriptionBypass(true);
       if (bypassProxy === null) return;
-      for (const { id } of eligible) await refreshSubscription(id, bypassProxy);
-      if (skipped > 0) {
+      let failCount = 0;
+      for (const { id } of eligible) {
+        const outcome = await refreshSubscription(id, bypassProxy, false);
+        if (outcome === "failed") failCount++;
+      }
+      if (failCount === 0 && skipped > 0) {
         notify.info(t("subscription.updateAllSkipped", { count: skipped }));
       }
     } catch (err) {
@@ -555,6 +672,8 @@ export function useDashboard() {
     editGroup,
     importNodes,
     subscriptions,
+    enabledSubscriptionCount,
+    eligibleUpdateCount,
     quick: settings.form,
     quickLoading,
     quickSaving,
@@ -564,6 +683,7 @@ export function useDashboard() {
     updating,
     updatingAll,
     subscriptionsBusy,
+    isSubscriptionUpdating,
     stateLabel,
     canToggle,
     toggleRunning,

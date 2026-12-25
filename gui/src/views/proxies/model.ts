@@ -1,6 +1,11 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { deleteTouch, getSharingAddress, putOutboundConnections } from "@/api";
+import {
+  deleteTouch,
+  getSharingAddress,
+  patchSubscription,
+  putOutboundConnections,
+} from "@/api";
 import { errorText } from "@/api/errors";
 import { copyText } from "@/lib/clipboard";
 import { exportName, saveText } from "@/lib/download";
@@ -38,7 +43,13 @@ import { subscriptionName, useSubscriptions } from "../subscriptions/model";
 export type NodeAction =
   "test" | "addToGroup" | "removeFromGroup" | "edit" | "share" | "delete";
 export type SubscriptionAction =
-  "update" | "replace" | "rollback" | "edit" | "share" | "delete";
+  | "toggleDisabled"
+  | "update"
+  | "replace"
+  | "rollback"
+  | "edit"
+  | "share"
+  | "delete";
 /** the order of the listed nodes: as the backend lists them, or by latency */
 export type NodeSort = "none" | "asc" | "desc";
 
@@ -77,11 +88,29 @@ export function useProxies() {
   const loadError = ref("");
   const busy = ref(false);
   const testing = ref(false);
+  const updatingAll = ref(false);
+  const subscriptionBusyIds = ref<number[]>([]);
+  const subscriptionErrors = ref<Record<number, string>>({});
   const selectedKeys = ref<string[]>([]);
   const subscriptions = computed(() => nodes.touch.value.subscriptions);
+  const enabledSubscriptions = computed(() =>
+    subscriptions.value.filter((s) => !s.disabled),
+  );
+  const disabledSubscriptions = computed(() =>
+    subscriptions.value.filter((s) => !!s.disabled),
+  );
+  const eligibleUpdateSubscriptions = computed(() =>
+    subscriptions.value.filter(
+      (s) =>
+        !s.disabled &&
+        !s.temporary &&
+        !s.isLocal &&
+        !s.address.toLowerCase().startsWith("local://"),
+    ),
+  );
   const rows = computed(() => [
     ...nodes.touch.value.servers,
-    ...subscriptions.value.flatMap((s) => s.servers),
+    ...enabledSubscriptions.value.flatMap((s) => s.servers),
   ]);
   const members = computed(() =>
     groupMembers(nodes.touch.value, store.connectedServer, store.outboundName),
@@ -116,7 +145,7 @@ export function useProxies() {
   const sources = computed(() => [
     { value: "all", title: t("proxies.sources.all") },
     { value: "local", title: t("proxies.sources.local") },
-    ...subscriptions.value.map((s) => {
+    ...enabledSubscriptions.value.map((s) => {
       const title = subscriptionName(s);
       return {
         value: s.address,
@@ -435,12 +464,189 @@ export function useProxies() {
       }
     });
   }
+  function isSubscriptionBusy(id: number) {
+    return subscriptionBusyIds.value.includes(id);
+  }
+  function subscriptionError(subscription: TouchSubscription): string {
+    if (subscription.disabled) return "";
+    return (
+      subscriptionErrors.value[subscription.id] || subscription.lastError || ""
+    );
+  }
+  function setSubscriptionError(id: number, message: string) {
+    if (!message) {
+      const next = { ...subscriptionErrors.value };
+      delete next[id];
+      subscriptionErrors.value = next;
+    } else {
+      subscriptionErrors.value = { ...subscriptionErrors.value, [id]: message };
+    }
+  }
+  function subscriptionMemberCount(subscription: TouchSubscription): number {
+    if (subscription.disabled) return 0;
+    const subIndex = subscriptions.value.findIndex(
+      (s) => s.id === subscription.id,
+    );
+    if (subIndex < 0) return 0;
+    const uniqueNodes = new Set<number>();
+    for (const w of store.connectedServer) {
+      if (w._type === "subscriptionServer" && w.sub === subIndex) {
+        uniqueNodes.add(w.id);
+      }
+    }
+    return uniqueNodes.size;
+  }
+  async function runForSubscription(
+    id: number,
+    action: () => Promise<unknown>,
+  ) {
+    if (isSubscriptionBusy(id)) return;
+    subscriptionBusyIds.value = [...subscriptionBusyIds.value, id];
+    try {
+      await action();
+    } catch (err) {
+      const message = errorText(err);
+      setSubscriptionError(id, message);
+      notify.warning(message);
+    } finally {
+      subscriptionBusyIds.value = subscriptionBusyIds.value.filter(
+        (item) => item !== id,
+      );
+    }
+  }
+  async function toggleSubscriptionDisabled(subscription: TouchSubscription) {
+    const nextDisabled = !subscription.disabled;
+    const name = subscriptionName(subscription) || t("subscription.localBadge");
+    if (nextDisabled) {
+      const subIndex = subscriptions.value.findIndex(
+        (s) => s.id === subscription.id,
+      );
+      const affected = store.connectedServer.filter(
+        (w) => w._type === "subscriptionServer" && w.sub === subIndex,
+      );
+      if (affected.length > 0) {
+        const affectedGroups = [
+          ...new Set(
+            affected.map((w) => (w.outbound ?? "proxy").toUpperCase()),
+          ),
+        ];
+        const remainingConnected = store.connectedServer.filter(
+          (w) => !(w._type === "subscriptionServer" && w.sub === subIndex),
+        ).length;
+        const willStopCore =
+          store.running === "running" && remainingConnected === 0;
+        const lines = [
+          t("subscription.disableConfirmMessage", {
+            count: affected.length,
+            groups: affectedGroups.join(", "),
+          }),
+          ...(willStopCore ? [t("subscription.disableConfirmStopCore")] : []),
+        ];
+        const ok = await confirm({
+          title: t("subscription.disableConfirmTitle", { name }),
+          message: lines.join("\n"),
+          confirmText: t(
+            willStopCore
+              ? "subscription.disableConfirmStopAction"
+              : "subscription.disableConfirmAction",
+          ),
+          destructive: willStopCore,
+        });
+        if (!ok) return;
+      }
+    }
+    const res = await patchSubscription({
+      subscription: {
+        ...subscription,
+        servers: [],
+        disabled: nextDisabled,
+      },
+    });
+    nodes.apply(res);
+    setSubscriptionError(subscription.id, "");
+    notify.success(
+      t(
+        nextDisabled
+          ? "subscription.disabledNotice"
+          : "subscription.enabledNotice",
+        { name },
+      ),
+    );
+  }
+  async function updateAllSubscriptions() {
+    if (updatingAll.value) return;
+    const eligible = [...eligibleUpdateSubscriptions.value];
+    const skipped = subscriptions.value.length - eligible.length;
+    if (!eligible.length) {
+      notify.info(t("subscription.updateAllNoneEligible"));
+      return;
+    }
+    const bypassProxy = await subscriptionBypass(true);
+    if (bypassProxy === null) return;
+    updatingAll.value = true;
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      await Promise.allSettled(
+        eligible.map(async (sub) => {
+          if (isSubscriptionBusy(sub.id)) return;
+          subscriptionBusyIds.value = [...subscriptionBusyIds.value, sub.id];
+          try {
+            const res = await updateWithGuard(whichOf(sub), { bypassProxy });
+            if (!res) return;
+            nodes.apply(res);
+            setSubscriptionError(sub.id, "");
+            okCount++;
+          } catch (err) {
+            failCount++;
+            setSubscriptionError(sub.id, errorText(err));
+          } finally {
+            subscriptionBusyIds.value = subscriptionBusyIds.value.filter(
+              (item) => item !== sub.id,
+            );
+          }
+        }),
+      );
+      try {
+        await nodes.sync();
+      } catch {
+        // Keep the latest per-subscription results visible if final sync fails.
+      }
+      if (failCount > 0) {
+        notify.warning(
+          skipped > 0
+            ? t("subscription.updateAllPartialSkipped", {
+                ok: okCount,
+                failed: failCount,
+                skipped,
+              })
+            : t("subscription.updateAllPartial", {
+                ok: okCount,
+                failed: failCount,
+              }),
+        );
+      } else if (okCount > 0) {
+        notify.success(
+          skipped > 0
+            ? t("subscription.updateAllSuccessSkipped", {
+                ok: okCount,
+                skipped,
+              })
+            : t("subscription.updateAllSuccess", { ok: okCount }),
+        );
+      } else if (skipped > 0) {
+        notify.info(t("subscription.updateAllSkipped", { count: skipped }));
+      }
+    } finally {
+      updatingAll.value = false;
+    }
+  }
   async function subscriptionAction(
     subscription: TouchSubscription,
     action: SubscriptionAction,
   ) {
-    await run(async () => {
-      if (action === "share") {
+    if (action === "share") {
+      await runForSubscription(subscription.id, async () => {
         const link = await subscriptionsModel.sharingLink(subscription);
         open(
           SharingDialog,
@@ -452,47 +658,81 @@ export function useProxies() {
           },
           { width: 420 },
         );
-        return;
-      }
-      if (action === "update") {
+      });
+      return;
+    }
+    if (action === "toggleDisabled") {
+      await runForSubscription(subscription.id, () =>
+        toggleSubscriptionDisabled(subscription),
+      );
+      return;
+    }
+    if (action === "update") {
+      if (subscription.disabled) return;
+      await runForSubscription(subscription.id, async () => {
         const bypassProxy = await subscriptionBypass();
         if (bypassProxy === null) return;
         const res = await updateWithGuard(whichOf(subscription), {
           bypassProxy,
         });
         if (!res) return;
+        nodes.apply(res);
+        setSubscriptionError(subscription.id, "");
         notify.success(
           formatSubscriptionFetchMessage(t, res.fetchMeta, "update"),
         );
-      }
-      if (
-        action === "replace" &&
-        !(await open<boolean>(
-          SubscriptionUpdateSourceDialog,
-          { subscription },
-          { width: 520 },
-        ).result)
-      )
-        return;
-      if (
-        action === "rollback" &&
-        !(await open<boolean>(
-          SubscriptionSnapshotsDialog,
-          { subscription },
-          { width: 520 },
-        ).result)
-      )
-        return;
-      if (
-        action === "edit" &&
-        !(await open<boolean>(
-          SubscriptionDialog,
-          { subscription },
-          { width: 480 },
-        ).result)
-      )
-        return;
-      if (action === "delete") {
+      });
+      return;
+    }
+    if (action === "replace") {
+      if (subscription.disabled) return;
+      await runForSubscription(subscription.id, async () => {
+        if (
+          !(await open<boolean>(
+            SubscriptionUpdateSourceDialog,
+            { subscription },
+            { width: 520 },
+          ).result)
+        )
+          return;
+        setSubscriptionError(subscription.id, "");
+        await sync();
+      });
+      return;
+    }
+    if (action === "rollback") {
+      if (subscription.disabled) return;
+      await runForSubscription(subscription.id, async () => {
+        if (
+          !(await open<boolean>(
+            SubscriptionSnapshotsDialog,
+            { subscription },
+            { width: 520 },
+          ).result)
+        )
+          return;
+        setSubscriptionError(subscription.id, "");
+        await sync();
+      });
+      return;
+    }
+    if (action === "edit") {
+      await runForSubscription(subscription.id, async () => {
+        if (
+          !(await open<boolean>(
+            SubscriptionDialog,
+            { subscription },
+            { width: 480 },
+          ).result)
+        )
+          return;
+        setSubscriptionError(subscription.id, "");
+        await sync();
+      });
+      return;
+    }
+    if (action === "delete") {
+      await runForSubscription(subscription.id, async () => {
         if (
           !(await confirm({
             title: t("delete.title"),
@@ -503,9 +743,10 @@ export function useProxies() {
         )
           return;
         await subscriptionsModel.remove(subscription);
-      }
-      await sync();
-    });
+        setSubscriptionError(subscription.id, "");
+        await sync();
+      });
+    }
   }
   return {
     store,
@@ -523,8 +764,16 @@ export function useProxies() {
     loadError,
     busy,
     testing,
+    updatingAll,
     rows,
     subscriptions,
+    enabledSubscriptions,
+    disabledSubscriptions,
+    eligibleUpdateSubscriptions,
+    isSubscriptionBusy,
+    subscriptionError,
+    subscriptionMemberCount,
+    updateAllSubscriptions,
     members,
     listed,
     failed,

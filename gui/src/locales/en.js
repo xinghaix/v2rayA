@@ -93,6 +93,9 @@ export default {
       "Import a share link or a subscription address, or create a node by hand.",
     deleteSubscriptionNodes:
       "Subscription nodes cannot be deleted individually.",
+    disabledSubscriptionsHidden:
+      "{count} disabled subscription(s) hidden from the node list and source filter.",
+    manageSubscriptions: "Manage subscriptions",
   },
   dashboard: {
     status: "Core status",
@@ -277,8 +280,38 @@ export default {
     noSnapshots: "No snapshots saved yet.",
     rolledBack: "Restored snapshot ({count} servers)",
     updateAllNoneEligible:
-      "All subscriptions are marked temporary or local; update them individually.",
-    updateAllSkipped: "Skipped {count} temporary or local subscription(s)",
+      "All subscriptions are disabled, temporary, or local; enable or update them individually.",
+    updateAllSkipped:
+      "Skipped {count} disabled, temporary, or local subscription(s)",
+    enabled: "Enable this subscription",
+    enabledHint:
+      "Enabled subscriptions participate in automatic updates, proxy lists, and proxy groups.",
+    disabledHint:
+      "While disabled, auto-update and auto-select settings are preserved and restored upon re-enabling. Saving removes its nodes from all proxy groups.",
+    disabledBadge: "Disabled",
+    enableAction: "Enable subscription",
+    disableAction: "Disable subscription",
+    disabledNoUpdate: "Disabled subscriptions cannot be updated",
+    enabledNotice: "Enabled {name}",
+    disabledNotice: "Disabled {name}",
+    disableConfirmTitle: 'Disable "{name}"?',
+    disableConfirmMessage:
+      "Disabling pauses auto-updates, hides its nodes from proxy lists, and removes {count} connected node(s) from: {groups}.",
+    disableConfirmStopCore:
+      "No connected nodes will remain in any proxy group, so the running core will stop.",
+    disableConfirmAction: "Disable",
+    disableConfirmStopAction: "Disable and stop core",
+    filterAll: "All",
+    filterEnabled: "Enabled",
+    filterDisabled: "Disabled",
+    inGroupsBadge: "In groups: {count}",
+    retryUpdate: "Retry",
+    skippedInvalidNodes: "skipped {count} invalid node(s)",
+    updateAllPartial: "Update finished: {ok} succeeded, {failed} failed",
+    updateAllPartialSkipped:
+      "Update finished: {ok} succeeded, {failed} failed, {skipped} skipped",
+    updateAllSuccess: "Updated {ok} subscription(s)",
+    updateAllSuccessSkipped: "Updated {ok} subscription(s) ({skipped} skipped)",
   },
   operations: {
     refresh: "Refresh",
@@ -973,6 +1006,7 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "Local subscription has no remote URL. Use Replace link / Offline update instead.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "No snapshot available to restore.",
+    SUBSCRIPTION_DISABLED: "Subscription #{id} is disabled. Enable it first.",
     SUBSCRIPTION_NOT_FOUND:
       "Subscription #{id} does not exist. Reload the page.",
     SERVER_NOT_FOUND:

@@ -157,7 +157,9 @@ export function useNodes() {
   function allRows(): Row[] {
     return [
       ...touch.value.servers,
-      ...touch.value.subscriptions.flatMap((s) => s.servers),
+      ...touch.value.subscriptions
+        .filter((s) => !s.disabled)
+        .flatMap((s) => s.servers),
     ];
   }
 
@@ -235,10 +237,13 @@ export function useNodes() {
   };
 }
 
-/** locate finds the row a Which points at. */
+/** locate finds the row a Which points at, ignoring disabled subscriptions. */
 export function locate(touch: Touch, which: Which): Row | null {
   if (which._type === "server") return touch.servers[which.id - 1] ?? null;
-  if (which._type === "subscriptionServer")
-    return touch.subscriptions[which.sub ?? -1]?.servers[which.id - 1] ?? null;
+  if (which._type === "subscriptionServer") {
+    const sub = touch.subscriptions[which.sub ?? -1];
+    if (!sub || sub.disabled) return null;
+    return sub.servers[which.id - 1] ?? null;
+  }
   return null;
 }

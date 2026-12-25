@@ -110,9 +110,10 @@ describe("useSubscriptionUpdate", () => {
           uaFallbackUsed: true,
           userAgentUsed: "clash_meta",
           nodeCount: 10,
+          skippedNodes: 2,
         },
         "update",
       ),
-    ).toContain("subscription.fallbackDirect");
+    ).toContain("subscription.skippedInvalidNodes");
   });
 });

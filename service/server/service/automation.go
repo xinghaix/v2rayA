@@ -65,6 +65,8 @@ func newAutomation() *automation {
 	}
 }
 
+const perSubscriptionAutomationTimeout = 3 * time.Minute
+
 func subscriptionPolicySignature(sub *configure.SubscriptionRaw) string {
 	b, _ := json.Marshal(struct {
 		ID          int64
@@ -75,7 +77,8 @@ func subscriptionPolicySignature(sub *configure.SubscriptionRaw) string {
 		Failsafe    int
 		UserAgent   string
 		Temporary   bool
-	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes, sub.UserAgent, sub.Temporary})
+		Disabled    bool
+	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes, sub.UserAgent, sub.Temporary, sub.Disabled})
 	return string(b)
 }
 
@@ -118,7 +121,7 @@ func (a *automation) applyUpdate(ctx context.Context, observed *configure.Subscr
 		return nil, err
 	}
 	index, current := findSubscriptionByDatabaseID(observed.DatabaseID)
-	if current == nil || subscriptionPolicySignature(current) != subscriptionPolicySignature(observed) {
+	if current == nil || current.Disabled || subscriptionPolicySignature(current) != subscriptionPolicySignature(observed) {
 		return nil, fmt.Errorf("subscription changed during update")
 	}
 	if suspicious, reason, samples := checkSuspiciousSubscriptionUpdate(current.Servers, nodes); suspicious {
@@ -364,11 +367,14 @@ func (a *automation) step(parent context.Context) time.Time {
 	active := map[int64]bool{}
 	for index := range subs {
 		sub := &subs[index]
-		if sub.UpdateMode == configure.SubscriptionUpdateDisabled || sub.IsLocal() || sub.Temporary {
+		if sub.Disabled || sub.UpdateMode == configure.SubscriptionUpdateDisabled || sub.IsLocal() || sub.Temporary {
 			continue
 		}
 		active[sub.DatabaseID] = true
-		if err := a.process(ctx, sub, probeURL); err != nil {
+		subCtx, subCancel := context.WithTimeout(ctx, perSubscriptionAutomationTimeout)
+		err := a.process(subCtx, sub, probeURL)
+		subCancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				return a.nextDeadline()
 			}

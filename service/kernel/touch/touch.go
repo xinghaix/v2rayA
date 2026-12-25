@@ -35,6 +35,7 @@ type Subscription struct {
 	AllowDirectRecovery    *bool                             `json:"allowDirectRecovery,omitempty"`
 	UserAgent              *string                           `json:"userAgent,omitempty"`
 	Temporary              *bool                             `json:"temporary,omitempty"`
+	Disabled               *bool                             `json:"disabled,omitempty"`
 	IsLocal                bool                              `json:"isLocal,omitempty"`
 	SnapshotCount          int                               `json:"snapshotCount,omitempty"`
 	LastError              string                            `json:"lastError,omitempty"`
@@ -111,6 +112,7 @@ func GenerateTouch() (t Touch) {
 		}
 		userAgent := v.UserAgent
 		temporary := v.Temporary
+		disabled := v.Disabled
 		rtErr, _ := configure.GetSubscriptionRuntimeError(v.DatabaseID)
 		t.Subscriptions[i] = Subscription{
 			NodeDns:                v.NodeDns,
@@ -122,6 +124,7 @@ func GenerateTouch() (t Touch) {
 			AllowDirectRecovery:    &v.AllowDirectRecovery,
 			UserAgent:              &userAgent,
 			Temporary:              &temporary,
+			Disabled:               &disabled,
 			IsLocal:                isLocal,
 			SnapshotCount:          snapshotCounts[v.DatabaseID],
 			LastError:              rtErr.Message,
@@ -135,7 +138,15 @@ func GenerateTouch() (t Touch) {
 			Info:                   v.Info,
 		}
 	}
-	t.ConnectedServers = configure.GetConnectedServers().ToWhiches()
+	rawConnected := configure.GetConnectedServers().ToWhiches()
+	filteredConnected := make([]*configure.Which, 0, len(rawConnected))
+	for _, w := range rawConnected {
+		if w.TYPE == configure.SubscriptionServerType && w.Sub >= 0 && w.Sub < len(subscriptions) && subscriptions[w.Sub].Disabled {
+			continue
+		}
+		filteredConnected = append(filteredConnected, w)
+	}
+	t.ConnectedServers = filteredConnected
 	markSelected(t.ConnectedServers, configure.LocatorOf(servers, subscriptions))
 	//补充TYPE
 	for i := range t.Subscriptions {

@@ -92,6 +92,9 @@ export default {
     emptyHint:
       "پیوند اشتراک‌گذاری یا نشانی اشتراک را وارد کنید یا گره را دستی بسازید.",
     deleteSubscriptionNodes: "گره‌های اشتراک را نمی‌توان جداگانه حذف کرد.",
+    disabledSubscriptionsHidden:
+      "{count} اشتراک غیرفعال از فهرست گره‌ها و فیلتر منبع پنهان شده است.",
+    manageSubscriptions: "مدیریت اشتراک‌ها",
   },
   dashboard: {
     status: "وضعیت هسته",
@@ -276,8 +279,38 @@ export default {
     noSnapshots: "هنوز نسخه پشتیبانی ذخیره نشده است.",
     rolledBack: "نسخه پشتیبان بازیابی شد ({count} سرور)",
     updateAllNoneEligible:
-      "همه اشتراک‌ها موقت یا محلی هستند؛ آن‌ها را جداگانه به‌روزرسانی کنید.",
-    updateAllSkipped: "{count} اشتراک موقت یا محلی رد شد",
+      "همه اشتراک‌ها غیرفعال، موقت یا محلی هستند؛ آن‌ها را فعال یا جداگانه به‌روزرسانی کنید.",
+    updateAllSkipped: "{count} اشتراک غیرفعال، موقت یا محلی رد شد",
+    enabled: "فعال کردن این اشتراک",
+    enabledHint:
+      "اشتراک‌های فعال در به‌روزرسانی خودکار، فهرست پروکسی و گروه‌های پروکسی شرکت می‌کنند.",
+    disabledHint:
+      "در زمان غیرفعال بودن، تنظیمات به‌روزرسانی خودکار و انتخاب خودکار حفظ می‌شوند و با فعال‌سازی دوباره برمی‌گردند. ذخیره کردن، گره‌های آن را از همه گروه‌های پروکسی حذف می‌کند.",
+    disabledBadge: "غیرفعال",
+    enableAction: "فعال کردن اشتراک",
+    disableAction: "غیرفعال کردن اشتراک",
+    disabledNoUpdate: "اشتراک غیرفعال قابل به‌روزرسانی نیست",
+    enabledNotice: "{name} فعال شد",
+    disabledNotice: "{name} غیرفعال شد",
+    disableConfirmTitle: "غیرفعال کردن «{name}»؟",
+    disableConfirmMessage:
+      "غیرفعال کردن، به‌روزرسانی خودکار را متوقف می‌کند، گره‌ها را از فهرست پنهان می‌کند و {count} گره متصل را از گروه‌های زیر حذف می‌کند: {groups}.",
+    disableConfirmStopCore:
+      "هیچ گره متصلی در گروه‌های پروکسی باقی نمی‌ماند و هسته در حال اجرا متوقف خواهد شد.",
+    disableConfirmAction: "غیرفعال کردن",
+    disableConfirmStopAction: "غیرفعال کردن و توقف هسته",
+    filterAll: "همه",
+    filterEnabled: "فعال",
+    filterDisabled: "غیرفعال",
+    inGroupsBadge: "در گروه‌ها: {count}",
+    retryUpdate: "تلاش دوباره",
+    skippedInvalidNodes: "{count} گره نامعتبر رد شد",
+    updateAllPartial: "به‌روزرسانی پایان یافت: {ok} موفق، {failed} ناموفق",
+    updateAllPartialSkipped:
+      "به‌روزرسانی پایان یافت: {ok} موفق، {failed} ناموفق، {skipped} رد شد",
+    updateAllSuccess: "{ok} اشتراک به‌روزرسانی شد",
+    updateAllSuccessSkipped:
+      "{ok} اشتراک به‌روزرسانی شد ({skipped} مورد رد شد)",
   },
   operations: {
     refresh: "تازه‌سازی",
@@ -968,6 +1001,7 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "اشتراک محلی نشانی راه دور ندارد. از جایگزینی پیوند / به‌روزرسانی آفلاین استفاده کنید.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "نسخه پشتیبانی برای بازیابی موجود نیست.",
+    SUBSCRIPTION_DISABLED: "اشتراک #{id} غیرفعال است. ابتدا آن را فعال کنید.",
     SUBSCRIPTION_NOT_FOUND:
       "اشتراک #{id} وجود ندارد. صفحه را دوباره بارگیری کنید.",
     SERVER_NOT_FOUND:

@@ -263,19 +263,21 @@ func ImportSubscriptionDetailed(url string, options SubscriptionFetchOptions) (*
 
 	if strings.TrimSpace(options.Content) != "" {
 		var status string
-		infos, status, err = parseSubscriptionRawBytes([]byte(options.Content))
+		var skipped int
+		infos, status, skipped, err = parseSubscriptionRawBytesWithSkipped([]byte(options.Content))
 		if err != nil {
 			return nil, err
 		}
-		meta = subscriptionMetadata{info: status}
+		meta = subscriptionMetadata{info: status, skippedNodes: skipped}
 		if url != "" {
 			source = normalizeSubscriptionURL(url)
 		} else {
 			source = makeLocalSubscriptionAddress(options.Remarks)
 		}
 		result = SubscriptionFetchResult{
-			Route:     "offline",
-			NodeCount: len(infos),
+			Route:        "offline",
+			NodeCount:    len(infos),
+			SkippedNodes: skipped,
 		}
 	} else {
 		source = url

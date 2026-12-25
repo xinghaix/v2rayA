@@ -89,6 +89,7 @@ const {
   busy,
   testing,
   rows,
+  disabledSubscriptions,
   listed,
   failed,
   selected,
@@ -286,6 +287,28 @@ onMounted(sync);
             </v-btn>
           </v-btn-toggle>
         </div>
+        <v-sheet
+          v-if="disabledSubscriptions.length > 0"
+          color="surface-container-low"
+          rounded="lg"
+          class="proxies__disabled-notice d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-2 mb-3"
+        >
+          <span class="md3-body-small text-on-surface-variant">
+            {{
+              t("proxies.disabledSubscriptionsHidden", {
+                count: disabledSubscriptions.length,
+              })
+            }}
+          </span>
+          <v-btn
+            variant="text"
+            size="small"
+            color="primary"
+            @click="store.view = 'subscriptions'"
+          >
+            {{ t("proxies.manageSubscriptions") }}
+          </v-btn>
+        </v-sheet>
         <v-empty-state
           v-if="!rows.length"
           :icon="mdiServerNetworkOutline"
@@ -601,5 +624,11 @@ onMounted(sync);
 .proxies :deep(.node-menu),
 .proxies :deep(.subscription-card__menu) {
   min-height: 40px;
+}
+.proxies__disabled-notice {
+  border: 1px dashed rgb(var(--v-theme-outline-variant));
+}
+.proxies__disabled-notice :deep(.v-btn) {
+  min-height: 32px;
 }
 </style>

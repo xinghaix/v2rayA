@@ -23,11 +23,12 @@ const keyOfWhich = (w: Which) =>
 const chosen = ref(new Set(props.members.map(keyOfWhich)));
 
 // The touch does not carry a subscription server's index; without it every
-// subscription row would key and save as subscription 0.
+// subscription row would key and save as subscription 0. Disabled
+// subscriptions are omitted so their nodes cannot join proxy groups.
 const allRows = computed<TouchServer[]>(() => [
   ...props.touch.servers,
   ...props.touch.subscriptions.flatMap((s, sub) =>
-    s.servers.map((row) => ({ ...row, sub })),
+    s.disabled ? [] : s.servers.map((row) => ({ ...row, sub })),
   ),
 ]);
 const rows = computed<TouchServer[]>(() =>

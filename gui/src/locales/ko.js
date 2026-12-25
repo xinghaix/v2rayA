@@ -90,6 +90,9 @@ export default {
     importSubscription: "구독 가져오기",
     emptyHint: "공유 링크나 구독 주소를 가져오거나 노드를 직접 만드세요.",
     deleteSubscriptionNodes: "구독 노드는 개별적으로 삭제할 수 없습니다.",
+    disabledSubscriptionsHidden:
+      "비활성화된 구독 {count}개의 노드가 목록과 출처 필터에서 숨겨졌습니다.",
+    manageSubscriptions: "구독 관리",
   },
   dashboard: {
     status: "코어 상태",
@@ -274,8 +277,37 @@ export default {
     noSnapshots: "저장된 스냅샷이 없습니다.",
     rolledBack: "스냅샷이 복원되었습니다({count}개 서버)",
     updateAllNoneEligible:
-      "모든 구독이 임시 또는 로컬 구독입니다. 개별적으로 업데이트하세요.",
-    updateAllSkipped: "임시 또는 로컬 구독 {count}개 건너뜀",
+      "모든 구독이 비활성화, 임시 또는 로컬 상태입니다. 활성화하거나 개별적으로 업데이트하세요.",
+    updateAllSkipped: "비활성화, 임시 또는 로컬 구독 {count}개 건너뜀",
+    enabled: "이 구독 활성화",
+    enabledHint:
+      "활성화된 구독은 자동 업데이트, 노드 목록 표시 및 프록시 그룹에 포함됩니다.",
+    disabledHint:
+      "비활성화 동안 자동 업데이트 및 자동 선택 설정은 보존되며 다시 활성화하면 복원됩니다. 저장 시 모든 프록시 그룹에서 해당 노드가 제거됩니다.",
+    disabledBadge: "비활성화됨",
+    enableAction: "구독 활성화",
+    disableAction: "구독 비활성화",
+    disabledNoUpdate: "비활성화된 구독은 업데이트할 수 없습니다",
+    enabledNotice: "{name} 활성화됨",
+    disabledNotice: "{name} 비활성화됨",
+    disableConfirmTitle: '"{name}" 구독을 비활성화할까요?',
+    disableConfirmMessage:
+      "비활성화하면 자동 업데이트가 중지되고 노드 목록에서 숨겨지며 다음 프록시 그룹에서 연결된 노드 {count}개가 제거됩니다: {groups}.",
+    disableConfirmStopCore:
+      "모든 프록시 그룹에 남은 노드가 없어 실행 중인 코어가 중지됩니다.",
+    disableConfirmAction: "비활성화",
+    disableConfirmStopAction: "비활성화 후 코어 중지",
+    filterAll: "전체",
+    filterEnabled: "활성화됨",
+    filterDisabled: "비활성화됨",
+    inGroupsBadge: "그룹 포함: {count}",
+    retryUpdate: "재시도",
+    skippedInvalidNodes: "유효하지 않은 노드 {count}개 건너뜀",
+    updateAllPartial: "업데이트 완료: 성공 {ok}개, 실패 {failed}개",
+    updateAllPartialSkipped:
+      "업데이트 완료: 성공 {ok}개, 실패 {failed}개, 건너뜀 {skipped}개",
+    updateAllSuccess: "구독 {ok}개 업데이트됨",
+    updateAllSuccessSkipped: "구독 {ok}개 업데이트됨 ({skipped}개 건너뜀)",
   },
   operations: {
     refresh: "새로 고침",
@@ -963,6 +995,8 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "로컬 구독에는 원격 URL이 없습니다. 링크 교체 / 오프라인 업데이트를 사용하세요.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "복원할 스냅샷이 없습니다.",
+    SUBSCRIPTION_DISABLED:
+      "구독 #{id}이(가) 비활성화되어 있습니다. 먼저 활성화하세요.",
     SUBSCRIPTION_NOT_FOUND: "구독 #{id} 없음. 페이지를 새로 고치세요.",
     SERVER_NOT_FOUND:
       "서버 #{id} 없음 (서버 {count}개). 페이지를 새로 고치세요.",

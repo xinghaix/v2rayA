@@ -86,6 +86,9 @@ export default {
     importSubscription: "导入订阅",
     emptyHint: "导入分享链接或订阅地址，也可以手动新建节点。",
     deleteSubscriptionNodes: "无法单独删除订阅中的节点。",
+    disabledSubscriptionsHidden:
+      "已隐藏 {count} 个已停用订阅的节点，且不出现在来源筛选与代理组中。",
+    manageSubscriptions: "管理订阅",
   },
   dashboard: {
     status: "核心状态",
@@ -268,8 +271,36 @@ export default {
     noSnapshots: "暂无可恢复的历史快照。",
     rolledBack: "已恢复历史快照（{count} 个节点）",
     updateAllNoneEligible:
-      "当前所有订阅均为限时或本地订阅，请单独手动更新。",
-    updateAllSkipped: "已跳过 {count} 个限时或本地订阅",
+      "当前所有订阅均为停用、限时或本地订阅，请先启用或单独手动更新。",
+    updateAllSkipped: "已跳过 {count} 个停用、限时或本地订阅",
+    enabled: "启用此订阅",
+    enabledHint: "启用后可参与自动更新、代理列表展示与代理组选择。",
+    disabledHint:
+      "停用期间会保留下方自动更新与自动选择配置，重新启用后自动恢复；保存时将从所有代理组移除该订阅节点。",
+    disabledBadge: "已停用",
+    enableAction: "启用订阅",
+    disableAction: "停用订阅",
+    disabledNoUpdate: "停用时不可更新",
+    enabledNotice: "已启用 {name}",
+    disabledNotice: "已停用 {name}",
+    disableConfirmTitle: "停用订阅「{name}」？",
+    disableConfirmMessage:
+      "停用后将暂停自动更新、在代理列表中隐藏，并从以下代理组移除 {count} 个节点：{groups}。",
+    disableConfirmStopCore:
+      "移除后所有代理组均无可用节点，当前运行中的核心将随之停止。",
+    disableConfirmAction: "确认停用",
+    disableConfirmStopAction: "停用并停止核心",
+    filterAll: "全部",
+    filterEnabled: "已启用",
+    filterDisabled: "已停用",
+    inGroupsBadge: "组内 {count}",
+    retryUpdate: "重试",
+    skippedInvalidNodes: "跳过 {count} 条无效节点",
+    updateAllPartial: "全部更新完成：{ok} 个成功，{failed} 个失败",
+    updateAllPartialSkipped:
+      "全部更新完成：{ok} 个成功，{failed} 个失败，已跳过 {skipped} 个",
+    updateAllSuccess: "已更新 {ok} 个订阅",
+    updateAllSuccessSkipped: "已更新 {ok} 个订阅（已跳过 {skipped} 个）",
   },
   operations: {
     refresh: "刷新",
@@ -943,6 +974,7 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "本地离线订阅没有远程地址，请使用「换链 / 离线更新」。",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "没有可恢复的历史快照。",
+    SUBSCRIPTION_DISABLED: "订阅 #{id} 已停用，请先启用。",
     SUBSCRIPTION_NOT_FOUND: "订阅 #{id} 不存在，请刷新页面。",
     SERVER_NOT_FOUND: "节点 #{id} 不存在（共有 {count} 个节点），请刷新页面。",
     SUBSCRIPTION_SERVER_NOT_FOUND:

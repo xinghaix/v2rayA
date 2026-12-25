@@ -1,13 +1,13 @@
 package configure
 
 import (
-	"fmt"
 	"sync"
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
 	"github.com/v2rayA/v2rayA/db"
+	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
 // SubscriptionSnapshotMeta is the lightweight snapshot metadata returned to the UI.
@@ -74,10 +74,11 @@ func GetSubscriptionSnapshot(subID int64, snapshotID int64) (*SubscriptionSnapsh
 	}
 	rawList := gjson.Parse(r.ServersJSON).Array()
 	servers := make([]ServerRaw, 0, len(rawList))
-	for _, item := range rawList {
+	for i, item := range rawList {
 		sr, err := Bytes2ServerRaw([]byte(item.Raw))
 		if err != nil {
-			return nil, fmt.Errorf("failed to decode snapshot server: %w", err)
+			log.Warn("GetSubscriptionSnapshot: skipping corrupt snapshot server #%d: %v", i+1, err)
+			continue
 		}
 		servers = append(servers, *sr)
 	}

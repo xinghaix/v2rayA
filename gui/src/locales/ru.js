@@ -92,6 +92,9 @@ export default {
     emptyHint:
       "Импортируйте ссылку или адрес подписки либо создайте узел вручную.",
     deleteSubscriptionNodes: "Узлы подписки нельзя удалять по отдельности.",
+    disabledSubscriptionsHidden:
+      "Скрыто отключённых подписок: {count} (не отображаются в списке узлов и фильтре источников).",
+    manageSubscriptions: "Управление подписками",
   },
   dashboard: {
     status: "Состояние ядра",
@@ -279,8 +282,38 @@ export default {
     noSnapshots: "Сохранённых снимков пока нет.",
     rolledBack: "Снимок восстановлен ({count} серверов)",
     updateAllNoneEligible:
-      "Все подписки помечены как временные или локальные; обновляйте их по отдельности.",
-    updateAllSkipped: "Пропущено временных или локальных подписок: {count}",
+      "Все подписки отключены, помечены как временные или локальные; включите или обновляйте их по отдельности.",
+    updateAllSkipped:
+      "Пропущено отключённых, временных или локальных подписок: {count}",
+    enabled: "Включить эту подписку",
+    enabledHint:
+      "Включённые подписки участвуют в автообновлении, списке узлов и группах прокси.",
+    disabledHint:
+      "Пока подписка отключена, настройки автообновления и автовыбора сохраняются и восстановятся после включения. Сохранение удалит её узлы из всех групп прокси.",
+    disabledBadge: "Отключена",
+    enableAction: "Включить подписку",
+    disableAction: "Отключить подписку",
+    disabledNoUpdate: "Отключённые подписки нельзя обновлять",
+    enabledNotice: "Подписка {name} включена",
+    disabledNotice: "Подписка {name} отключена",
+    disableConfirmTitle: "Отключить подписку «{name}»?",
+    disableConfirmMessage:
+      "Отключение приостановит автообновление, скроет узлы из списка и удалит подключённые узлы ({count}) из групп: {groups}.",
+    disableConfirmStopCore:
+      "В группах прокси не останется доступных узлов, поэтому работающее ядро будет остановлено.",
+    disableConfirmAction: "Отключить",
+    disableConfirmStopAction: "Отключить и остановить ядро",
+    filterAll: "Все",
+    filterEnabled: "Включённые",
+    filterDisabled: "Отключённые",
+    inGroupsBadge: "В группах: {count}",
+    retryUpdate: "Повторить",
+    skippedInvalidNodes: "пропущено некорректных узлов: {count}",
+    updateAllPartial: "Обновление завершено: успешно {ok}, с ошибкой {failed}",
+    updateAllPartialSkipped:
+      "Обновление завершено: успешно {ok}, с ошибкой {failed}, пропущено {skipped}",
+    updateAllSuccess: "Обновлено подписок: {ok}",
+    updateAllSuccessSkipped: "Обновлено подписок: {ok} (пропущено: {skipped})",
   },
   operations: {
     refresh: "Обновить",
@@ -982,6 +1015,7 @@ export default {
     SUBSCRIPTION_LOCAL_ONLY:
       "У локальной подписки нет удалённого URL. Используйте «Заменить ссылку / Офлайн-обновление».",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Нет снимка для восстановления.",
+    SUBSCRIPTION_DISABLED: "Подписка №{id} отключена. Сначала включите её.",
     SUBSCRIPTION_NOT_FOUND:
       "Подписка №{id} не существует. Перезагрузите страницу.",
     SERVER_NOT_FOUND:

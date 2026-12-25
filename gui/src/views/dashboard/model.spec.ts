@@ -660,4 +660,42 @@ describe("dashboard", () => {
     expect(store.observatory).toEqual({});
     expect(wrapper.get(".dashboard-connection").text()).not.toContain("Fast");
   });
+
+  test("skips disabled subscriptions in Update all, prioritizes enabled ones, and omits them from GroupMembers", async () => {
+    const dialogs = mountWithApp(DialogHost);
+    const data = response();
+    data.touch.subscriptions[0].disabled = true;
+    data.touch.subscriptions.push({
+      ...data.touch.subscriptions[0],
+      id: 2,
+      host: "active.example",
+      address: "https://active.example/sub",
+      disabled: false,
+      servers: [{ ...server("ActiveNode"), _type: "subscriptionServer" }],
+    });
+    vi.mocked(getTouch).mockResolvedValue(data);
+    vi.mocked(putSubscription).mockResolvedValue(data);
+    wrapper = mountWithApp(DashboardView);
+    await flushPromises();
+
+    // Compact list puts enabled active.example first and shows Disabled badge on subscription.example.
+    const rows = wrapper.findAll(".dashboard-subscriptions .v-list-item");
+    expect(rows[0].text()).toContain("active.example");
+    expect(rows[1].text()).toContain("Disabled");
+
+    await button("Update all").trigger("click");
+    await flushPromises();
+    expect(
+      vi.mocked(putSubscription).mock.calls.map(([which]) => which.id),
+    ).toEqual([2]);
+
+    // GroupMembersDialog must omit disabled subscription's node ("Subscribed").
+    await button("Add or remove nodes").trigger("click");
+    await flushPromises();
+    const gmText = dialogs.getComponent(GroupMembersDialog).text();
+    expect(gmText).toContain("Standalone");
+    expect(gmText).toContain("ActiveNode");
+    expect(gmText).not.toContain("Subscribed");
+    dialogs.unmount();
+  });
 });

@@ -332,4 +332,19 @@ describe("unified proxies page", () => {
     await flushPromises();
     expect(wrapper.findAllComponents(NodeCard)).toHaveLength(4);
   });
+
+  test("hides disabled subscription nodes and displays a notice linking to Subscriptions", async () => {
+    const data = fixture();
+    data.touch.subscriptions[1].disabled = true;
+    vi.mocked(getTouch).mockResolvedValueOnce(data);
+    wrapper.unmount();
+    wrapper = mountWithApp(ProxiesView);
+    await flushPromises();
+
+    expect(wrapper.findAllComponents(NodeCard)).toHaveLength(3);
+    const notice = wrapper.get(".proxies__disabled-notice");
+    expect(notice.text()).toContain("1 disabled subscription");
+    await notice.get("button").trigger("click");
+    expect(useAppStore().view).toBe("subscriptions");
+  });
 });

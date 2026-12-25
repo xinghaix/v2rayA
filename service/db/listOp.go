@@ -88,14 +88,18 @@ func setSubscription(tx *sql.Tx, index int, parsed gjson.Result) error {
 	if parsed.Get("temporary").Bool() {
 		temporary = 1
 	}
+	disabled := 0
+	if parsed.Get("disabled").Bool() {
+		disabled = 1
+	}
 
 	// The first statement writes, so the transaction takes the write lock
 	// up front under busy_timeout instead of upgrading a read snapshot that
 	// another connection's commit may have made stale (SQLITE_BUSY_SNAPSHOT).
 	var subID int64
 	err := tx.QueryRow(
-		"UPDATE subscriptions SET address = ?, remarks = ?, profile_title = ?, status = ?, info = ?, auto_select = ?, node_dns = ?, update_mode = ?, update_interval_minutes = ?, failure_interval_minutes = ?, allow_direct_recovery = ?, user_agent = ?, temporary = ?, updated_at = CURRENT_TIMESTAMP WHERE sort = ? RETURNING id",
-		address, remarks, profileTitle, status, info, autoSelect, nodeDns, updateMode, parsed.Get("updateIntervalMinutes").Int(), max(1, parsed.Get("failureIntervalMinutes").Int()), parsed.Get("allowDirectRecovery").Bool(), userAgent, temporary, index,
+		"UPDATE subscriptions SET address = ?, remarks = ?, profile_title = ?, status = ?, info = ?, auto_select = ?, node_dns = ?, update_mode = ?, update_interval_minutes = ?, failure_interval_minutes = ?, allow_direct_recovery = ?, user_agent = ?, temporary = ?, disabled = ?, updated_at = CURRENT_TIMESTAMP WHERE sort = ? RETURNING id",
+		address, remarks, profileTitle, status, info, autoSelect, nodeDns, updateMode, parsed.Get("updateIntervalMinutes").Int(), max(1, parsed.Get("failureIntervalMinutes").Int()), parsed.Get("allowDirectRecovery").Bool(), userAgent, temporary, disabled, index,
 	).Scan(&subID)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("ListSet: subscription at index %d not found", index)
@@ -152,11 +156,11 @@ func SubscriptionsGet(index int) ([]byte, error) {
 	var subID int64
 	var address, remarks, profileTitle, status, info, nodeDns, userAgent string
 	var autoSelectInt, regularInt, failureInt int
-	var allowDirectRecovery, temporary bool
+	var allowDirectRecovery, temporary, disabled bool
 	var updateMode string
 	err := db.QueryRow(
-		"SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary FROM subscriptions WHERE sort = ?", index,
-	).Scan(&subID, &address, &remarks, &profileTitle, &status, &info, &autoSelectInt, &nodeDns, &updateMode, &regularInt, &failureInt, &allowDirectRecovery, &userAgent, &temporary)
+		"SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, disabled FROM subscriptions WHERE sort = ?", index,
+	).Scan(&subID, &address, &remarks, &profileTitle, &status, &info, &autoSelectInt, &nodeDns, &updateMode, &regularInt, &failureInt, &allowDirectRecovery, &userAgent, &temporary, &disabled)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("ListGet: can't get element from an empty list")
 	}
@@ -183,7 +187,7 @@ func SubscriptionsGet(index int) ([]byte, error) {
 		servers = append(servers, s)
 	}
 
-	return subscriptionJSON(subID, remarks, profileTitle, address, status, info, servers, autoSelectInt != 0, nodeDns, updateMode, regularInt, failureInt, allowDirectRecovery, userAgent, temporary)
+	return subscriptionJSON(subID, remarks, profileTitle, address, status, info, servers, autoSelectInt != 0, nodeDns, updateMode, regularInt, failureInt, allowDirectRecovery, userAgent, temporary, disabled)
 }
 
 // ListAppend appends values to a list.
@@ -266,10 +270,14 @@ func SubscriptionsAppend(val interface{}) (err error) {
 			if item.Get("temporary").Bool() {
 				temporary = 1
 			}
+			disabled := 0
+			if item.Get("disabled").Bool() {
+				disabled = 1
+			}
 
 			res, err := db.Exec(
-				"INSERT INTO subscriptions (address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), -1) + 1 FROM subscriptions))",
-				address, remarks, profileTitle, status, info, autoSelect, nodeDns, updateMode, item.Get("updateIntervalMinutes").Int(), max(1, item.Get("failureIntervalMinutes").Int()), item.Get("allowDirectRecovery").Bool(), userAgent, temporary,
+				"INSERT INTO subscriptions (address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, disabled, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort), -1) + 1 FROM subscriptions))",
+				address, remarks, profileTitle, status, info, autoSelect, nodeDns, updateMode, item.Get("updateIntervalMinutes").Int(), max(1, item.Get("failureIntervalMinutes").Int()), item.Get("allowDirectRecovery").Bool(), userAgent, temporary, disabled,
 			)
 			if err != nil {
 				return err
@@ -323,7 +331,7 @@ func ServersGetAll() (list [][]byte, err error) {
 
 func SubscriptionsGetAll() (list [][]byte, err error) {
 	db := GetDB()
-	rows, err := db.Query("SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary FROM subscriptions ORDER BY sort")
+	rows, err := db.Query("SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, disabled FROM subscriptions ORDER BY sort")
 	if err != nil {
 		return nil, err
 	}
@@ -333,9 +341,9 @@ func SubscriptionsGetAll() (list [][]byte, err error) {
 		var id int64
 		var address, remarks, profileTitle, status, info, nodeDns, userAgent string
 		var autoSelectInt, regularInt, failureInt int
-		var allowDirectRecovery, temporary bool
+		var allowDirectRecovery, temporary, disabled bool
 		var updateMode string
-		if err := rows.Scan(&id, &address, &remarks, &profileTitle, &status, &info, &autoSelectInt, &nodeDns, &updateMode, &regularInt, &failureInt, &allowDirectRecovery, &userAgent, &temporary); err != nil {
+		if err := rows.Scan(&id, &address, &remarks, &profileTitle, &status, &info, &autoSelectInt, &nodeDns, &updateMode, &regularInt, &failureInt, &allowDirectRecovery, &userAgent, &temporary, &disabled); err != nil {
 			return nil, err
 		}
 
@@ -358,7 +366,7 @@ func SubscriptionsGetAll() (list [][]byte, err error) {
 		}
 		serverRows.Close()
 
-		result, err := subscriptionJSON(id, remarks, profileTitle, address, status, info, servers, autoSelectInt != 0, nodeDns, updateMode, regularInt, failureInt, allowDirectRecovery, userAgent, temporary)
+		result, err := subscriptionJSON(id, remarks, profileTitle, address, status, info, servers, autoSelectInt != 0, nodeDns, updateMode, regularInt, failureInt, allowDirectRecovery, userAgent, temporary, disabled)
 		if err != nil {
 			return nil, err
 		}
@@ -496,11 +504,30 @@ func SubscriptionsLen() (length int, err error) {
 	return length, err
 }
 
+// SubscriptionsDisabledSet returns the 0-based sort indexes of disabled subscriptions
+// without loading or decoding server payloads.
+func SubscriptionsDisabledSet() (map[int]struct{}, error) {
+	rows, err := GetDB().Query("SELECT sort FROM subscriptions WHERE disabled != 0")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	disabled := make(map[int]struct{})
+	for rows.Next() {
+		var sortIdx int
+		if err := rows.Scan(&sortIdx); err != nil {
+			return nil, err
+		}
+		disabled[sortIdx] = struct{}{}
+	}
+	return disabled, rows.Err()
+}
+
 // subscriptionJSON rebuilds a stored subscription from its columns. The
 // server rows are already JSON; the scalar columns are user- or
 // provider-supplied text and must be escaped, otherwise a remark with a
 // quote made the whole subscription unreadable.
-func subscriptionJSON(databaseID int64, remarks, profileTitle, address, status, info string, servers []string, autoSelect bool, nodeDns, updateMode string, regular, failure int, allowDirectRecovery bool, userAgent string, temporary bool) ([]byte, error) {
+func subscriptionJSON(databaseID int64, remarks, profileTitle, address, status, info string, servers []string, autoSelect bool, nodeDns, updateMode string, regular, failure int, allowDirectRecovery bool, userAgent string, temporary, disabled bool) ([]byte, error) {
 	raw := make([]jsoniter.RawMessage, 0, len(servers))
 	for _, s := range servers {
 		raw = append(raw, jsoniter.RawMessage(s))
@@ -521,5 +548,6 @@ func subscriptionJSON(databaseID int64, remarks, profileTitle, address, status, 
 		AllowDirectRecovery    bool                  `json:"allowDirectRecovery"`
 		UserAgent              string                `json:"userAgent,omitempty"`
 		Temporary              bool                  `json:"temporary"`
-	}{databaseID, remarks, profileTitle, address, status, info, raw, autoSelect, nodeDns, updateMode, regular, failure, allowDirectRecovery, userAgent, temporary})
+		Disabled               bool                  `json:"disabled"`
+	}{databaseID, remarks, profileTitle, address, status, info, raw, autoSelect, nodeDns, updateMode, regular, failure, allowDirectRecovery, userAgent, temporary, disabled})
 }

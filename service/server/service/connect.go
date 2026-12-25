@@ -108,11 +108,18 @@ func Connect(which *configure.NodeRef) (err error) {
 	if which == nil {
 		return fmt.Errorf("no server was given to connect to")
 	}
-	// Reject a malformed or stale selection before it is stored: AddConnect
-	// below persists it, and a stored entry that cannot be located makes
-	// every later connect and core start fail with the same error.
-	if _, err = which.LocateServerRaw(); err != nil {
+	// Reject a malformed, stale, or unsupported selection before it is stored:
+	// AddConnect below persists it, and a stored entry that cannot be located
+	// or built would fail the user's explicit connect action.
+	sr, err := which.LocateServerRaw()
+	if err != nil {
 		return err
+	}
+	if sr == nil || sr.ServerObj == nil {
+		return fmt.Errorf("selected server has no configuration")
+	}
+	if ok, supportErr := isSupportedObj(sr.ServerObj); !ok {
+		return supportErr
 	}
 	if which.TYPE == configure.SubscriptionServerType {
 		if sub := configure.GetSubscription(which.Sub); sub != nil && sub.Disabled {

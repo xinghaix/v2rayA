@@ -104,8 +104,8 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	default:
 		t.Log = nil
 	}
-	// Validate and skip isolated unsupported/invalid nodes inside multi-member groups.
-	validInfos, origIndices, err := t.filterValidServerInfos(serverInfos, setting)
+	// Validate and isolate unsupported/invalid nodes without breaking healthy groups/subscriptions.
+	validInfos, origIndices, deadGroups, err := t.filterValidServerInfos(serverInfos, setting)
 	if err != nil {
 		return nil, err
 	}
@@ -114,6 +114,17 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	_, validTags, err := t.resolveOutbounds(serverData)
 	if err != nil {
 		return nil, err
+	}
+	for _, group := range deadGroups {
+		if group == "" || group == "direct" || group == "block" || group == "dns-out" || group == "api-out" {
+			continue
+		}
+		// Keep explicit RoutingA / custom-inbound targets fail-closed instead of
+		// crashing healthy groups or leaking traffic to direct.
+		t.Outbounds = append(t.Outbounds, coreObj.OutboundObject{
+			Tag:      group,
+			Protocol: "blackhole",
+		})
 	}
 	if len(origIndices) > 0 {
 		outboundTags := make([]string, len(serverInfos))

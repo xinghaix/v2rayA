@@ -712,6 +712,9 @@ func probeGroupViaEphemeralCore(ctx context.Context, outbound string) (*rawProbe
 		if err != nil || sr == nil || sr.ServerObj == nil {
 			continue
 		}
+		if ok, _ := isSupportedObj(sr.ServerObj); !ok {
+			continue
+		}
 		if chosen == nil {
 			chosen = sr.ServerObj
 		}

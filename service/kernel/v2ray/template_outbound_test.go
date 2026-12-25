@@ -92,18 +92,81 @@ func TestNewTemplateReducesTwoMemberGroupWhenOneUnsupported(t *testing.T) {
 	}
 }
 
-func TestNewTemplateFailsWhenEntireGroupUnsupported(t *testing.T) {
+func TestNewTemplateIsolatesAllUnsupportedSecondaryGroupAndFailsOnlyWhenNoneValid(t *testing.T) {
 	setting := configure.NewSetting()
 	setting.DnsMode = configure.DnsModeOff
 	if _, err := NewTemplate([]serverInfo{
 		unsupportedRealityWSInfo("proxy", "only-bad"),
 	}, setting); err == nil || !strings.Contains(strings.ToLower(err.Error()), "reality") {
-		t.Fatalf("expected error for all-unsupported single group, got %v", err)
+		t.Fatalf("expected error when zero valid nodes remain anywhere, got %v", err)
 	}
-	if _, err := NewTemplate([]serverInfo{
+
+	// Secondary group "jp" loses all its nodes while "proxy" (another subscription) stays healthy.
+	setupActiveOutboundTest(t, []string{"jp"}, "jp")
+	tmpl, err := NewTemplate([]serverInfo{
 		socksInfo("proxy", "192.0.2.1"),
 		unsupportedRealityWSInfo("jp", "only-bad-in-jp"),
-	}, setting); err == nil || !strings.Contains(strings.ToLower(err.Error()), "reality") {
-		t.Fatalf("expected error when secondary group has zero valid nodes, got %v", err)
+	}, setting)
+	if err != nil {
+		t.Fatalf("secondary all-unsupported group must not break healthy proxy group: %v", err)
+	}
+	defer tmpl.Close()
+
+	if tmpl.EffectiveOutbound != "proxy" {
+		t.Fatalf("EffectiveOutbound = %q, want fallback to healthy proxy (not blackholed jp)", tmpl.EffectiveOutbound)
+	}
+	var foundJPBlackhole bool
+	for _, ob := range tmpl.Outbounds {
+		if ob.Tag == "jp" {
+			if ob.Protocol != "blackhole" {
+				t.Fatalf("isolated jp outbound protocol = %q, want blackhole", ob.Protocol)
+			}
+			foundJPBlackhole = true
+		}
+	}
+	if !foundJPBlackhole {
+		t.Fatalf("expected fail-closed blackhole placeholder for dead group jp in outbounds: %+v", tmpl.Outbounds)
+	}
+}
+
+func TestGetConnectedServerObjsSkipsStaleRefWhenHealthyExists(t *testing.T) {
+	prevConnects := configure.GetConnectedServers()
+	if err := configure.AppendServers([]*configure.ServerRaw{{
+		ServerObj: &serverObj.SOCKS{Name: "healthy-socks", Server: "127.0.0.1", Port: 1080, Protocol: "socks5"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	goodID := configure.GetLenServers()
+	t.Cleanup(func() {
+		_ = configure.ClearConnects("proxy")
+		if prevConnects != nil && prevConnects.Len() > 0 {
+			_ = configure.OverwriteConnects(prevConnects)
+		}
+		_ = configure.RemoveServers([]int{goodID - 1})
+	})
+
+	_ = configure.ClearConnects("proxy")
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 999999, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: goodID, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+
+	objs, infos, err := getConnectedServerObjs()
+	if err != nil {
+		t.Fatalf("stale ref should not break healthy node: %v", err)
+	}
+	if len(objs) != 1 || len(infos) != 1 || objs[0].GetName() != "healthy-socks" {
+		t.Fatalf("got objs=%d infos=%+v, want single healthy-socks", len(objs), infos)
+	}
+
+	// Only stale ref left must still fail fast.
+	_ = configure.ClearConnects("proxy")
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 999999, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := getConnectedServerObjs(); err == nil {
+		t.Fatal("expected error when zero connected servers can be located")
 	}
 }

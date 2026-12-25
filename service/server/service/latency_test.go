@@ -159,3 +159,30 @@ func TestReplaceOutboundConnectionsWritesTheGroupOnce(t *testing.T) {
 		t.Fatalf("group not cleared: %+v", got.Get())
 	}
 }
+
+func TestConnectRejectsUnsupportedNodeBeforeSaving(t *testing.T) {
+	badRealityWS, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#bad-connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: badRealityWS}}); err != nil {
+		t.Fatal(err)
+	}
+	id := configure.GetLenServers()
+	t.Cleanup(func() {
+		_ = configure.RemoveServers([]int{id - 1})
+		_ = configure.ClearConnects("proxy")
+	})
+
+	err = Connect(&configure.NodeRef{TYPE: configure.ServerType, ID: id, Outbound: "proxy"})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "unsupported") {
+		t.Fatalf("expected unsupported error from Connect, got %v", err)
+	}
+	if connected := configure.GetConnectedServersByOutbound("proxy"); connected != nil && connected.Len() > 0 {
+		for _, ref := range connected.Get() {
+			if ref.TYPE == configure.ServerType && ref.ID == id {
+				t.Fatalf("unsupported node was persisted in connected servers: %+v", ref)
+			}
+		}
+	}
+}

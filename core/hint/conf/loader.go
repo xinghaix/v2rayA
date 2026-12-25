@@ -34,6 +34,7 @@ import (
 	xray_cfgdur "github.com/xtls/xray-core/infra/conf/cfgcommon/duration"
 	conf_serial "github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/main/confloader"
+	xray_blackhole "github.com/xtls/xray-core/proxy/blackhole"
 )
 
 // multiObsEntryJSON represents one observer group in the JSON config.
@@ -529,6 +530,7 @@ func loadAndExtend(arg string) (*xray_conf.Config, *extendedJSON, *customConfig,
 
 type outboundBuildEntry struct {
 	tag      string
+	protocol string
 	isCustom bool
 	built    *xray_core.OutboundHandlerConfig
 	err      error
@@ -541,6 +543,22 @@ func isSystemOutboundTag(tag string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func isNonProxyProtocol(proto string) bool {
+	switch strings.ToLower(proto) {
+	case "freedom", "blackhole", "dns":
+		return true
+	default:
+		return false
+	}
+}
+
+func newBlackholeOutbound(tag string) *xray_core.OutboundHandlerConfig {
+	return &xray_core.OutboundHandlerConfig{
+		Tag:           tag,
+		ProxySettings: serial.ToTypedMessage(&xray_blackhole.Config{}),
 	}
 }
 
@@ -598,13 +616,20 @@ func customOutboundDeps(c customOutboundJSON) []string {
 }
 
 // buildResilientCoreConfig builds an xray-core Config while isolating broken
-// proxy outbounds inside multi-member balancers. A failing outbound is skipped
-// with a warning only when:
-//   - it is not a built-in/system outbound (direct/block/dns-out/api-out),
-//   - it is not directly targeted by a routing rule's outboundTag, and
-//   - every balancer that selects it still has at least one surviving valid outbound.
-//
-// Standalone single outbounds or completely invalid groups still fail fast.
+// proxy outbounds so a single invalid node or secondary group never takes down
+// healthy nodes in the same subscription, other subscriptions, or batch probes:
+//   - Built-in/system outbounds (direct/block/dns-out/api-out) are always fatal.
+//   - If zero valid proxy outbounds survive across the entire config, fail fast
+//     with the first error so a completely broken standalone/single-group start
+//     never succeeds silently.
+//   - When at least one valid proxy outbound survives:
+//     * Failed members of balancers that still have >=1 surviving valid member
+//       (and are not directly targeted by a routing rule) are dropped and pruned
+//       from selectors, fallbackTag, and observatory.
+//     * Any other failed proxy outbound (e.g., a directly-routed node in a batch
+//       latency probe or an all-invalid secondary group while another group is
+//       healthy) is isolated fail-closed via a blackhole handler with the same
+//       tag and pruned from observatory, never leaking traffic to direct.
 func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *customConfig) (*xray_core.Config, error) {
 	for key, value := range cf.Env {
 		if err := os.Setenv(key, value); err != nil {
@@ -633,6 +658,7 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		oc, err := raw.Build()
 		entries = append(entries, outboundBuildEntry{
 			tag:      raw.Tag,
+			protocol: raw.Protocol,
 			isCustom: false,
 			built:    oc,
 			err:      err,
@@ -646,6 +672,7 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		oc, err := buildCustomOutbound(c)
 		entries = append(entries, outboundBuildEntry{
 			tag:      c.Tag,
+			protocol: c.Protocol,
 			isCustom: true,
 			built:    oc,
 			err:      err,
@@ -685,22 +712,38 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		}
 	}
 
-	skipped := make(map[string]bool)
+	dropped := make(map[string]bool)
+	obsPrune := make(map[string]bool)
 	if len(failedErr) > 0 {
 		survivingTags := make([]string, 0, len(entries))
 		survivingDeps := make(map[string]bool)
 		failedDependents := make(map[string][]string)
-		for _, entry := range entries {
+		survivingProxyCount := 0
+		var firstFailed *outboundBuildEntry
+		for i := range entries {
+			entry := &entries[i]
 			if entry.err == nil {
 				survivingTags = append(survivingTags, entry.tag)
+				if !isSystemOutboundTag(entry.tag) && !isNonProxyProtocol(entry.protocol) {
+					survivingProxyCount++
+				}
 				for _, dep := range entry.deps {
 					survivingDeps[dep] = true
 				}
 			} else {
+				if firstFailed == nil {
+					firstFailed = entry
+				}
+				if isSystemOutboundTag(entry.tag) {
+					return nil, errors.New("failed to build outbound config with tag ", entry.tag).Base(entry.err)
+				}
 				for _, dep := range entry.deps {
 					failedDependents[dep] = append(failedDependents[dep], entry.tag)
 				}
 			}
+		}
+		if survivingProxyCount == 0 {
+			return nil, errors.New("failed to build outbound config with tag ", firstFailed.tag).Base(firstFailed.err)
 		}
 
 		var balancers []*xray_conf.BalancingRule
@@ -729,37 +772,44 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 			return matchedAny
 		}
 
-		for _, entry := range entries {
+		for i := range entries {
+			entry := &entries[i]
 			if entry.err == nil {
 				continue
 			}
 			tag := entry.tag
-			if isSystemOutboundTag(tag) || directRuleTags[tag] || survivingDeps[tag] {
-				return nil, errors.New("failed to build outbound config with tag ", tag).Base(entry.err)
-			}
-			if !balancerSafe(tag) {
-				// Allow skipping a failed companion dialer (e.g. "『node』-dialer")
-				// only when every outbound depending on it is itself a skippable balancer member.
+			canDrop := !directRuleTags[tag] && !survivingDeps[tag] && balancerSafe(tag)
+			if !canDrop && !directRuleTags[tag] && !survivingDeps[tag] {
+				// Allow dropping a failed companion dialer (e.g. "『node』-dialer")
+				// when every outbound depending on it is itself cleanly droppable.
 				dependents := failedDependents[tag]
-				dialerOnlyForSkippable := len(dependents) > 0
-				for _, parent := range dependents {
-					if isSystemOutboundTag(parent) || directRuleTags[parent] || !balancerSafe(parent) {
-						dialerOnlyForSkippable = false
-						break
+				if len(dependents) > 0 {
+					canDrop = true
+					for _, parent := range dependents {
+						if isSystemOutboundTag(parent) || directRuleTags[parent] || !balancerSafe(parent) {
+							canDrop = false
+							break
+						}
 					}
 				}
-				if !dialerOnlyForSkippable {
-					return nil, errors.New("failed to build outbound config with tag ", tag).Base(entry.err)
-				}
 			}
-			skipped[tag] = true
-			errors.LogWarning(context.Background(), "v2raya-core: skipped invalid outbound with tag ", tag, ": ", entry.err)
+			obsPrune[tag] = true
+			if canDrop {
+				dropped[tag] = true
+				errors.LogWarning(context.Background(), "v2raya-core: skipped invalid outbound with tag ", tag, ": ", entry.err)
+			} else {
+				entry.built = newBlackholeOutbound(tag)
+				errors.LogWarning(context.Background(), "v2raya-core: isolated invalid outbound with tag ", tag, " via blackhole: ", entry.err)
+			}
 		}
 
-		// Prune skipped tags from balancers and update fallbackTag when needed.
+		// Prune dropped tags from balancers and update fallbackTag when needed.
+		// If a secondary balancer lost every real member (all isolated to
+		// blackhole), switch its strategy to random so it does not require an
+		// observatory feature when no live observers remain.
 		for _, b := range balancers {
-			b.Selectors = filterExactTags(b.Selectors, skipped)
-			if b.FallbackTag != "" && skipped[b.FallbackTag] {
+			b.Selectors = filterExactTags(b.Selectors, dropped)
+			if b.FallbackTag != "" && dropped[b.FallbackTag] {
 				b.FallbackTag = ""
 				for _, st := range survivingTags {
 					if matchesAnySelector(st, b.Selectors) {
@@ -768,12 +818,22 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 					}
 				}
 			}
+			hasLiveSurvivor := false
+			for _, st := range survivingTags {
+				if matchesAnySelector(st, b.Selectors) {
+					hasLiveSurvivor = true
+					break
+				}
+			}
+			if !hasLiveSurvivor {
+				b.Strategy.Type = "random"
+			}
 		}
 		if cf.Observatory != nil {
-			cf.Observatory.SubjectSelector = filterExactTags(cf.Observatory.SubjectSelector, skipped)
+			cf.Observatory.SubjectSelector = filterExactTags(cf.Observatory.SubjectSelector, obsPrune)
 		}
 		if cf.BurstObservatory != nil {
-			cf.BurstObservatory.SubjectSelector = filterExactTags(cf.BurstObservatory.SubjectSelector, skipped)
+			cf.BurstObservatory.SubjectSelector = filterExactTags(cf.BurstObservatory.SubjectSelector, obsPrune)
 		}
 	}
 
@@ -787,16 +847,16 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 
 	builtOutbounds := make([]*xray_core.OutboundHandlerConfig, 0, len(entries))
 	for _, entry := range entries {
-		if entry.err == nil && entry.built != nil {
+		if entry.built != nil && !dropped[entry.tag] {
 			builtOutbounds = append(builtOutbounds, entry.built)
 		}
 	}
 	coreConfig.Outbound = builtOutbounds
 
 	if ext != nil && ext.MultiObservatory != nil {
-		injectMultiObservatory(coreConfig, ext.MultiObservatory, skipped)
+		injectMultiObservatory(coreConfig, ext.MultiObservatory, obsPrune)
 	} else if ext != nil && ext.BurstObservatory != nil {
-		injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory, skipped)
+		injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory, obsPrune)
 	}
 	injectCompatService(coreConfig)
 	reorderAppsForAPIReadiness(coreConfig)

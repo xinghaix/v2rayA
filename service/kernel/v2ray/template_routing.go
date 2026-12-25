@@ -41,6 +41,9 @@ func (t *Template) FirstProxyOutboundName(filter func(outboundName string, isGro
 	m := make(map[string]struct{})
 
 	for _, o := range t.Outbounds {
+		if o.Protocol == "blackhole" || o.Protocol == "dns" {
+			continue
+		}
 		switch o.Tag {
 		case "direct", "block", "dns-out":
 			continue
@@ -67,6 +70,9 @@ func (t *Template) proxyOutboundSet() (map[string]struct{}, []string) {
 	available := make(map[string]struct{})
 	var order []string
 	for _, o := range t.Outbounds {
+		if o.Protocol == "blackhole" || o.Protocol == "dns" {
+			continue
+		}
 		switch o.Tag {
 		case "direct", "block", "dns-out", "api-out":
 			continue

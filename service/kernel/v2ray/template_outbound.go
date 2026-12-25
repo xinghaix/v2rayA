@@ -220,13 +220,15 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 }
 
 // filterValidServerInfos validates each connected node's outbound configuration
-// up front so a single unsupported or malformed node inside a multi-member
-// group is skipped with a warning instead of preventing the core from starting.
-// If any group loses all of its members, its first error is returned so traffic
-// never silently falls back to an empty group.
-func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, error) {
+// up front so unsupported or malformed nodes never block healthy nodes in the
+// same subscription/group or in other subscriptions/groups.
+// Only when zero valid servers remain across the entire config does it return
+// an error; any secondary group whose members all failed is reported in
+// deadGroups so callers can isolate it fail-closed via blackhole without
+// crashing healthy groups.
+func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, error) {
 	if len(serverInfos) == 0 {
-		return serverInfos, nil, nil
+		return serverInfos, nil, nil, nil
 	}
 	if setting == nil {
 		setting = configure.GetSettingNotNil()
@@ -237,6 +239,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 	groupSeen := make(map[string]bool)
 	groupValid := make(map[string]int)
 	groupFirstErr := make(map[string]error)
+	var firstErr error
 
 	for i, info := range serverInfos {
 		group := info.OutboundName
@@ -246,6 +249,9 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 		}
 		if info.Info == nil {
 			err := fmt.Errorf("server object is nil")
+			if firstErr == nil {
+				firstErr = err
+			}
 			if groupFirstErr[group] == nil {
 				groupFirstErr[group] = err
 			}
@@ -259,6 +265,9 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			PluginPort:  info.PluginPort,
 			Backend:     resolveEffectiveBackend(info.Info, setting),
 		}); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			if groupFirstErr[group] == nil {
 				groupFirstErr[group] = err
 			}
@@ -270,12 +279,18 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 		groupValid[group]++
 	}
 
+	if len(valid) == 0 {
+		return nil, nil, nil, firstErr
+	}
+
+	var deadGroups []string
 	for _, group := range groupOrder {
 		if groupValid[group] == 0 {
-			return nil, nil, groupFirstErr[group]
+			log.Warn("[v2ray] outbound group %q has no valid/supported nodes (%v); isolating group with blackhole", group, groupFirstErr[group])
+			deadGroups = append(deadGroups, group)
 		}
 	}
-	return valid, origIndices, nil
+	return valid, origIndices, deadGroups, nil
 }
 
 func (t *Template) resolveOutbounds(

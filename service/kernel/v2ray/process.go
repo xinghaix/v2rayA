@@ -331,6 +331,7 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 	}
 	serverInfos := make([]serverInfo, 0, css.Len())
 	loc := configure.NewLocator()
+	var firstLocateErr error
 	for _, cs := range css.Get() {
 		if cs.TYPE == configure.SubscriptionServerType {
 			subs := loc.Subscriptions()
@@ -340,7 +341,18 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 		}
 		sr, err := loc.Locate(cs)
 		if err != nil {
-			return nil, nil, err
+			if firstLocateErr == nil {
+				firstLocateErr = err
+			}
+			log.Warn("[v2ray] skipping unlocatable connected node (%s sub=%d id=%d outbound=%q): %v", cs.TYPE, cs.Sub, cs.ID, cs.Outbound, err)
+			continue
+		}
+		if sr == nil || sr.ServerObj == nil {
+			if firstLocateErr == nil {
+				firstLocateErr = fmt.Errorf("connected server (%s sub=%d id=%d) has no configuration", cs.TYPE, cs.Sub, cs.ID)
+			}
+			log.Warn("[v2ray] skipping empty connected node (%s sub=%d id=%d outbound=%q)", cs.TYPE, cs.Sub, cs.ID, cs.Outbound)
+			continue
 		}
 		var nodeDns string
 		if cs.TYPE == configure.SubscriptionServerType {
@@ -351,6 +363,9 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 			OutboundName: cs.Outbound,
 			NodeDns:      nodeDns,
 		})
+	}
+	if len(serverInfos) == 0 && firstLocateErr != nil {
+		return nil, nil, firstLocateErr
 	}
 	serverInfos = applySelection(serverInfos, func(outbound string) string {
 		return configure.GetOutboundSetting(outbound).Selected

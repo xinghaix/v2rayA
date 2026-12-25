@@ -15,6 +15,7 @@ import (
 	xray_router "github.com/xtls/xray-core/app/router"
 	xray_core "github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/confloader/external"
+	xray_blackhole "github.com/xtls/xray-core/proxy/blackhole"
 )
 
 const tunMipsDoc = `{
@@ -349,7 +350,7 @@ func TestLoaderStillRejectsStandaloneOrAllInvalidBalancer(t *testing.T) {
 }`,
 		},
 		{
-			name: "balancer with zero valid members",
+			name: "balancer with zero valid members across whole config",
 			doc: `{
   "outbounds": [
     {
@@ -372,30 +373,12 @@ func TestLoaderStillRejectsStandaloneOrAllInvalidBalancer(t *testing.T) {
 }`,
 		},
 		{
-			name: "directly routed outbound even when also in a balancer",
+			name: "system outbound failure is always fatal",
 			doc: `{
   "outbounds": [
-    {
-      "tag": "『bad-1』",
-      "protocol": "vless",
-      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
-      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
-    },
-    {"tag": "『good』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}},
-    {"tag": "direct", "protocol": "freedom"}
-  ],
-  "routing": {
-    "rules": [
-      {"type": "field", "domain": ["example.com"], "outboundTag": "『bad-1』"},
-      {"type": "field", "port": "0-65535", "balancerTag": "proxy"}
-    ],
-    "balancers": [{
-      "tag": "proxy",
-      "selector": ["『bad-1』", "『good』"],
-      "fallbackTag": "『good』",
-      "strategy": {"type": "leastping"}
-    }]
-  }
+    {"tag": "proxy", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}},
+    {"tag": "direct", "protocol": "vless", "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]}, "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}}
+  ]
 }`,
 		},
 	}
@@ -406,4 +389,109 @@ func TestLoaderStillRejectsStandaloneOrAllInvalidBalancer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoaderIsolatesDirectlyRoutedAndSecondaryAllBadGroupWithBlackhole(t *testing.T) {
+	t.Run("batch latency probe keeps healthy outbounds and blackholes invalid one", func(t *testing.T) {
+		doc := `{
+  "inbounds": [
+    {"port": 20001, "protocol": "socks", "listen": "127.0.0.1", "tag": "inbound20001"},
+    {"port": 20002, "protocol": "socks", "listen": "127.0.0.1", "tag": "inbound20002"}
+  ],
+  "outbounds": [
+    {
+      "tag": "outbound20001",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {
+      "tag": "outbound20002",
+      "protocol": "socks",
+      "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}
+    }
+  ],
+  "routing": {
+    "rules": [
+      {"type": "field", "inboundTag": ["inbound20001"], "outboundTag": "outbound20001"},
+      {"type": "field", "inboundTag": ["inbound20002"], "outboundTag": "outbound20002"}
+    ]
+  }
+}`
+		cfg := loadBothWays(t, []byte(doc))
+		if got, want := outboundTagsOf(cfg), []string{"outbound20001", "outbound20002"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("outbounds = %v, want %v", got, want)
+		}
+		inst, err := cfg.Outbound[0].ProxySettings.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := inst.(*xray_blackhole.Config); !ok {
+			t.Fatalf("outbound20001 proxy = %T, want *blackhole.Config", inst)
+		}
+	})
+
+	t.Run("secondary all-bad balancer isolates to blackhole without breaking healthy group", func(t *testing.T) {
+		doc := `{
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "socks",
+      "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}
+    },
+    {
+      "tag": "『jp-bad』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [
+      {"type": "field", "domain": ["domain:jp.example"], "balancerTag": "jp"},
+      {"type": "field", "port": "0-65535", "outboundTag": "proxy"}
+    ],
+    "balancers": [{
+      "tag": "jp",
+      "selector": ["『jp-bad』"],
+      "fallbackTag": "『jp-bad』",
+      "strategy": {"type": "leastping"}
+    }]
+  },
+  "multiObservatory": {
+    "observers": [{
+      "tag": "jp",
+      "settings": {
+        "subjectSelector": ["『jp-bad』"],
+        "probeURL": "https://www.gstatic.com/generate_204",
+        "probeInterval": "60s"
+      }
+    }]
+  }
+}`
+		cfg := loadBothWays(t, []byte(doc))
+		if got, want := outboundTagsOf(cfg), []string{"proxy", "『jp-bad』", "direct"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("outbounds = %v, want %v", got, want)
+		}
+		inst, err := cfg.Outbound[1].ProxySettings.GetInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := inst.(*xray_blackhole.Config); !ok {
+			t.Fatalf("『jp-bad』 proxy = %T, want *blackhole.Config", inst)
+		}
+		bal := routerConfigOf(t, cfg).BalancingRule[0]
+		if bal.Strategy != "random" {
+			t.Fatalf("all-blackhole balancer strategy = %q, want random", bal.Strategy)
+		}
+		for _, app := range cfg.App {
+			msg, err := app.GetInstance()
+			if err == nil {
+				if _, ok := msg.(*multiobs.Config); ok {
+					t.Fatalf("expected empty multiObservatory not to be injected")
+				}
+			}
+		}
+	})
 }

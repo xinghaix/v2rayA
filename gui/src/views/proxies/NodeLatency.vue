@@ -6,9 +6,11 @@ const props = defineProps<{ latency: string }>();
 const { t } = useI18n();
 const testing = computed(() => props.latency === t("latency.testing"));
 const color = computed(() => {
-  if (props.latency === "TIMEOUT") return "text-error";
-  const value = parseFloat(props.latency);
-  if (!Number.isFinite(value)) return "text-on-surface-variant";
+  const text = props.latency.trim();
+  if (!text || text === "—" || testing.value) return "text-on-surface-variant";
+  const match = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(text);
+  if (!match) return "text-error";
+  const value = Number(match[1]);
   return value < 200
     ? "text-primary"
     : value < 500
@@ -17,7 +19,12 @@ const color = computed(() => {
 });
 </script>
 <template>
-  <span class="node-latency md3-label-large" :class="color" dir="ltr">
+  <span
+    class="node-latency md3-label-large"
+    :class="color"
+    dir="ltr"
+    :title="latency && !testing && latency !== '—' ? latency : undefined"
+  >
     <v-progress-circular
       v-if="testing"
       indeterminate
@@ -30,7 +37,12 @@ const color = computed(() => {
 </template>
 <style scoped>
 .node-latency {
+  display: inline-block;
   flex-shrink: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
 }
 </style>

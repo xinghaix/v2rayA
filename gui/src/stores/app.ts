@@ -100,6 +100,7 @@ export const useAppStore = defineStore("app", {
     setRunning(running: Running, networkPaused = false) {
       this.running = running;
       this.networkPaused = networkPaused;
+      if (running === "stopped") this.observatory = {};
     },
     syncOutboundState(payload: {
       outbounds?: unknown;

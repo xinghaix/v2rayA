@@ -222,3 +222,93 @@ func TestNativeGroupFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestBurstSamplingWindowMarksDeadAfterThreeFailures(t *testing.T) {
+	var probeDown atomic.Bool
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if probeDown.Load() {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer probe.Close()
+
+	node := newGroupProxy(t, "")
+	addr := node.server.Listener.Addr().(*net.TCPAddr)
+	raw := fmt.Sprintf(`{
+		"log":{"loglevel":"none"},
+		"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"node-only","protocol":"http","settings":{"servers":[{"address":"127.0.0.1","port":%d}]}}],
+		"routing":{"rules":[{"type":"field","network":"tcp","balancerTag":"group"}],
+		"balancers":[{"tag":"group","selector":["node-"],"fallbackTag":"node-only","strategy":{"type":"leastping"}}]}
+	}`, addr.Port)
+	var config conf.Config
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		t.Fatal(err)
+	}
+	built, err := config.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Long interval keeps the periodic scheduler from interfering with deterministic Check calls.
+	built.App = append(built.App, serial.ToTypedMessage(&Config{Observers: []*ObserverConfig{{
+		Tag: "group", ProbeUrl: probe.URL, ProbeInterval: int64(time.Hour), SubjectSelector: []string{"node-"},
+	}}}))
+	instance, err := xcore.New(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Close()
+	if err := instance.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	observer := instance.GetFeature(extension.ObservatoryType()).(*MultiObservatory)
+	child := observer.children["group"].(*burst.Observer)
+
+	statusOf := func() *observatory.OutboundStatus {
+		t.Helper()
+		report, err := observer.GetObservationByTag("group", context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range report.(*observatory.ObservationResult).Status {
+			if s.OutboundTag == "node-only" {
+				return s
+			}
+		}
+		return nil
+	}
+
+	// Wait for initial healthy sample and fill the 3-slot window with healthy results.
+	for range defaultBurstSamplingCount {
+		child.Check([]string{"node-only"})
+	}
+	if s := statusOf(); s == nil || !s.Alive {
+		t.Fatalf("expected alive after healthy probes, got %+v", s)
+	}
+
+	// One or two consecutive failures tolerate transient drops; the third marks the node dead.
+	probeDown.Store(true)
+	child.Check([]string{"node-only"})
+	if s := statusOf(); s == nil || !s.Alive {
+		t.Fatalf("expected alive after 1st failure, got %+v", s)
+	}
+	child.Check([]string{"node-only"})
+	if s := statusOf(); s == nil || !s.Alive {
+		t.Fatalf("expected alive after 2nd failure, got %+v", s)
+	}
+	child.Check([]string{"node-only"})
+	if s := statusOf(); s == nil || s.Alive {
+		t.Fatalf("expected dead after %d consecutive failures, got %+v", defaultBurstSamplingCount, s)
+	}
+
+	// A single successful probe restores alive immediately.
+	probeDown.Store(false)
+	child.Check([]string{"node-only"})
+	if s := statusOf(); s == nil || !s.Alive {
+		t.Fatalf("expected immediate recovery on healthy probe, got %+v", s)
+	}
+}

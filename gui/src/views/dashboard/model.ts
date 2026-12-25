@@ -48,16 +48,20 @@ export interface DashboardMember {
   which: Which;
   row: TouchServer;
   alive: boolean;
+  /** true when the core's observatory explicitly marked this member unreachable */
+  observatoryDead: boolean;
+  /** true when the displayed probe failed or the observatory marked this member unreachable */
+  failed: boolean;
   latency: string;
-  /** the observatory's delay */
+  /** the observatory's delay when alive */
   delay?: number;
-  /** the number behind `latency`: the observatory's delay, else a measured ping; undefined when untested or timed out */
+  /** the number behind `latency`: undefined when untested, timed out, or failed */
   ms?: number;
 }
 
-/** parseMs reads "157ms" / "157 ms"; anything else (TIMEOUT, empty) is undefined. */
+/** parseMs reads "157ms" / "157 ms" / "15.5ms"; anything else (TIMEOUT, error, empty) is undefined. */
 function parseMs(text: string): number | undefined {
-  const match = /^(\d+)\s*ms$/i.exec(text.trim());
+  const match = /^(\d+(?:\.\d+)?)\s*ms$/i.exec(text.trim());
   return match ? Number(match[1]) : undefined;
 }
 
@@ -90,8 +94,14 @@ export function useDashboard() {
         const status = store.observatory[store.outboundName]?.find((entry) =>
           sameWhich(entry.which, which),
         );
+        const alive = status?.alive ?? false;
+        const observatoryDead = status !== undefined && !status.alive;
+        // Dead burst-observatory entries report delay 0; never treat that as a valid latency.
         const delay =
-          status && Number.isFinite(status.delay) && status.delay >= 0
+          status &&
+          status.alive &&
+          Number.isFinite(status.delay) &&
+          status.delay >= 0
             ? status.delay
             : undefined;
         const key = JSON.stringify([
@@ -102,19 +112,40 @@ export function useDashboard() {
           row.address,
           row.name,
         ]);
+        const measuredLatency = measured.value.get(key);
+        let latency: string;
+        let ms: number | undefined;
+        let failed: boolean;
+        if (measuredLatency !== undefined) {
+          latency = measuredLatency;
+          ms = parseMs(measuredLatency);
+          failed = ms === undefined || observatoryDead;
+        } else if (delay !== undefined) {
+          latency = `${delay} ms`;
+          ms = delay;
+          failed = false;
+        } else if (observatoryDead) {
+          latency = t("common.fail");
+          ms = undefined;
+          failed = true;
+        } else {
+          latency = row.pingLatency || "—";
+          ms = parseMs(row.pingLatency ?? "");
+          failed = Boolean(
+            row.pingLatency && row.pingLatency !== "—" && ms === undefined,
+          );
+        }
         return [
           {
             key,
             which,
             row,
             delay,
-            alive: status?.alive ?? false,
-            latency:
-              measured.value.get(key) ??
-              (delay !== undefined ? `${delay} ms` : row.pingLatency || "—"),
-            ms:
-              delay ??
-              parseMs(measured.value.get(key) ?? row.pingLatency ?? ""),
+            alive,
+            observatoryDead,
+            failed,
+            latency,
+            ms,
           },
         ];
       }),

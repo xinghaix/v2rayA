@@ -83,6 +83,12 @@ func (m *MultiObservatory) GetObservationByTag(tag string, ctx context.Context) 
 	return child.GetObservation(ctx)
 }
 
+// defaultBurstSamplingCount caps the burst observatory ring buffer to 3 samples
+// instead of xray-core's default 10, so dead outbounds fail over after 3 failed
+// probes while still tolerating transient drops and keeping >=2 samples for
+// leastload standard deviation.
+const defaultBurstSamplingCount = 3
+
 // New creates a MultiObservatory from Config, registering each group as a child Observer.
 func New(ctx context.Context, config *Config) (*MultiObservatory, error) {
 	mo := &MultiObservatory{
@@ -92,8 +98,9 @@ func New(ctx context.Context, config *Config) (*MultiObservatory, error) {
 
 	for _, obs := range config.GetObservers() {
 		pingCfg := &burst.HealthPingConfig{
-			Destination: obs.GetProbeUrl(),
-			Interval:    obs.GetProbeInterval(),
+			Destination:   obs.GetProbeUrl(),
+			Interval:      obs.GetProbeInterval(),
+			SamplingCount: defaultBurstSamplingCount,
 		}
 		// Keep legacy 10s probing behavior when interval isn't configured.
 		if pingCfg.Interval == 0 {

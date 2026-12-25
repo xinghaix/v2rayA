@@ -303,7 +303,7 @@ defineExpose({ sync: syncAll });
                   }}</span>
                 </v-btn>
               </template>
-              <v-list density="compact" min-width="280">
+              <v-list density="compact" min-width="280" max-width="360">
                 <v-list-item
                   v-for="item in selectionItems"
                   :key="item.value"
@@ -325,7 +325,10 @@ defineExpose({ sync: syncAll });
               >
               <span
                 v-if="nodeInUse"
-                class="md3-body-medium text-on-surface-variant dashboard-figures"
+                class="md3-body-medium dashboard-figures dashboard-wrap"
+                :class="
+                  nodeInUse.failed ? 'text-error' : 'text-on-surface-variant'
+                "
                 dir="ltr"
                 >{{ nodeInUse.latency }}</span
               >
@@ -514,13 +517,18 @@ defineExpose({ sync: syncAll });
                   role="img"
                 />
                 <span
-                  class="md3-body-medium flex-grow-1 dashboard-wrap"
+                  class="md3-body-medium dashboard-latency-name"
                   dir="auto"
+                  :title="member.row.name || member.row.address"
                   >{{ member.row.name || member.row.address }}</span
                 >
                 <span
-                  class="md3-label-medium flex-shrink-0 dashboard-figures"
+                  class="md3-label-medium dashboard-figures dashboard-latency-value"
+                  :class="
+                    member.failed ? 'text-error' : 'text-on-surface-variant'
+                  "
                   dir="ltr"
+                  :title="member.latency !== '—' ? member.latency : undefined"
                   >{{ member.latency }}</span
                 >
               </div>
@@ -531,7 +539,7 @@ defineExpose({ sync: syncAll });
                 :aria-label="member.row.name || member.row.address"
                 height="4"
                 rounded
-                color="primary"
+                :color="member.failed ? 'error' : 'primary'"
               />
             </v-list-item>
           </v-list>
@@ -738,6 +746,21 @@ defineExpose({ sync: syncAll });
 }
 .dashboard-wrap {
   overflow-wrap: anywhere;
+}
+.dashboard-latency-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dashboard-latency-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* the node's name is the switch: a text button that wraps like a title */
 .dashboard-node-name {

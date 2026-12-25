@@ -339,7 +339,7 @@ describe("dashboard", () => {
         .get(".dashboard-latency")
         .findAll(".v-list-item")
         .map((item) => item.text()),
-    ).toEqual(["Fast20 ms", "Standalone90 ms", "Dead1 ms"]);
+    ).toEqual(["Fast20 ms", "Standalone90 ms", "DeadFailed"]);
     store.observatory = {};
     await flushPromises();
     expect(connection()).not.toContain("Fast");
@@ -523,5 +523,141 @@ describe("dashboard", () => {
     expect(putSubscription).not.toHaveBeenCalled();
     expect(dialogState.stack).toHaveLength(0);
     expect(button("Update all").attributes("disabled")).toBeUndefined();
+  });
+
+  test("ignores dead observatory zero-delay, syncs progress bars with measured errors, and guards layout", async () => {
+    const data = response(true);
+    data.touch.servers = [
+      { ...server("IEPL-1"), id: 1, pingLatency: "" },
+      { ...server("Fast08"), id: 2, pingLatency: "" },
+      { ...server("Fast09"), id: 3, pingLatency: "" },
+    ];
+    data.touch.connectedServer = [
+      { _type: "server", id: 1 },
+      { _type: "server", id: 2 },
+      { _type: "server", id: 3 },
+    ];
+    vi.mocked(getTouch).mockResolvedValue(data);
+    wrapper = mountWithApp(DashboardView);
+    await flushPromises();
+
+    const store = useAppStore();
+    store.observatory.proxy = [
+      {
+        which: { _type: "server", id: 1 },
+        alive: true,
+        delay: 120,
+        outbound_tag: "",
+        last_seen_time: 0,
+        last_try_time: 0,
+      },
+      {
+        which: { _type: "server", id: 2 },
+        alive: false,
+        delay: 0,
+        outbound_tag: "",
+        last_seen_time: 0,
+        last_try_time: 0,
+      },
+      {
+        which: { _type: "server", id: 3 },
+        alive: false,
+        delay: 0,
+        outbound_tag: "",
+        last_seen_time: 0,
+        last_try_time: 0,
+      },
+    ];
+    await flushPromises();
+
+    const items = () =>
+      wrapper.get(".dashboard-latency").findAll(".v-list-item");
+    expect(items().map((item) => item.text())).toEqual([
+      "IEPL-1120 ms",
+      "Fast08Failed",
+      "Fast09Failed",
+    ]);
+    expect(
+      items()[1].get('[role="progressbar"]').attributes("aria-valuenow"),
+    ).toBe("0");
+    expect(items()[1].get(".dashboard-latency-value").classes()).toContain(
+      "text-error",
+    );
+
+    const dnsErr =
+      "lookup b76c5sh0-fde6.aws-agent.biz on 127.2.0.17:53: no such host";
+    vi.mocked(getNodeLatency).mockResolvedValueOnce({
+      whiches: [
+        { _type: "server", id: 1, pingLatency: dnsErr },
+        { _type: "server", id: 2, pingLatency: "176ms" },
+        { _type: "server", id: 3, pingLatency: "141ms" },
+      ],
+    });
+    await wrapper
+      .get(".dashboard-latency")
+      .findAll("button")
+      .find((b) => b.text() === "Test latency")!
+      .trigger("click");
+    await flushPromises();
+
+    const after = items();
+    expect(after[0].get(".dashboard-latency-name").text()).toBe("IEPL-1");
+    expect(after[0].get(".dashboard-latency-value").text()).toBe(dnsErr);
+    expect(after[0].get(".dashboard-latency-value").attributes("title")).toBe(
+      dnsErr,
+    );
+    expect(after[0].get(".dashboard-latency-value").classes()).toContain(
+      "text-error",
+    );
+    // Failed measured latency must zero its bar instead of showing 100% from stale observatory delay.
+    expect(
+      after[0].get('[role="progressbar"]').attributes("aria-valuenow"),
+    ).toBe("0");
+    // Dead observatory members with numeric TCP pings show proportional bars in error state.
+    expect(after[1].get(".dashboard-latency-name").text()).toBe("Fast09");
+    expect(
+      Number(after[1].get('[role="progressbar"]').attributes("aria-valuenow")),
+    ).toBeCloseTo((141 / 176) * 100, 1);
+    expect(after[1].get(".dashboard-latency-value").classes()).toContain(
+      "text-error",
+    );
+    expect(after[2].get(".dashboard-latency-name").text()).toBe("Fast08");
+    expect(
+      after[2].get('[role="progressbar"]').attributes("aria-valuenow"),
+    ).toBe("100");
+    expect(
+      wrapper.get(".dashboard-connection .dashboard-figures").classes(),
+    ).toContain("text-error");
+  });
+
+  test("clears stale observatory data when the core stops", async () => {
+    const data = response(true);
+    data.touch.servers.push({ ...server("Fast"), id: 2 });
+    data.touch.connectedServer = [
+      { _type: "server", id: 1 },
+      { _type: "server", id: 2 },
+    ];
+    vi.mocked(getTouch).mockResolvedValue(data);
+    wrapper = mountWithApp(DashboardView);
+    await flushPromises();
+
+    const store = useAppStore();
+    store.observatory.proxy = [
+      {
+        which: { _type: "server", id: 2 },
+        alive: true,
+        delay: 25,
+        outbound_tag: "",
+        last_seen_time: 0,
+        last_try_time: 0,
+      },
+    ];
+    await flushPromises();
+    expect(wrapper.get(".dashboard-connection").text()).toContain("Fast");
+
+    store.setRunning("stopped");
+    await flushPromises();
+    expect(store.observatory).toEqual({});
+    expect(wrapper.get(".dashboard-connection").text()).not.toContain("Fast");
   });
 });

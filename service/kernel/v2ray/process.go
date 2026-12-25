@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -35,8 +36,40 @@ type Process struct {
 	procCancel     func() // cancel func for proc
 	template       *Template
 	tag2WhichIndex map[string]int
+	isolatedMu     sync.RWMutex
+	isolatedByLink map[string]string
 	done           chan struct{}
 	expectedStop   atomic.Bool
+}
+
+func (p *Process) recordIsolated(link, reason string) {
+	if p == nil || link == "" || reason == "" {
+		return
+	}
+	p.isolatedMu.Lock()
+	if p.isolatedByLink == nil {
+		p.isolatedByLink = make(map[string]string)
+	}
+	p.isolatedByLink[link] = reason
+	p.isolatedMu.Unlock()
+}
+
+// IsolatedByLink returns a snapshot of node URL -> isolation reason for
+// nodes excluded during template generation or v2raya_core config load.
+func (p *Process) IsolatedByLink() map[string]string {
+	if p == nil {
+		return nil
+	}
+	p.isolatedMu.RLock()
+	defer p.isolatedMu.RUnlock()
+	if len(p.isolatedByLink) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(p.isolatedByLink))
+	for k, v := range p.isolatedByLink {
+		out[k] = v
+	}
+	return out
 }
 
 func NewProcess(tmpl *Template,
@@ -46,6 +79,12 @@ func NewProcess(tmpl *Template,
 	process := &Process{
 		template: tmpl,
 		done:     make(chan struct{}),
+	}
+	if len(tmpl.IsolatedByLink) > 0 {
+		process.isolatedByLink = make(map[string]string, len(tmpl.IsolatedByLink))
+		for k, v := range tmpl.IsolatedByLink {
+			process.isolatedByLink[k] = v
+		}
 	}
 	var rollbackStage int
 	defer func() {
@@ -98,7 +137,14 @@ func NewProcess(tmpl *Template,
 	if err = prestart(); err != nil {
 		return nil, err
 	}
-	proc, err := StartCoreProcess(pCtx)
+	writer := newCoreLogWriter(logWriter, func(line string) {
+		if tag, reason, ok := parseCoreIsolationLine(line); ok {
+			if link := tmpl.Tag2Link[tag]; link != "" {
+				process.recordIsolated(link, reason)
+			}
+		}
+	})
+	proc, err := StartCoreProcessWithWriter(pCtx, writer)
 	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
@@ -195,6 +241,69 @@ func (w logInfoWriter) Write(p []byte) (n int, err error) {
 
 var logWriter logInfoWriter
 
+const (
+	coreSkippedOutboundPrefix  = "v2raya-core: skipped invalid outbound with tag "
+	coreIsolatedOutboundPrefix = "v2raya-core: isolated invalid outbound with tag "
+	coreIsolatedOutboundMid    = " via blackhole: "
+	maxCoreLogLineBuf          = 64 * 1024
+)
+
+func parseCoreIsolationLine(line string) (tag, reason string, ok bool) {
+	line = strings.TrimSpace(line)
+	if idx := strings.Index(line, coreSkippedOutboundPrefix); idx >= 0 {
+		rest := line[idx+len(coreSkippedOutboundPrefix):]
+		tagPart, reasonPart, found := strings.Cut(rest, ": ")
+		if found && strings.TrimSpace(tagPart) != "" {
+			return strings.TrimSpace(tagPart), strings.TrimSpace(reasonPart), true
+		}
+	}
+	if idx := strings.Index(line, coreIsolatedOutboundPrefix); idx >= 0 {
+		rest := line[idx+len(coreIsolatedOutboundPrefix):]
+		tagPart, reasonPart, found := strings.Cut(rest, coreIsolatedOutboundMid)
+		if found && strings.TrimSpace(tagPart) != "" {
+			return strings.TrimSpace(tagPart), strings.TrimSpace(reasonPart), true
+		}
+	}
+	return "", "", false
+}
+
+type coreLogWriter struct {
+	mu     sync.Mutex
+	dst    io.Writer
+	onLine func(string)
+	buf    string
+}
+
+func newCoreLogWriter(dst io.Writer, onLine func(string)) *coreLogWriter {
+	return &coreLogWriter{dst: dst, onLine: onLine}
+}
+
+func (w *coreLogWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if w.onLine == nil || len(p) == 0 {
+		return n, err
+	}
+	w.mu.Lock()
+	w.buf += string(p)
+	var lines []string
+	for {
+		idx := strings.IndexByte(w.buf, '\n')
+		if idx < 0 {
+			if len(w.buf) > maxCoreLogLineBuf {
+				w.buf = ""
+			}
+			break
+		}
+		lines = append(lines, w.buf[:idx])
+		w.buf = w.buf[idx+1:]
+	}
+	w.mu.Unlock()
+	for _, line := range lines {
+		w.onLine(line)
+	}
+	return n, err
+}
+
 func (p *Process) Close() error {
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
@@ -229,13 +338,20 @@ func (p *Process) WaitUntilExit(ctx context.Context) error {
 }
 
 func RunWithLog(ctx context.Context, name string, argv []string, dir string, env []string) (*os.Process, error) {
+	return RunWithLogWriter(ctx, name, argv, dir, env, logWriter)
+}
+
+func RunWithLogWriter(ctx context.Context, name string, argv []string, dir string, env []string, w io.Writer) (*os.Process, error) {
+	if w == nil {
+		w = logWriter
+	}
 	cmd := exec.CommandContext(ctx, name)
 	setCoreParentDeathSignal(cmd)
 	cmd.Args = argv
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdout = logWriter
-	cmd.Stderr = logWriter
+	cmd.Stdout = w
+	cmd.Stderr = w
 	err := cmd.Start()
 	if err != nil {
 		return nil, err
@@ -244,6 +360,10 @@ func RunWithLog(ctx context.Context, name string, argv []string, dir string, env
 }
 
 func StartCoreProcess(ctx context.Context) (*os.Process, error) {
+	return StartCoreProcessWithWriter(ctx, logWriter)
+}
+
+func StartCoreProcessWithWriter(ctx context.Context, w io.Writer) (*os.Process, error) {
 	v2rayBinPath, err := where.GetV2rayBinPath()
 	if err != nil {
 		return nil, err
@@ -293,7 +413,7 @@ func StartCoreProcess(ctx context.Context) (*os.Process, error) {
 	}
 
 	log.Debug(strings.Join(arguments, " "))
-	proc, err := RunWithLog(ctx, v2rayBinPath, arguments, dir, env)
+	proc, err := RunWithLogWriter(ctx, v2rayBinPath, arguments, dir, env, w)
 	if err != nil {
 		return nil, err
 	}

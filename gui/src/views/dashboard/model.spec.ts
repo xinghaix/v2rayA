@@ -698,4 +698,64 @@ describe("dashboard", () => {
     expect(gmText).not.toContain("Subscribed");
     dialogs.unmount();
   });
+
+  test("shows Isolated status and reason tooltip even when TCP ping succeeds, then clears on recovery", async () => {
+    const reason =
+      'unsupported REALITY transport "ws": xray-core REALITY only supports raw/tcp, xhttp/splithttp, or grpc';
+    const data = response(true);
+    data.touch.servers = [
+      { ...server("BadNode"), id: 1, pingLatency: "", isolatedReason: reason },
+      { ...server("GoodNode"), id: 2, pingLatency: "25ms" },
+    ];
+    data.touch.connectedServer = [
+      { _type: "server", id: 1 },
+      { _type: "server", id: 2 },
+    ];
+    vi.mocked(getTouch).mockResolvedValueOnce(data);
+    vi.mocked(getNodeLatency).mockResolvedValueOnce({
+      whiches: [
+        { _type: "server", id: 1, pingLatency: "12ms" },
+        { _type: "server", id: 2, pingLatency: "25ms" },
+      ],
+    });
+    wrapper = mountWithApp(DashboardView);
+    await flushPromises();
+
+    const items = () =>
+      wrapper.get(".dashboard-latency").findAll(".v-list-item");
+    expect(items()[0].get(".dashboard-latency-name").text()).toBe("GoodNode");
+    expect(items()[0].get(".dashboard-latency-value").text()).toBe("25ms");
+    expect(items()[1].get(".dashboard-latency-name").text()).toBe("BadNode");
+    expect(items()[1].get(".dashboard-latency-value").text()).toBe("Isolated");
+    expect(items()[1].get(".dashboard-latency-value").attributes("title")).toBe(
+      reason,
+    );
+    expect(items()[1].get(".dashboard-latency-value").classes()).toContain(
+      "text-error",
+    );
+    expect(
+      items()[1].get('[role="progressbar"]').attributes("aria-valuenow"),
+    ).toBe("0");
+
+    // Simulate subscription update recovering BadNode (isolatedReason cleared).
+    const recovered = response(true);
+    recovered.touch.servers = [
+      { ...server("BadNode"), id: 1, pingLatency: "18ms" },
+      { ...server("GoodNode"), id: 2, pingLatency: "25ms" },
+    ];
+    recovered.touch.connectedServer = [
+      { _type: "server", id: 1 },
+      { _type: "server", id: 2 },
+    ];
+    vi.mocked(putSubscription).mockResolvedValueOnce(recovered);
+    await button("Update all").trigger("click");
+    await flushPromises();
+
+    const after = items();
+    expect(after[0].get(".dashboard-latency-name").text()).toBe("BadNode");
+    expect(after[0].get(".dashboard-latency-value").text()).toBe("18ms");
+    expect(after[0].get(".dashboard-latency-value").classes()).not.toContain(
+      "text-error",
+    );
+  });
 });

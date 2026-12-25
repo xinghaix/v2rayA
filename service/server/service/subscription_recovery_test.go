@@ -408,3 +408,193 @@ func TestConsentedBypassLogsIDAndHost(t *testing.T) {
 		t.Fatalf("log leaks the full subscription address:\n%s", tail)
 	}
 }
+
+func TestSubscriptionRetainsUnsupportedAndRecoversOnHostAndProtocolChange(t *testing.T) {
+	old := resetSubscription(t)
+	badNode, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@old.example.com:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#JP-Edge-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okNode := namedTestServer(t, 10002, "JP-OK")
+	old.Servers = []configure.ServerRaw{
+		{ServerObj: badNode},
+		{ServerObj: okNode},
+	}
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for id := 1; id <= 2; id++ {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.SubscriptionServerType, Sub: 0, ID: id, Outbound: "proxy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Verify unsupported node is retained in subscription and connected group.
+	if err := serverObj.ValidateCompatibility(badNode); err == nil {
+		t.Fatal("expected badNode to fail static compatibility")
+	}
+	if got := configure.GetSubscription(0); len(got.Servers) != 2 {
+		t.Fatalf("expected 2 stored servers including unsupported node, got %d", len(got.Servers))
+	}
+
+	// Provider updates JP-Edge-1 changing BOTH host AND protocol while keeping its unique name.
+	recoveredNode, err := serverObj.NewFromLink("trojan", "trojan://secret@new.example.net:8443?sni=new.example.net#JP-Edge-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = configure.GetSubscription(0)
+	if err := storeSubscriptionUpdate(0, old, []serverObj.ServerObj{recoveredNode, okNode}, subscriptionMetadata{}, false); err != nil {
+		t.Fatalf("storeSubscriptionUpdate failed: %v", err)
+	}
+	updatedSub := configure.GetSubscription(0)
+	if len(updatedSub.Servers) != 2 {
+		t.Fatalf("expected recovered node to remap in place without retaining stale ghost, got %d servers", len(updatedSub.Servers))
+	}
+	if updatedSub.Servers[0].ServerObj.GetProtocol() != "trojan" || updatedSub.Servers[0].ServerObj.GetHostname() != "new.example.net" {
+		t.Fatalf("unexpected updated server[0]: proto=%s host=%s", updatedSub.Servers[0].ServerObj.GetProtocol(), updatedSub.Servers[0].ServerObj.GetHostname())
+	}
+	if err := serverObj.ValidateCompatibility(updatedSub.Servers[0].ServerObj); err != nil {
+		t.Fatalf("recovered node should be compatible, got %v", err)
+	}
+	refs := configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 || refs[0].ID != 1 || refs[1].ID != 2 {
+		t.Fatalf("expected connected refs remapped cleanly to [1, 2], got %+v", refs)
+	}
+}
+
+func TestSubscriptionNameFallbackDoesNotStealExactMatch(t *testing.T) {
+	old := resetSubscription(t)
+	kept, err := serverObj.NewFromLink("trojan", "trojan://secret@keep.example.com:443#Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@old.example.com:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Servers = []configure.ServerRaw{
+		{ServerObj: kept},
+		{ServerObj: removed},
+	}
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for id := 1; id <= 2; id++ {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.SubscriptionServerType, Sub: 0, ID: id, Outbound: "proxy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old = configure.GetSubscription(0)
+	if err := storeSubscriptionUpdate(0, old, []serverObj.ServerObj{kept}, subscriptionMetadata{}, false); err != nil {
+		t.Fatal(err)
+	}
+	refs := configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 || refs[0].ID == refs[1].ID {
+		t.Fatalf("name fallback must not steal exact match: %+v", refs)
+	}
+}
+
+func TestSubscriptionSharedRelaySiblingRecoversViaUniqueName(t *testing.T) {
+	old := resetSubscription(t)
+	// Two nodes share the same transit relay host:port:protocol with distinct credentials/names.
+	stay, err := serverObj.NewFromLink("trojan", "trojan://pass-tokyo@relay.example.com:443#Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migratedOld, err := serverObj.NewFromLink("trojan", "trojan://pass-osaka@relay.example.com:443#Osaka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Servers = []configure.ServerRaw{
+		{ServerObj: stay},
+		{ServerObj: migratedOld},
+	}
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for id := 1; id <= 2; id++ {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.SubscriptionServerType, Sub: 0, ID: id, Outbound: "proxy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Osaka migrates to a new host AND protocol while Tokyo stays untouched on the old relay.
+	migratedNew, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@osaka-new.example.net:443?type=tcp&security=tls&sni=osaka-new.example.net#Osaka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = configure.GetSubscription(0)
+	if err := storeSubscriptionUpdate(0, old, []serverObj.ServerObj{stay, migratedNew}, subscriptionMetadata{}, false); err != nil {
+		t.Fatalf("storeSubscriptionUpdate failed: %v", err)
+	}
+	updatedSub := configure.GetSubscription(0)
+	if len(updatedSub.Servers) != 2 {
+		t.Fatalf("expected Osaka to remap via name without retaining ghost, got %d servers", len(updatedSub.Servers))
+	}
+	refs := configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 || refs[0].ID != 1 || refs[1].ID != 2 {
+		t.Fatalf("expected connected refs [1, 2], got %+v", refs)
+	}
+	if updatedSub.Servers[1].ServerObj.GetProtocol() != "vless" || updatedSub.Servers[1].ServerObj.GetHostname() != "osaka-new.example.net" {
+		t.Fatalf("unexpected migrated server[1]: %s %s", updatedSub.Servers[1].ServerObj.GetProtocol(), updatedSub.Servers[1].ServerObj.GetHostname())
+	}
+}
+
+func TestManualCommitSubscriptionUpdateRecoversAutoSelectNodes(t *testing.T) {
+	old := resetSubscription(t)
+	badNode, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@old.example.com:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#Auto-A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	okNode := namedTestServer(t, 10012, "Auto-B")
+	old.AutoSelect = true
+	old.Servers = []configure.ServerRaw{
+		{ServerObj: badNode},
+		{ServerObj: okNode},
+	}
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	// Initial AutoSelect connects only Auto-B while retaining Auto-A in sub.Servers.
+	if err := autoSelectSubscriptionMembers(0, configure.GetSubscription(0)); err != nil {
+		t.Fatal(err)
+	}
+	refs := configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 1 || refs[0].ID != 2 {
+		t.Fatalf("initial autoSelect refs = %+v, want only ID 2", refs)
+	}
+
+	// Manual CommitSubscriptionUpdate updates Auto-A to a supported protocol + new host.
+	recoveredA := namedTestServer(t, 10011, "Auto-A")
+	plan := &PreparedSubscriptionUpdate{
+		Index:      0,
+		DatabaseID: configure.GetSubscription(0).DatabaseID,
+		Options:    SubscriptionFetchOptions{ForceOverwrite: true},
+	}
+	if _, err := CommitSubscriptionUpdate(plan, []serverObj.ServerObj{recoveredA, okNode}, subscriptionMetadata{}, SubscriptionFetchResult{NodeCount: 2}, false); err != nil {
+		t.Fatalf("CommitSubscriptionUpdate failed: %v", err)
+	}
+	refs = configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 {
+		t.Fatalf("expected recovered Auto-A to be auto-selected alongside Auto-B, got %+v", refs)
+	}
+
+	// Repeating the same commit must be idempotent without duplicate refs.
+	if _, err := CommitSubscriptionUpdate(plan, []serverObj.ServerObj{recoveredA, okNode}, subscriptionMetadata{}, SubscriptionFetchResult{NodeCount: 2}, false); err != nil {
+		t.Fatalf("second CommitSubscriptionUpdate failed: %v", err)
+	}
+	refs = configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 {
+		t.Fatalf("expected idempotent 2 refs, got %+v", refs)
+	}
+}

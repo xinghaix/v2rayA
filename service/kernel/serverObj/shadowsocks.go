@@ -361,6 +361,30 @@ func (s *Shadowsocks) GetBackend() string {
 	return s.Backend
 }
 
+func (s *Shadowsocks) ValidateCompatibility() error {
+	if !ssCipherSupported(s.Cipher) {
+		return fmt.Errorf("unsupported cipher %q", s.Cipher)
+	}
+	switch s.Plugin.Name {
+	case "":
+		return nil
+	case "simple-obfs":
+		switch s.Plugin.Opts.Obfs {
+		case "http", "tls":
+			return nil
+		default:
+			return fmt.Errorf("unsupported obfs %v of plugin %v", s.Plugin.Opts.Obfs, s.Plugin.Name)
+		}
+	case "v2ray-plugin":
+		if s.Plugin.Opts.Obfs == "quic" {
+			return fmt.Errorf("unsupported plugin obfs: quic is not yet supported")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported plugin %v", s.Plugin.Name)
+	}
+}
+
 func (s *Shadowsocks) Configuration(info PriorInfo) (c Configuration, err error) {
 	return s.ConfigurationMT(info)
 }

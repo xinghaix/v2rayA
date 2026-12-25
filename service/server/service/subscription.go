@@ -490,6 +490,13 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 	if err := storeSubscriptionUpdate(index, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
 		return nil, err
 	}
+	if nextBase.AutoSelect {
+		if updated := configure.GetSubscription(index); updated != nil {
+			if err := autoSelectSubscriptionMembers(index, updated); err != nil {
+				log.Warn("[Subscriptions] updated subscription %d, but autoSelect reconciliation failed: %v", index+1, err)
+			}
+		}
+	}
 	return &result, nil
 }
 
@@ -521,17 +528,32 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 	previousRefs := previous.Get()
 	mappedIDs := map[int]int{}
 	exactMatches := map[int]bool{}
+	exactClaimed := map[int]bool{}
 	fallbackClaims := map[int]int{}
+	seenRefIDs := map[int]bool{}
+	var refIDs []int
 	for _, ref := range previousRefs {
 		if ref.TYPE != configure.SubscriptionServerType || ref.Sub != index || ref.ID <= 0 || ref.ID > len(old.Servers) {
 			continue
 		}
-		if _, seen := mappedIDs[ref.ID]; seen {
+		if seenRefIDs[ref.ID] {
 			continue
 		}
-		mappedIDs[ref.ID], exactMatches[ref.ID] = remapSubscriptionNodeDetailed(old.Servers[ref.ID-1].ServerObj, nodes)
-		if mappedIDs[ref.ID] != 0 && !exactMatches[ref.ID] {
-			fallbackClaims[mappedIDs[ref.ID]]++
+		seenRefIDs[ref.ID] = true
+		refIDs = append(refIDs, ref.ID)
+		if id := exactMatchSubscriptionNode(old.Servers[ref.ID-1].ServerObj, nodes); id != 0 {
+			mappedIDs[ref.ID] = id
+			exactMatches[ref.ID] = true
+			exactClaimed[id] = true
+		}
+	}
+	for _, refID := range refIDs {
+		if exactMatches[refID] {
+			continue
+		}
+		if id := fallbackMatchSubscriptionNode(old.Servers[refID-1].ServerObj, nodes, exactClaimed); id != 0 {
+			mappedIDs[refID] = id
+			fallbackClaims[id]++
 		}
 	}
 	retainedIDs := map[int]int{}
@@ -640,6 +662,13 @@ func RollbackSubscription(index int, snapshotID int64) (*SubscriptionFetchResult
 	if err := storeSubscriptionUpdate(index, sub, nodes, meta, false); err != nil {
 		return nil, err
 	}
+	if sub.AutoSelect {
+		if updated := configure.GetSubscription(index); updated != nil {
+			if err := autoSelectSubscriptionMembers(index, updated); err != nil {
+				log.Warn("[Subscriptions] rolled back subscription %d, but autoSelect reconciliation failed: %v", index+1, err)
+			}
+		}
+	}
 	return &SubscriptionFetchResult{
 		Route:         "snapshot",
 		NodeCount:     len(nodes),
@@ -651,16 +680,24 @@ func subscriptionCoreApplyError(err error) error {
 	return fmt.Errorf("subscription stored, but the core could not apply it: %w", err)
 }
 
-// Prefer full identity; accept a renamed/rotated endpoint only when its match
-// is unambiguous. In particular, two accounts on one endpoint are not interchangeable.
-func remapSubscriptionNodeDetailed(old serverObj.ServerObj, nodes []serverObj.ServerObj) (int, bool) {
+func exactMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.ServerObj) int {
 	if old == nil {
-		return 0, false
+		return 0
 	}
+	oldURL := old.ExportToURL()
 	for i, node := range nodes {
-		if node.ExportToURL() == old.ExportToURL() {
-			return i + 1, true
+		if node.ExportToURL() == oldURL {
+			return i + 1
 		}
+	}
+	return 0
+}
+
+// Accept a renamed/rotated endpoint only when its match among unclaimed nodes
+// is unambiguous. Two accounts on one relay endpoint are not interchangeable.
+func fallbackMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.ServerObj, excluded map[int]bool) int {
+	if old == nil {
+		return 0
 	}
 	for _, match := range []func(serverObj.ServerObj) bool{
 		func(n serverObj.ServerObj) bool {
@@ -669,9 +706,15 @@ func remapSubscriptionNodeDetailed(old serverObj.ServerObj, nodes []serverObj.Se
 		func(n serverObj.ServerObj) bool {
 			return old.GetName() != "" && n.GetName() == old.GetName() && n.GetProtocol() == old.GetProtocol()
 		},
+		func(n serverObj.ServerObj) bool {
+			return old.GetName() != "" && n.GetName() == old.GetName()
+		},
 	} {
 		found := 0
 		for i, node := range nodes {
+			if excluded[i+1] {
+				continue
+			}
 			if match(node) {
 				if found != 0 {
 					found = -1
@@ -681,10 +724,10 @@ func remapSubscriptionNodeDetailed(old serverObj.ServerObj, nodes []serverObj.Se
 			}
 		}
 		if found > 0 {
-			return found, false
+			return found
 		}
 	}
-	return 0, false
+	return 0
 }
 
 func ModifySubscriptionRemark(subscription touch.Subscription) error {
@@ -924,8 +967,14 @@ func SelectServersFromSubscription(index int, shouldDisconnect bool) error {
 
 func autoSelectMembers(index int, sub *configure.SubscriptionRaw, existing []*configure.NodeRef) []configure.NodeRef {
 	members := make([]configure.NodeRef, 0, len(existing)+len(sub.Servers))
+	seen := make(map[configure.NodeRef]struct{}, len(existing))
 	for _, connected := range existing {
-		members = append(members, *connected)
+		ref := *connected
+		members = append(members, ref)
+		if ref.Outbound == "" {
+			ref.Outbound = configure.DefaultOutboundName
+		}
+		seen[ref] = struct{}{}
 	}
 	for i, server := range sub.Servers {
 		if server.ServerObj == nil {
@@ -934,7 +983,12 @@ func autoSelectMembers(index int, sub *configure.SubscriptionRaw, existing []*co
 		if supported, _ := isSupportedObj(server.ServerObj); !supported {
 			continue
 		}
-		members = append(members, configure.NodeRef{TYPE: configure.SubscriptionServerType, ID: i + 1, Sub: index, Outbound: "proxy"})
+		ref := configure.NodeRef{TYPE: configure.SubscriptionServerType, ID: i + 1, Sub: index, Outbound: configure.DefaultOutboundName}
+		if _, dup := seen[ref]; dup {
+			continue
+		}
+		seen[ref] = struct{}{}
+		members = append(members, ref)
 	}
 	return members
 }

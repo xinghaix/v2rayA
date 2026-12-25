@@ -323,6 +323,7 @@ defineExpose({ sync: syncAll });
                   nodeInUse.failed ? 'text-error' : 'text-on-surface-variant'
                 "
                 dir="ltr"
+                :title="nodeInUse.isolatedReason || undefined"
                 >{{ nodeInUse.latency }}</span
               >
               <v-chip
@@ -521,7 +522,10 @@ defineExpose({ sync: syncAll });
                     member.failed ? 'text-error' : 'text-on-surface-variant'
                   "
                   dir="ltr"
-                  :title="member.latency !== '—' ? member.latency : undefined"
+                  :title="
+                    member.isolatedReason ||
+                    (member.latency !== '—' ? member.latency : undefined)
+                  "
                   >{{ member.latency }}</span
                 >
               </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useI18n } from "vue-i18n";
 import type { Row } from "../nodes/model";
 import type { NodeAction } from "./model";
 import NodeGroups from "./NodeGroups.vue";
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   check: [value: boolean];
   action: [action: NodeAction, group?: string];
 }>();
+const { t } = useI18n();
 </script>
 <template>
   <v-card
@@ -57,8 +59,20 @@ const emit = defineEmits<{
             @action="(action, group) => emit('action', action, group)"
           />
         </div>
-        <div v-if="memberGroups.length" class="mt-1">
+        <div
+          v-if="row.isolatedReason || memberGroups.length"
+          class="d-flex align-center flex-wrap ga-1 mt-1"
+        >
+          <v-chip
+            v-if="row.isolatedReason"
+            size="x-small"
+            variant="tonal"
+            color="error"
+            :title="row.isolatedReason"
+            >{{ t("proxies.isolated") }}</v-chip
+          >
           <NodeGroups
+            v-if="memberGroups.length"
             :groups="memberGroups"
             :active-outbound="activeOutbound"
             :effective-outbound="effectiveOutbound"

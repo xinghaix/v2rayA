@@ -56,6 +56,8 @@ export interface DashboardMember {
   observatoryDead: boolean;
   /** true when the displayed probe failed or the observatory marked this member unreachable */
   failed: boolean;
+  /** non-empty when the node is isolated due to unsupported protocol or core load failure */
+  isolatedReason: string;
   latency: string;
   /** the observatory's delay when alive */
   delay?: number;
@@ -97,13 +99,16 @@ export function useDashboard() {
       .flatMap((which) => {
         const row = touch.value && locate(touch.value, which);
         if (!row) return [];
+        const isolatedReason = row.isolatedReason ?? "";
         const status = store.observatory[store.outboundName]?.find((entry) =>
           sameWhich(entry.which, which),
         );
-        const alive = status?.alive ?? false;
-        const observatoryDead = status !== undefined && !status.alive;
+        const alive = !isolatedReason && (status?.alive ?? false);
+        const observatoryDead =
+          !isolatedReason && status !== undefined && !status.alive;
         // Dead burst-observatory entries report delay 0; never treat that as a valid latency.
         const delay =
+          !isolatedReason &&
           status &&
           status.alive &&
           Number.isFinite(status.delay) &&
@@ -122,7 +127,11 @@ export function useDashboard() {
         let latency: string;
         let ms: number | undefined;
         let failed: boolean;
-        if (measuredLatency !== undefined) {
+        if (isolatedReason) {
+          latency = t("proxies.isolated");
+          ms = undefined;
+          failed = true;
+        } else if (measuredLatency !== undefined) {
           latency = measuredLatency;
           ms = parseMs(measuredLatency);
           failed = ms === undefined || observatoryDead;
@@ -150,6 +159,7 @@ export function useDashboard() {
             alive,
             observatoryDead,
             failed,
+            isolatedReason,
             latency,
             ms,
           },

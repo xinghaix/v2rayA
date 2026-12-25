@@ -74,6 +74,7 @@ export default {
       desc: "延迟从高到低",
     },
     inUse: "使用中",
+    isolated: "已隔离",
     moreGroups: "还有 {n} 个代理分组",
     memberOfGroups: "已加入 {n} 个代理分组",
     addToGroup: "添加到代理组",

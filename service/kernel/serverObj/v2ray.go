@@ -518,7 +518,41 @@ func normalizeVmessFields(m map[string]interface{}) {
 	}
 }
 
+// ValidateCompatibility checks transport and security constraints enforced by
+// xray-core without performing any network or NTP I/O.
+func (v *V2Ray) ValidateCompatibility() error {
+	switch strings.ToLower(v.Protocol) {
+	case "vmess", "vless":
+	default:
+		return fmt.Errorf("unsupported protocol %q", v.Protocol)
+	}
+	netLower := strings.ToLower(v.Net)
+	switch netLower {
+	case "grpc", "ws", "mkcp", "kcp", "tcp", "raw", "xhttp", "splithttp":
+	case "h2", "http":
+		return fmt.Errorf("unsupported transport %q: HTTP/2 transport was removed in xray-core; use xhttp instead", v.Net)
+	case "quic":
+		return fmt.Errorf("unsupported transport %q: QUIC transport was removed in xray-core; use xhttp instead", v.Net)
+	default:
+		return fmt.Errorf("unsupported transport type: %v", v.Net)
+	}
+	switch strings.ToLower(v.TLS) {
+	case "xtls":
+		return fmt.Errorf("unsupported security %q: legacy XTLS was removed in xray-core; use tls or reality", v.TLS)
+	case "reality":
+		switch netLower {
+		case "tcp", "raw", "xhttp", "splithttp", "grpc":
+		default:
+			return fmt.Errorf("unsupported transport %q for reality: REALITY only supports raw/tcp, xhttp and grpc", v.Net)
+		}
+	}
+	return nil
+}
+
 func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
+	if err := v.ValidateCompatibility(); err != nil {
+		return Configuration{}, err
+	}
 	core := coreObj.OutboundObject{
 		Tag:      info.Tag,
 		Protocol: v.Protocol,

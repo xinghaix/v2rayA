@@ -78,6 +78,7 @@ export default {
       desc: "Maior latência primeiro",
     },
     inUse: "Em uso",
+    isolated: "Isolado",
     moreGroups: "+{n} outros grupos de proxy",
     memberOfGroups: "Em 1 grupo de proxy | Em {n} grupos de proxy",
     addToGroup: "Adicionar ao grupo de proxy",

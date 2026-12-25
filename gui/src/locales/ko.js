@@ -77,6 +77,7 @@ export default {
       desc: "지연 시간 높은 순",
     },
     inUse: "사용 중",
+    isolated: "격리됨",
     moreGroups: "프록시 그룹 +{n}개 더 보기",
     memberOfGroups: "프록시 그룹 {n}개에 포함됨",
     addToGroup: "프록시 그룹에 추가",

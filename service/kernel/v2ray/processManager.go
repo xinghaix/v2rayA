@@ -14,6 +14,7 @@ import (
 	"github.com/v2rayA/v2rayA/common/resolv"
 	"github.com/v2rayA/v2rayA/conf"
 	"github.com/v2rayA/v2rayA/db/configure"
+	"github.com/v2rayA/v2rayA/kernel/touch"
 	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
@@ -34,6 +35,20 @@ type CoreProcessManager struct {
 }
 
 var ProcessManager CoreProcessManager
+
+func init() {
+	touch.RuntimeIsolatedReasons = ProcessManager.IsolatedByLink
+}
+
+func (m *CoreProcessManager) IsolatedByLink() map[string]string {
+	m.mu.Lock()
+	p := m.p
+	m.mu.Unlock()
+	if p == nil {
+		return nil
+	}
+	return p.IsolatedByLink()
+}
 
 func (m *CoreProcessManager) beforeStop(p *Process) {
 	hostMu.Lock()

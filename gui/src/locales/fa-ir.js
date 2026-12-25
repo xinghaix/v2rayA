@@ -78,6 +78,7 @@ export default {
       desc: "بیشترین تأخیر اول",
     },
     inUse: "در حال استفاده",
+    isolated: "جدا شده",
     moreGroups: "+{n} گروه پروکسی دیگر",
     memberOfGroups: "عضو {n} گروه پروکسی",
     addToGroup: "افزودن به گروه پروکسی",

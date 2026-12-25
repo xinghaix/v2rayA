@@ -226,9 +226,9 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 // an error; any secondary group whose members all failed is reported in
 // deadGroups so callers can isolate it fail-closed via blackhole without
 // crashing healthy groups.
-func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, error) {
+func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, map[string]string, error) {
 	if len(serverInfos) == 0 {
-		return serverInfos, nil, nil, nil
+		return serverInfos, nil, nil, nil, nil
 	}
 	if setting == nil {
 		setting = configure.GetSettingNotNil()
@@ -239,6 +239,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 	groupSeen := make(map[string]bool)
 	groupValid := make(map[string]int)
 	groupFirstErr := make(map[string]error)
+	isolatedByLink := make(map[string]string)
 	var firstErr error
 
 	for i, info := range serverInfos {
@@ -271,6 +272,9 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			if groupFirstErr[group] == nil {
 				groupFirstErr[group] = err
 			}
+			if link := info.Info.ExportToURL(); link != "" {
+				isolatedByLink[link] = err.Error()
+			}
 			log.Warn("[v2ray] skipping unsupported/invalid node %q in outbound group %q: %v", info.Info.GetName(), group, err)
 			continue
 		}
@@ -280,7 +284,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 	}
 
 	if len(valid) == 0 {
-		return nil, nil, nil, firstErr
+		return nil, nil, nil, nil, firstErr
 	}
 
 	var deadGroups []string
@@ -290,7 +294,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			deadGroups = append(deadGroups, group)
 		}
 	}
-	return valid, origIndices, deadGroups, nil
+	return valid, origIndices, deadGroups, isolatedByLink, nil
 }
 
 func (t *Template) resolveOutbounds(

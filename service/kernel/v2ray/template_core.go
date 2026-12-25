@@ -38,6 +38,8 @@ type Template struct {
 	CoreVersion       string                 `json:"-"`
 	OutboundTags      []string               `json:"-"`
 	EffectiveOutbound string                 `json:"-"`
+	IsolatedByLink    map[string]string      `json:"-"`
+	Tag2Link          map[string]string      `json:"-"`
 	ApiCloses         []func()               `json:"-"`
 	ApiPort           int                    `json:"-"`
 	Setting           *configure.Setting     `json:"-"`
@@ -105,15 +107,28 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 		t.Log = nil
 	}
 	// Validate and isolate unsupported/invalid nodes without breaking healthy groups/subscriptions.
-	validInfos, origIndices, deadGroups, err := t.filterValidServerInfos(serverInfos, setting)
+	validInfos, origIndices, deadGroups, isolatedByLink, err := t.filterValidServerInfos(serverInfos, setting)
 	if err != nil {
 		return nil, err
+	}
+	t.IsolatedByLink = isolatedByLink
+	rawLinks := make([]string, len(validInfos))
+	for i, info := range validInfos {
+		if info.Info != nil {
+			rawLinks[i] = info.Info.ExportToURL()
+		}
 	}
 	serverData := NewServerData(validInfos)
 	// resolve Outbounds
 	_, validTags, err := t.resolveOutbounds(serverData)
 	if err != nil {
 		return nil, err
+	}
+	t.Tag2Link = make(map[string]string, len(validTags))
+	for i, tag := range validTags {
+		if tag != "" && rawLinks[i] != "" {
+			t.Tag2Link[tag] = rawLinks[i]
+		}
 	}
 	for _, group := range deadGroups {
 		if group == "" || group == "direct" || group == "block" || group == "dns-out" || group == "api-out" {

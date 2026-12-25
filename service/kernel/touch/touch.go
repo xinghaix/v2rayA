@@ -3,12 +3,17 @@ package touch
 import (
 	jsoniter "github.com/json-iterator/go"
 	"github.com/v2rayA/v2rayA/db/configure"
+	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 	"net"
 	"net/url"
 	"strconv"
 	"time"
 )
+
+// RuntimeIsolatedReasons returns the active core's map of node URL -> isolation reason.
+// Wired by kernel/v2ray so touch stays free of core process imports.
+var RuntimeIsolatedReasons = func() map[string]string { return nil }
 
 /*
 Touch是树型结构的前后端通信形式，其结构设计和前端统一。
@@ -20,12 +25,13 @@ type Touch struct {
 	ConnectedServers []*configure.Which `json:"connectedServer"` //冗余一个信息，方便查找
 }
 type Server struct {
-	ID          int                 `json:"id"`
-	TYPE        configure.TouchType `json:"_type"`
-	Name        string              `json:"name"`
-	Address     string              `json:"address"`
-	Net         string              `json:"net"`
-	PingLatency string              `json:"pingLatency"`
+	ID             int                 `json:"id"`
+	TYPE           configure.TouchType `json:"_type"`
+	Name           string              `json:"name"`
+	Address        string              `json:"address"`
+	Net            string              `json:"net"`
+	PingLatency    string              `json:"pingLatency"`
+	IsolatedReason string              `json:"isolatedReason,omitempty"`
 }
 type Subscription struct {
 	NodeDns                string                            `json:"nodeDns,omitempty"`
@@ -60,7 +66,7 @@ func NewUpdateStatus() SubscriptionStatus {
 }
 
 /* Mapping []TouchServerRaw to []Server */
-func serverRawsToServers(rss []configure.ServerRaw) (ts []Server) {
+func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]string) (ts []Server) {
 	ts = make([]Server, len(rss))
 	for i, v := range rss {
 		var address string
@@ -69,12 +75,22 @@ func serverRawsToServers(rss []configure.ServerRaw) (ts []Server) {
 		} else {
 			address = net.JoinHostPort(v.ServerObj.GetHostname(), strconv.Itoa(v.ServerObj.GetPort()))
 		}
+		var isolatedReason string
+		if len(runtimeIsolated) > 0 {
+			isolatedReason = runtimeIsolated[v.ServerObj.ExportToURL()]
+		}
+		if isolatedReason == "" {
+			if err := serverObj.ValidateCompatibility(v.ServerObj); err != nil {
+				isolatedReason = err.Error()
+			}
+		}
 		ts[i] = Server{
-			ID:          i + 1,
-			Name:        v.ServerObj.GetName(),
-			Address:     address,
-			Net:         v.ServerObj.ProtoToShow(),
-			PingLatency: v.Latency,
+			ID:             i + 1,
+			Name:           v.ServerObj.GetName(),
+			Address:        address,
+			Net:            v.ServerObj.ProtoToShow(),
+			PingLatency:    v.Latency,
+			IsolatedReason: isolatedReason,
 		}
 	}
 	return
@@ -82,8 +98,12 @@ func serverRawsToServers(rss []configure.ServerRaw) (ts []Server) {
 
 // GenerateTouch generates a touch from database
 func GenerateTouch() (t Touch) {
+	var runtimeIsolated map[string]string
+	if RuntimeIsolatedReasons != nil {
+		runtimeIsolated = RuntimeIsolatedReasons()
+	}
 	servers := configure.GetServers()
-	t.Servers = serverRawsToServers(servers)
+	t.Servers = serverRawsToServers(servers, runtimeIsolated)
 	subscriptions := configure.GetSubscriptions()
 	snapshotCounts := configure.CountSubscriptionSnapshotsBySubID()
 	runtimeErrors := configure.ListSubscriptionRuntimeErrors()
@@ -135,7 +155,7 @@ func GenerateTouch() (t Touch) {
 			Host:                   host,
 			Address:                v.Address,
 			Status:                 SubscriptionStatus(v.Status),
-			Servers:                serverRawsToServers(v.Servers),
+			Servers:                serverRawsToServers(v.Servers, runtimeIsolated),
 			Info:                   v.Info,
 		}
 	}

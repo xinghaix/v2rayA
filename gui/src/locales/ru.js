@@ -78,6 +78,7 @@ export default {
       desc: "Сначала с большей задержкой",
     },
     inUse: "Используется",
+    isolated: "Изолирован",
     moreGroups: "Ещё +{n} групп прокси",
     memberOfGroups: "В {n} группах прокси",
     addToGroup: "Добавить в группу прокси",

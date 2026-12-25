@@ -78,6 +78,7 @@ export default {
       desc: "Highest latency first",
     },
     inUse: "In use",
+    isolated: "Isolated",
     moreGroups: "+{n} more proxy groups",
     memberOfGroups: "In 1 proxy group | In {n} proxy groups",
     addToGroup: "Add to proxy group",

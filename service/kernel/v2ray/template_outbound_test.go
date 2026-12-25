@@ -1,6 +1,7 @@
 package v2ray
 
 import (
+	"bytes"
 	"reflect"
 	"sort"
 	"strings"
@@ -168,5 +169,104 @@ func TestGetConnectedServerObjsSkipsStaleRefWhenHealthyExists(t *testing.T) {
 	}
 	if _, _, err := getConnectedServerObjs(); err == nil {
 		t.Fatal("expected error when zero connected servers can be located")
+	}
+}
+
+func TestTemplateTracksIsolatedAndTag2Link(t *testing.T) {
+	bad := unsupportedRealityWSInfo("proxy", "bad-ws")
+	good1 := serverInfo{
+		Info:         &serverObj.SOCKS{Name: "dup", Server: "10.0.0.1", Port: 1080, Protocol: "socks5"},
+		OutboundName: "proxy",
+	}
+	good2 := serverInfo{
+		Info:         &serverObj.SOCKS{Name: "dup", Server: "10.0.0.2", Port: 1080, Protocol: "socks5"},
+		OutboundName: "proxy",
+	}
+	wantGood1URL := good1.Info.ExportToURL()
+	wantGood2URL := good2.Info.ExportToURL()
+
+	setting := configure.NewSetting()
+	tmpl, err := NewTemplate([]serverInfo{bad, good1, good2}, setting)
+	if err != nil {
+		t.Fatalf("NewTemplate failed: %v", err)
+	}
+	defer tmpl.Close()
+
+	if reason := tmpl.IsolatedByLink[bad.Info.ExportToURL()]; !strings.Contains(strings.ToLower(reason), "unsupported") {
+		t.Fatalf("expected IsolatedByLink for bad node, got %+v", tmpl.IsolatedByLink)
+	}
+	// Tag2Link must preserve pre-NewServerData URLs even when duplicate names are renamed.
+	seen := map[string]bool{}
+	for _, link := range tmpl.Tag2Link {
+		seen[link] = true
+	}
+	if !seen[wantGood1URL] || !seen[wantGood2URL] {
+		t.Fatalf("Tag2Link did not preserve original URLs: got %+v, want %q and %q", tmpl.Tag2Link, wantGood1URL, wantGood2URL)
+	}
+}
+
+func TestParseCoreIsolationLineAndLogWriter(t *testing.T) {
+	tests := []struct {
+		line       string
+		wantTag    string
+		wantReason string
+		wantOK     bool
+	}{
+		{
+			line:       "2026/12/25 13:00:00.123456 [Warning] v2raya-core: skipped invalid outbound with tag proxy-2: failed to build outbound: short pbk",
+			wantTag:    "proxy-2",
+			wantReason: "failed to build outbound: short pbk",
+			wantOK:     true,
+		},
+		{
+			line:       "2026/12/25 13:00:00.123456 [Warning] v2raya-core: isolated invalid outbound with tag sub-b via blackhole: unsupported settings",
+			wantTag:    "sub-b",
+			wantReason: "unsupported settings",
+			wantOK:     true,
+		},
+		{
+			line:   "2026/12/25 13:00:00.123456 [Info] v2raya-core: reading config: /etc/v2raya/config.json",
+			wantOK: false,
+		},
+	}
+	for _, tc := range tests {
+		tag, reason, ok := parseCoreIsolationLine(tc.line)
+		if ok != tc.wantOK || tag != tc.wantTag || reason != tc.wantReason {
+			t.Fatalf("parseCoreIsolationLine(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.line, tag, reason, ok, tc.wantTag, tc.wantReason, tc.wantOK)
+		}
+	}
+
+	var dst bytes.Buffer
+	proc := &Process{}
+	tag2Link := map[string]string{
+		"proxy-2": "vless://bad-pbk",
+		"sub-b":   "vless://bad-sub",
+	}
+	w := newCoreLogWriter(&dst, func(line string) {
+		if tag, reason, ok := parseCoreIsolationLine(line); ok {
+			if link := tag2Link[tag]; link != "" {
+				proc.recordIsolated(link, reason)
+			}
+		}
+	})
+	// Deliver chunks split across line boundaries to verify line buffering.
+	chunks := []string{
+		"2026/12/25 13:00:00 [Warning] v2raya-core: skipped invalid outbound with ",
+		"tag proxy-2: invalid pbk\n2026/12/25 13:00:00 [Warning] v2raya-core: isolated ",
+		"invalid outbound with tag sub-b via blackhole: bad transport\n",
+	}
+	for _, c := range chunks {
+		if _, err := w.Write([]byte(c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := proc.IsolatedByLink()
+	if got["vless://bad-pbk"] != "invalid pbk" || got["vless://bad-sub"] != "bad transport" {
+		t.Fatalf("unexpected IsolatedByLink: %+v", got)
+	}
+	// Mutating returned map must not mutate Process state.
+	got["vless://bad-pbk"] = "mutated"
+	if again := proc.IsolatedByLink(); again["vless://bad-pbk"] != "invalid pbk" {
+		t.Fatalf("IsolatedByLink did not return a copy: %+v", again)
 	}
 }

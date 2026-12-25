@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import type { Row } from "../nodes/model";
 import type { NodeAction } from "./model";
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   check: [value: boolean];
   action: [action: NodeAction, group?: string];
 }>();
+const { t } = useI18n();
 const { width } = useDisplay();
 const compact = computed(() => width.value < 600);
 </script>
@@ -46,8 +48,20 @@ const compact = computed(() => width.value < 600);
     <v-list-item-subtitle class="md3-body-small"
       >{{ row.net }} {{ source }}</v-list-item-subtitle
     >
-    <div v-if="compact && memberGroups.length" class="mt-1">
+    <div
+      v-if="compact && (row.isolatedReason || memberGroups.length)"
+      class="d-flex align-center flex-wrap ga-1 mt-1"
+    >
+      <v-chip
+        v-if="row.isolatedReason"
+        size="x-small"
+        variant="tonal"
+        color="error"
+        :title="row.isolatedReason"
+        >{{ t("proxies.isolated") }}</v-chip
+      >
       <NodeGroups
+        v-if="memberGroups.length"
         :groups="memberGroups"
         :active-outbound="activeOutbound"
         :effective-outbound="effectiveOutbound"
@@ -58,6 +72,14 @@ const compact = computed(() => width.value < 600);
     </div>
     <template #append>
       <div class="node-list-item__append d-flex align-center ga-2">
+        <v-chip
+          v-if="!compact && row.isolatedReason"
+          size="x-small"
+          variant="tonal"
+          color="error"
+          :title="row.isolatedReason"
+          >{{ t("proxies.isolated") }}</v-chip
+        >
         <NodeGroups
           v-if="!compact && memberGroups.length"
           :groups="memberGroups"

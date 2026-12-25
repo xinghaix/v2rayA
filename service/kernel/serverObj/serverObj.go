@@ -47,6 +47,24 @@ type BackendGetter interface {
 	GetBackend() string
 }
 
+// CompatibilityValidator is implemented by server types that can verify
+// static core compatibility in memory without network or external I/O.
+type CompatibilityValidator interface {
+	ValidateCompatibility() error
+}
+
+// ValidateCompatibility reports whether obj uses a protocol/transport/security
+// combination supported by v2raya_core, without doing any network or NTP I/O.
+func ValidateCompatibility(obj ServerObj) error {
+	if obj == nil {
+		return fmt.Errorf("server object is nil")
+	}
+	if v, ok := obj.(CompatibilityValidator); ok {
+		return v.ValidateCompatibility()
+	}
+	return nil
+}
+
 func (info *PriorInfo) PluginObj() coreObj.OutboundObject {
 	return coreObj.OutboundObject{
 		Tag:      info.Tag,

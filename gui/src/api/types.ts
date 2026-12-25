@@ -25,6 +25,7 @@ export interface TouchServer {
   address: string;
   net: string;
   pingLatency: string;
+  isolatedReason?: string;
   sub?: number;
   connected?: boolean;
 }

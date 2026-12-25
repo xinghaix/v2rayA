@@ -347,4 +347,33 @@ describe("unified proxies page", () => {
     await notice.get("button").trigger("click");
     expect(useAppStore().view).toBe("subscriptions");
   });
+
+  test("renders an Isolated chip with reason tooltip in both card and list views", async () => {
+    const reason = 'unsupported REALITY transport "ws"';
+    const data = fixture();
+    data.touch.servers[0].isolatedReason = reason;
+    vi.mocked(getTouch).mockResolvedValueOnce(data);
+    wrapper.unmount();
+    wrapper = mountWithApp(ProxiesView);
+    await flushPromises();
+
+    const cards = wrapper.findAllComponents(NodeCard);
+    const cardChip = cards[0]
+      .findAll(".v-chip")
+      .find((c) => c.text() === "Isolated");
+    expect(cardChip?.exists()).toBe(true);
+    expect(cardChip?.attributes("title")).toBe(reason);
+    expect(
+      cards[1].findAll(".v-chip").find((c) => c.text() === "Isolated"),
+    ).toBeUndefined();
+
+    // Switch to list view and verify the Isolated chip also renders with reason tooltip.
+    await wrapper.get('button[value="list"]').trigger("click");
+    await flushPromises();
+    const listChips = wrapper
+      .findAll(".node-list-item .v-chip")
+      .filter((c) => c.text() === "Isolated");
+    expect(listChips).toHaveLength(1);
+    expect(listChips[0].attributes("title")).toBe(reason);
+  });
 });

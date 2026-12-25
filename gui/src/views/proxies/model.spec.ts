@@ -339,4 +339,53 @@ describe("proxy node management", () => {
     expect(model.selected.value.map((r) => r.name)).toEqual(["South"]);
     expect(model.allSelected.value).toBe(false);
   });
+  test("filters by multiple proxy groups (default empty = all), deduplicates overlapping members, and drops removed groups", async () => {
+    const data = fixture();
+    // Put North in BOTH "media" and "proxy" to verify deduplication when both groups are selected.
+    data.touch.connectedServer!.push({
+      id: 1,
+      _type: "server",
+      outbound: "proxy",
+    });
+    api.getTouch.mockResolvedValueOnce(data);
+    const model = getModel();
+    model.store.setOutbounds(["proxy", "media", "other"]);
+    await model.sync();
+
+    expect(model.groupFilter.value).toEqual([]);
+    expect(model.isFiltered.value).toBe(false);
+    expect(model.listed.value.map((r) => r.name)).toEqual([
+      "North",
+      "South",
+      "West",
+      "East",
+    ]);
+
+    model.groupFilter.value = ["media"];
+    await nextTick();
+    expect(model.isFiltered.value).toBe(true);
+    expect(model.listed.value.map((r) => r.name)).toEqual(["North", "West"]);
+
+    // Union of proxy + media must include North once (deduplicated) plus West and East.
+    model.groupFilter.value = ["proxy", "media"];
+    await nextTick();
+    expect(model.listed.value.map((r) => r.name)).toEqual([
+      "North",
+      "West",
+      "East",
+    ]);
+    // Filtering must never change the active outbound.
+    expect(model.store.outboundName).toBe("media");
+
+    // Removing a selected group drops it from groupFilter.
+    model.store.setOutbounds(["proxy", "other"]);
+    await nextTick();
+    expect(model.groupFilter.value).toEqual(["proxy"]);
+
+    // Clearing restores all nodes.
+    model.groupFilter.value = [];
+    await nextTick();
+    expect(model.isFiltered.value).toBe(false);
+    expect(model.listed.value).toHaveLength(4);
+  });
 });

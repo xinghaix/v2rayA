@@ -16,7 +16,6 @@ import {
 } from "@mdi/js";
 import { rowKey } from "./nodes/model";
 import { useProxies } from "./proxies/model";
-import OutboundMenu from "@/components/OutboundMenu.vue";
 import { focusInput, useHotkeys } from "@/composables";
 import NodeCard from "./proxies/NodeCard.vue";
 import NodeListItem from "./proxies/NodeListItem.vue";
@@ -79,6 +78,9 @@ const {
   query,
   source,
   sources,
+  groupFilter,
+  groupFilterItems,
+  isFiltered,
   sort,
   sorts,
   view,
@@ -103,7 +105,7 @@ const disabled = computed(() => busy.value || loading.value);
 const PAGE = 60;
 const limit = ref(PAGE);
 const shown = computed(() => listed.value.slice(0, limit.value));
-watch([query, source, sort, view], () => (limit.value = PAGE));
+watch([query, source, groupFilter, sort, view], () => (limit.value = PAGE));
 function more(visible: boolean) {
   if (visible) limit.value += PAGE;
 }
@@ -177,10 +179,69 @@ onMounted(sync);
           <h2 class="md3-title-medium ma-0 me-2">
             {{ t("common.nodes") }}
             <span class="md3-label-medium text-on-surface-variant ms-1">{{
-              rows.length
+              isFiltered ? `${listed.length} / ${rows.length}` : rows.length
             }}</span>
           </h2>
-          <OutboundMenu variant="chip" @changed="sync" />
+          <v-select
+            v-model="groupFilter"
+            :items="groupFilterItems"
+            item-title="title"
+            item-value="value"
+            :label="t('dashboard.proxyGroup')"
+            :placeholder="t('proxies.sources.all')"
+            persistent-placeholder
+            multiple
+            :clearable="groupFilter.length > 0"
+            variant="outlined"
+            density="compact"
+            hide-details
+            class="proxies__group-filter"
+          >
+            <template #selection="{ internalItem, index }">
+              <span
+                v-if="index === 0"
+                class="proxies__group-selection d-inline-flex align-center ga-1"
+              >
+                <span class="text-truncate">{{ internalItem.title }}</span>
+                <span
+                  v-if="groupFilter.length > 1"
+                  class="proxies__group-extra md3-label-small"
+                  >+{{ groupFilter.length - 1 }}</span
+                >
+              </span>
+            </template>
+            <template #item="{ internalItem, props: itemProps }">
+              <v-list-item v-bind="itemProps" :title="undefined">
+                <template #prepend="{ isSelected }">
+                  <v-checkbox-btn
+                    :model-value="isSelected"
+                    tabindex="-1"
+                    density="compact"
+                    class="proxies__filter-check me-1"
+                  />
+                </template>
+                <v-list-item-title class="d-flex align-center ga-2">
+                  <span class="text-truncate">{{ internalItem.title }}</span>
+                  <span class="md3-label-small text-on-surface-variant">{{
+                    (internalItem.raw as { count: number }).count
+                  }}</span>
+                </v-list-item-title>
+                <template #append>
+                  <v-chip
+                    v-if="
+                      store.running === 'running' &&
+                      (internalItem.raw as { active: boolean }).active
+                    "
+                    size="x-small"
+                    variant="tonal"
+                    color="primary"
+                  >
+                    {{ t("proxies.inUse") }}
+                  </v-chip>
+                </template>
+              </v-list-item>
+            </template>
+          </v-select>
           <v-select
             v-model="source"
             :items="sources"
@@ -469,10 +530,28 @@ onMounted(sync);
 .proxies__label {
   min-width: 40px;
 }
+.proxies__group-filter,
 .proxies__source,
 .proxies__sort {
   max-width: 220px;
   min-width: 160px;
+}
+.proxies__group-selection {
+  min-width: 0;
+  max-width: 100%;
+}
+.proxies__group-extra {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgb(var(--v-theme-secondary-container));
+  color: rgb(var(--v-theme-on-secondary-container));
+  flex-shrink: 0;
+}
+.proxies__filter-check {
+  pointer-events: none;
 }
 .proxies {
   padding-bottom: 96px;

@@ -295,4 +295,41 @@ describe("unified proxies page", () => {
     expect(wrapper.findAllComponents(NodeCard)).toHaveLength(4);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
   });
+  test("renders a multi-select proxy group filter instead of OutboundMenu without switching active outbound", async () => {
+    const data = fixture();
+    data.touch.connectedServer!.push({
+      id: 1,
+      _type: "server",
+      outbound: "proxy",
+    });
+    vi.mocked(getTouch).mockResolvedValueOnce(data);
+    wrapper.unmount();
+    wrapper = mountWithApp(ProxiesView);
+    useAppStore().setOutbounds(["proxy", "media", "other"]);
+    useAppStore().outboundName = "media";
+    await flushPromises();
+
+    const select = wrapper
+      .findAllComponents({ name: "VSelect" })
+      .find((c) => c.classes().includes("proxies__group-filter"))!;
+    expect(select.props("multiple")).toBe(true);
+    expect(wrapper.findAllComponents(NodeCard)).toHaveLength(4);
+
+    select.vm.$emit("update:modelValue", ["media"]);
+    await flushPromises();
+    expect(wrapper.findAllComponents(NodeCard)).toHaveLength(2);
+    expect(wrapper.get("h2").text()).toContain("2 / 4");
+
+    // Multi-select union deduplicates North (in both proxy and media).
+    select.vm.$emit("update:modelValue", ["proxy", "media"]);
+    await flushPromises();
+    expect(wrapper.findAllComponents(NodeCard)).toHaveLength(3);
+    expect(wrapper.get("h2").text()).toContain("3 / 4");
+    expect(useAppStore().outboundName).toBe("media");
+
+    // Clearing restores all nodes.
+    select.vm.$emit("update:modelValue", []);
+    await flushPromises();
+    expect(wrapper.findAllComponents(NodeCard)).toHaveLength(4);
+  });
 });

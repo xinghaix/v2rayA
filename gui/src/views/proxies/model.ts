@@ -59,6 +59,7 @@ export function useProxies() {
   const { open } = useDialog();
   const query = ref("");
   const source = ref(localStorage.getItem("proxiesSource") ?? "all");
+  const groupFilter = ref<string[]>([]);
   const view = ref(
     localStorage.getItem("proxiesView") === "list" ? "list" : "cards",
   );
@@ -90,6 +91,22 @@ export function useProxies() {
     return lists;
   });
   const noGroups: string[] = [];
+  const groupCounts = computed(() => {
+    const counts = new Map<string, number>();
+    for (const groups of nodes.membership.value.values()) {
+      for (const group of groups)
+        counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const groupFilterItems = computed(() =>
+    store.outbounds.map((group) => ({
+      value: group,
+      title: group.toUpperCase(),
+      count: groupCounts.value.get(group) ?? 0,
+      active: group === store.activeOutbound,
+    })),
+  );
   const sources = computed(() => [
     { value: "all", title: t("proxies.sources.all") },
     { value: "local", title: t("proxies.sources.local") },
@@ -108,20 +125,47 @@ export function useProxies() {
     { value: "desc", title: t("proxies.sorts.desc") },
   ]);
   const listed = computed(() => {
-    const found = filterRows(
-      rows.value.filter(
-        (row) =>
-          source.value === "all" ||
-          (source.value === "local"
-            ? row._type === "server"
-            : subscriptions.value[row.sub ?? -1]?.address === source.value),
-      ),
-      query.value ?? "",
-    );
+    const selectedGroups =
+      groupFilter.value.length > 0 ? new Set(groupFilter.value) : null;
+    const seen = new Set<string>();
+    const filtered: Row[] = [];
+    for (const row of rows.value) {
+      const key = whichKey(whichOf(row));
+      if (seen.has(key)) continue;
+      if (
+        source.value !== "all" &&
+        (source.value === "local"
+          ? row._type !== "server"
+          : subscriptions.value[row.sub ?? -1]?.address !== source.value)
+      ) {
+        continue;
+      }
+      if (selectedGroups) {
+        const groups = nodes.membership.value.get(key);
+        if (!groups) continue;
+        let matched = false;
+        for (const g of selectedGroups) {
+          if (groups.has(g)) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) continue;
+      }
+      seen.add(key);
+      filtered.push(row);
+    }
+    const found = filterRows(filtered, query.value ?? "");
     if (sort.value === "none") return found;
     const asc = sort.value === "asc";
     return [...found].sort((a, b) => compareLatency(a, b, asc));
   });
+  const isFiltered = computed(
+    () =>
+      groupFilter.value.length > 0 ||
+      source.value !== "all" ||
+      !!(query.value ?? "").trim(),
+  );
   /** the listed nodes whose last latency test failed or timed out */
   const failed = computed(() =>
     listed.value.filter((row) => latencyFailed(row, t("latency.testing"))),
@@ -174,6 +218,16 @@ export function useProxies() {
     if (ready && !value.some((s) => s.value === source.value))
       source.value = "all";
   });
+  // drop any deleted group from the active multi-select filter
+  watch(
+    () => store.outbounds,
+    (valid) => {
+      if (!groupFilter.value.length) return;
+      const allowed = new Set(valid);
+      const next = groupFilter.value.filter((g) => allowed.has(g));
+      if (next.length !== groupFilter.value.length) groupFilter.value = next;
+    },
+  );
 
   function isMember(row: Row) {
     return nodes.inGroup(row, store.outboundName);
@@ -430,6 +484,9 @@ export function useProxies() {
     query,
     source,
     sources,
+    groupFilter,
+    groupFilterItems,
+    isFiltered,
     sort,
     sorts,
     view,

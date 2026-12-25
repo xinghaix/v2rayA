@@ -24,6 +24,7 @@ type SubscriptionRaw struct {
 	UserAgent              string                 `json:"userAgent,omitempty"`
 	Temporary              bool                   `json:"temporary"`
 	Disabled               bool                   `json:"disabled"`
+	AutoPinCert            string                 `json:"autoPinCert,omitempty"`
 	Remarks                string                 `json:"remarks,omitempty"`
 	ProfileTitle           string                 `json:"profileTitle,omitempty"`
 	Address                string                 `json:"address"`
@@ -55,6 +56,7 @@ func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
 		UserAgent              string                 `json:"userAgent,omitempty"`
 		Temporary              bool                   `json:"temporary"`
 		Disabled               bool                   `json:"disabled"`
+		AutoPinCert            string                 `json:"autoPinCert,omitempty"`
 		Remarks                string                 `json:"remarks,omitempty"`
 		ProfileTitle           string                 `json:"profileTitle,omitempty"`
 		Address                string                 `json:"address"`
@@ -76,6 +78,7 @@ func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
 		UserAgent:              meta.UserAgent,
 		Temporary:              meta.Temporary,
 		Disabled:               meta.Disabled,
+		AutoPinCert:            meta.AutoPinCert,
 		Remarks:                meta.Remarks,
 		ProfileTitle:           meta.ProfileTitle,
 		Address:                meta.Address,

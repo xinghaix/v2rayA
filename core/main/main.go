@@ -21,6 +21,7 @@ base.RootCommand.Commands = append(
 []*base.Command{
 cmdRun,
 cmdVersion,
+cmdProbeCert,
 },
 base.RootCommand.Commands...,
 )

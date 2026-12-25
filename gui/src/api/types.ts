@@ -26,6 +26,8 @@ export interface TouchServer {
   net: string;
   pingLatency: string;
   isolatedReason?: string;
+  skipCertVerify?: boolean;
+  autoPinnedCert?: string;
   sub?: number;
   connected?: boolean;
 }
@@ -49,6 +51,7 @@ export interface TouchSubscription {
   userAgent?: string;
   temporary?: boolean;
   disabled?: boolean;
+  autoPinCert?: "" | "on" | "off";
   isLocal?: boolean;
   snapshotCount?: number;
   lastError?: string;
@@ -75,6 +78,22 @@ export interface SubscriptionSnapshotMeta {
   serverCount: number;
   createdAt: string;
 }
+
+export interface CertPinRefreshResult {
+  sha256: string;
+  chainSha256?: string;
+  status: "pinned" | "system_valid" | string;
+  systemValid: boolean;
+  subject?: string;
+  issuer?: string;
+  notAfter?: string;
+  changed?: boolean;
+  reloaded?: boolean;
+}
+
+export type CertPinRefreshResponse = Partial<TouchResponse> & {
+  certPin: CertPinRefreshResult;
+};
 
 /** touch.Touch */
 export interface Touch {
@@ -177,6 +196,7 @@ export type Setting = Record<string, unknown> & {
   autoStartMaxDuration?: number;
   subscriptionUserAgent?: string;
   subscriptionAutoRetryUA?: boolean;
+  autoPinSkipCertVerify?: boolean;
 };
 
 /** GET /setting */

@@ -56,9 +56,11 @@ func run() error {
 	}
 	stopAutomation := func() {}
 	stopAutoStart := func() {}
+	stopCertPinMonitor := func() {}
 	cleanup := func() {
 		stopAutoStart()
 		stopAutomation()
+		stopCertPinMonitor()
 		fmt.Println("Quitting...")
 		v2ray.ProcessManager.CheckAndStopTransparentProxy(nil)
 		v2ray.ProcessManager.Stop(false)
@@ -74,6 +76,7 @@ func run() error {
 	wasRunning := configure.GetRunning()
 	stopAutoStart = service.StartStartupAutoStart(setting, wasRunning, lastExit)
 	stopAutomation = service.StartAutomation()
+	stopCertPinMonitor = service.StartCertPinMonitor()
 	//w := configure.GetConnectedServers()
 	//log.Println(err, ", which:", w)
 	//_ = configure.ClearConnected()

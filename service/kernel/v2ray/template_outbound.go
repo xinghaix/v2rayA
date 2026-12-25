@@ -219,6 +219,21 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 	return ""
 }
 
+func resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
+	if !enabled || obj == nil {
+		return ""
+	}
+	target, ok := serverObj.ShouldAutoPin(obj)
+	if !ok {
+		return ""
+	}
+	rec, found := configure.GetCertPin(target.Key())
+	if !found || rec.Status != configure.CertPinStatusPinned {
+		return ""
+	}
+	return strings.TrimSpace(rec.SHA256)
+}
+
 // filterValidServerInfos validates each connected node's outbound configuration
 // up front so unsupported or malformed nodes never block healthy nodes in the
 // same subscription/group or in other subscriptions/groups.
@@ -260,11 +275,12 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			continue
 		}
 		if _, err := info.Info.Configuration(serverObj.PriorInfo{
-			Variant:     t.Variant,
-			CoreVersion: t.CoreVersion,
-			Tag:         "probe",
-			PluginPort:  info.PluginPort,
-			Backend:     resolveEffectiveBackend(info.Info, setting),
+			Variant:              t.Variant,
+			CoreVersion:          t.CoreVersion,
+			Tag:                  "probe",
+			PluginPort:           info.PluginPort,
+			Backend:              resolveEffectiveBackend(info.Info, setting),
+			AutoPinnedCertSha256: resolveAutoPinnedCert(info.Info, info.AutoPinEnabled),
 		}); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -343,11 +359,12 @@ func (t *Template) resolveOutbounds(
 				// pure outbound
 				outboundTag := sInfo.OutboundName
 				c, err := obj.Configuration(serverObj.PriorInfo{
-					Variant:     t.Variant,
-					CoreVersion: t.CoreVersion,
-					Tag:         outboundTag,
-					PluginPort:  sInfo.PluginPort,
-					Backend:     resolveEffectiveBackend(obj, setting),
+					Variant:              t.Variant,
+					CoreVersion:          t.CoreVersion,
+					Tag:                  outboundTag,
+					PluginPort:           sInfo.PluginPort,
+					Backend:              resolveEffectiveBackend(obj, setting),
+					AutoPinnedCertSha256: resolveAutoPinnedCert(obj, sInfo.AutoPinEnabled),
 				})
 				if err != nil {
 					return nil, nil, err
@@ -367,12 +384,20 @@ func (t *Template) resolveOutbounds(
 		if usedByBalancer {
 			// the v2ray outbound is shared by balancers
 			outboundTag := GroupWrapper(obj.GetName())
+			autoPinEnabled := false
+			for _, v := range balancers {
+				if v.serverInfo != nil && v.serverInfo.AutoPinEnabled {
+					autoPinEnabled = true
+					break
+				}
+			}
 			c, err := obj.Configuration(serverObj.PriorInfo{
-				Variant:     t.Variant,
-				CoreVersion: t.CoreVersion,
-				Tag:         outboundTag,
-				PluginPort:  0,
-				Backend:     resolveEffectiveBackend(obj, setting),
+				Variant:              t.Variant,
+				CoreVersion:          t.CoreVersion,
+				Tag:                  outboundTag,
+				PluginPort:           0,
+				Backend:              resolveEffectiveBackend(obj, setting),
+				AutoPinnedCertSha256: resolveAutoPinnedCert(obj, autoPinEnabled),
 			})
 			if err != nil {
 				return nil, nil, err
@@ -446,15 +471,20 @@ func (t *Template) checkAndSetMark(o *coreObj.OutboundObject, mark int) {
 }
 
 func (t *Template) InsertMappingOutbound(o serverObj.ServerObj, inboundPort string, udpSupport bool, pluginPort int, protocol string) (err error) {
+	return t.InsertMappingOutboundWithAutoPin(o, inboundPort, udpSupport, pluginPort, protocol, false)
+}
+
+func (t *Template) InsertMappingOutboundWithAutoPin(o serverObj.ServerObj, inboundPort string, udpSupport bool, pluginPort int, protocol string, autoPinEnabled bool) (err error) {
 	if t.CoreVersion == "" {
 		t.Variant, t.CoreVersion, _ = where.GetV2rayServiceVersion()
 	}
 	c, err := o.Configuration(serverObj.PriorInfo{
-		Variant:     t.Variant,
-		CoreVersion: t.CoreVersion,
-		Tag:         "outbound" + inboundPort,
-		PluginPort:  pluginPort,
-		Backend:     resolveEffectiveBackend(o, configure.GetSettingNotNil()),
+		Variant:              t.Variant,
+		CoreVersion:          t.CoreVersion,
+		Tag:                  "outbound" + inboundPort,
+		PluginPort:           pluginPort,
+		Backend:              resolveEffectiveBackend(o, configure.GetSettingNotNil()),
+		AutoPinnedCertSha256: resolveAutoPinnedCert(o, autoPinEnabled),
 	})
 	if err != nil {
 		return err

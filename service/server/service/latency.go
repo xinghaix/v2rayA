@@ -123,6 +123,10 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 	vms := make([]serverObj.ServerObj, len(which))
 	//init vmessInfos
 	loc := configure.NewLocator()
+	subs := loc.Subscriptions()
+	setting := *configure.GetSettingNotNil()
+	autoPinEnabled := make([]bool, len(which))
+	var pinTargets []serverObj.CertPinTarget
 	for i := range which {
 		which[i].Latency = ""
 		sr, err := loc.Locate(&which[i].NodeRef)
@@ -131,8 +135,20 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 			continue
 		}
 		vms[i] = sr.ServerObj
+		var sub *configure.SubscriptionRaw
+		if which[i].TYPE == configure.SubscriptionServerType && which[i].Sub >= 0 && which[i].Sub < len(subs) {
+			sub = &subs[which[i].Sub]
+		}
+		if configure.EffectiveAutoPinCert(&setting, sub) {
+			autoPinEnabled[i] = true
+			if target, ok := serverObj.ShouldAutoPin(sr.ServerObj); ok {
+				pinTargets = append(pinTargets, target)
+			}
+		}
 	}
-	setting := *configure.GetSettingNotNil()
+	if len(pinTargets) > 0 {
+		_ = EnsureCertPins(ctx, pinTargets, false)
+	}
 	setting.MuxOn = configure.No
 	tmpl := v2ray.NewEmptyTemplate(&setting)
 	defer tmpl.Close()
@@ -187,7 +203,7 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 			}
 			pluginPort = port
 		}
-		err := tmpl.InsertMappingOutbound(v, v2rayInboundPort, false, pluginPort, "socks")
+		err := tmpl.InsertMappingOutboundWithAutoPin(v, v2rayInboundPort, false, pluginPort, "socks", autoPinEnabled[i])
 		if err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "unsupported") {
 				which[i].Latency = "UNSUPPORTED PROTOCOL"

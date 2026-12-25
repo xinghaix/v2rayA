@@ -297,6 +297,7 @@ func Run() error {
 		auth.PATCH("subscription", controller.PatchSubscription)
 		auth.GET("subscription/snapshots", controller.GetSubscriptionSnapshots)
 		auth.POST("subscription/rollback", controller.PostSubscriptionRollback)
+		auth.POST("certPin/refresh", controller.PostCertPinRefresh)
 		auth.GET("ports", controller.GetPorts)
 		auth.PUT("ports", controller.PutPorts)
 		auth.GET("customInbound", controller.GetCustomInbound)

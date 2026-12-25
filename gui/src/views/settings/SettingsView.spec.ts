@@ -46,6 +46,7 @@ const loaded: Setting = {
   proxyModeWhenSubscribe: "direct",
   subscriptionUserAgent: "",
   subscriptionAutoRetryUA: true,
+  autoPinSkipCertVerify: true,
   tcpFastOpen: "default",
   logLevel: "info",
   nodeProbeMode: "",
@@ -143,6 +144,22 @@ describe("settings list", () => {
         mux: 16,
       },
       { signal: expect.any(AbortSignal) },
+    );
+  });
+
+  test("toggles global auto-pin for skip-cert-verify nodes", async () => {
+    await mountPage();
+    await toggle(
+      "Auto-pin insecure TLS certificates (skip-cert-verify)",
+      false,
+    );
+    await wrapper.get('button[type="submit"]').trigger("click");
+    await flushPromises();
+    expect(putSetting).toHaveBeenCalledWith(
+      expect.objectContaining({
+        autoPinSkipCertVerify: false,
+      }),
+      expect.anything(),
     );
   });
 

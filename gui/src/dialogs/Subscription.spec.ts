@@ -336,3 +336,31 @@ test("disables automatic update controls with contextual help for temporary and 
     "Automatic updates are unavailable for local offline subscriptions",
   );
 });
+
+test("persists per-subscription autoPinCert override", async () => {
+  wrapper = mountWithApp(Subscription, {
+    props: {
+      subscription: {
+        ...subscription,
+        autoPinCert: "",
+      },
+    },
+  });
+  const autoPinSelect = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("auto-pin-select"))!;
+  expect(autoPinSelect).toBeDefined();
+  autoPinSelect.vm.$emit("update:modelValue", "off");
+  await flushPromises();
+  await wrapper
+    .findAll("button")
+    .find((button) => button.text() === "Save and Apply")!
+    .trigger("click");
+  await flushPromises();
+  expect(patchSubscription).toHaveBeenCalledWith({
+    subscription: expect.objectContaining({
+      id: 1,
+      autoPinCert: "off",
+    }),
+  });
+});

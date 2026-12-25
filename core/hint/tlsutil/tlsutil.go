@@ -63,15 +63,24 @@ func GenerateChainHash(rawCerts [][]byte) []byte {
 }
 
 // VerifyPeerChain verifies that the peer certificate chain matches one of the
-// expected chain hashes.
+// expected hashes. Both the folded chain hash (GenerateChainHash) and the leaf
+// certificate SHA-256 (matching xray-core's pinnedPeerCertSha256 and openssl
+// x509 -fingerprint -sha256) are accepted so a single leaf pin works uniformly
+// across native xray-core and hint/proxy protocols.
 func VerifyPeerChain(rawCerts [][]byte, expected [][]byte) error {
+	if len(rawCerts) == 0 {
+		return fmt.Errorf("peer presented no certificates")
+	}
 	chainHash := GenerateChainHash(rawCerts)
+	leafSum := sha256.Sum256(rawCerts[0])
+	leafHash := leafSum[:]
 	for _, h := range expected {
-		if hmac.Equal(chainHash, h) {
+		if hmac.Equal(chainHash, h) || hmac.Equal(leafHash, h) {
 			return nil
 		}
 	}
-	return fmt.Errorf("peer certificate chain is unrecognized (hash %s)",
+	return fmt.Errorf("peer certificate chain is unrecognized (leaf %s, chain %s)",
+		hex.EncodeToString(leafHash),
 		base64.StdEncoding.EncodeToString(chainHash))
 }
 

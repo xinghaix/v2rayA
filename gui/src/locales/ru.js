@@ -79,6 +79,7 @@ export default {
     },
     inUse: "Используется",
     isolated: "Изолирован",
+    refreshCertPin: "Обновить отпечаток сертификата",
     moreGroups: "Ещё +{n} групп прокси",
     memberOfGroups: "В {n} группах прокси",
     addToGroup: "Добавить в группу прокси",
@@ -251,6 +252,13 @@ export default {
       autoRetry403Hint:
         "При получении 403 автоматически повторяет запрос с clash.meta или Chrome.",
     },
+    autoPinCert: {
+      label: "Автозакрепление небезопасных TLS-сертификатов (skip-cert-verify)",
+      followGlobal: "Как в общих настройках",
+      on: "Всегда включено",
+      off: "Выкл (строгая проверка)",
+      hint: "Применяется только к узлам с явным skip-cert-verify / allowInsecure. Остальные всегда проверяются строго.",
+    },
     temporary: "Временная / ограниченная ссылка",
     temporaryHint:
       "Пропускается при «Обновить все» и фоновых автообновлениях; обновляйте вручную или из локального файла в активном окне.",
@@ -387,6 +395,8 @@ export default {
     transparentProxy: "Прозрачный прокси/системный прокси",
     transparentType: "Реализация прозрачного прокси/системного прокси",
     logLevel: "Уровень журнала",
+    autoPinSkipCertVerify:
+      "Автозакрепление небезопасных TLS-сертификатов (skip-cert-verify)",
     pacMode: "Режим разделения трафика для порта правил",
     mux: "Мультиплексирование",
     autoUpdateSub: "Автоматически обновлять подписки",
@@ -431,6 +441,8 @@ export default {
       tunUnsupported: "не поддерживается на этой платформе",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "Автоматически запрашивает и закрепляет SHA-256 сертификата для узлов с skip-cert-verify / allowInsecure (совместимость с Xray v26+) и обновляет его в фоне при смене сертификата.",
       inboundSniffing:
         "Анализируйте входящий трафик. Если опция выключена, часть трафика может быть перенаправлена некорректно.",
       gfwlist:
@@ -995,6 +1007,21 @@ export default {
   },
   pinnedPeerCertSha256: "Закреплённый сертификат SHA256",
   verifyPeerCertByName: "Проверка сертификата узла по имени",
+  certPin: {
+    autoPinnedLabel: "Автозакреплённый SHA-256 сертификата (skip-cert-verify)",
+    autoPinPending:
+      "Узел отмечен skip-cert-verify; SHA-256 будет закреплён при первом подключении или обновлении.",
+    fetchAction: "Получить SHA-256 сертификата",
+    addressPortRequired:
+      "Укажите корректный адрес и порт сервера перед получением сертификата.",
+    refreshedPinned: "Отпечаток сертификата обновлён ({sha256}…)",
+    refreshedSystemValid:
+      "Сертификат прошёл проверку системными УЦ; закрепление не требуется.",
+    fetchedPinned: "Получен SHA-256 сертификата сервера",
+    fetchedSystemValid:
+      "Получен SHA-256 сертификата (сертификат уже проходит проверку системными УЦ)",
+    refreshFailed: "Не удалось получить сертификат: {message}",
+  },
   backend: {
     NO_SERVER_SELECTED: "Сервер не выбран. Сначала подключитесь к серверу.",
     CORE_START_FAILED: "Не удалось запустить v2raya_core: {detail}",

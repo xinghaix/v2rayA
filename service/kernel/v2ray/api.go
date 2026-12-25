@@ -29,6 +29,10 @@ var (
 	ApiFeed *Feed
 )
 
+// OnObservatoryUpdateHook receives outbound health snapshots published by
+// ObservatoryProducer so server/service can self-heal rotated skip-cert-verify pins.
+var OnObservatoryUpdateHook func(outboundName string, statuses []OutboundStatus)
+
 const (
 	ApiFeedBoxSize  = 10
 	ApiFeedInterval = 1 * time.Second
@@ -147,6 +151,9 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 						"outboundStatus": os,
 					}
 					ApiFeed.ProductMessage(product, msg)
+					if hook := OnObservatoryUpdateHook; hook != nil {
+						hook(r.OutboundName, os)
+					}
 				}
 			}
 		}

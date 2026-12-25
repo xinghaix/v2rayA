@@ -79,6 +79,7 @@ export default {
     },
     inUse: "در حال استفاده",
     isolated: "جدا شده",
+    refreshCertPin: "نوسازی اثرانگشت گواهی",
     moreGroups: "+{n} گروه پروکسی دیگر",
     memberOfGroups: "عضو {n} گروه پروکسی",
     addToGroup: "افزودن به گروه پروکسی",
@@ -248,6 +249,13 @@ export default {
       autoRetry403Hint:
         "هنگام دریافت 403 به‌طور خودکار با clash.meta یا Chrome دوباره تلاش می‌کند.",
     },
+    autoPinCert: {
+      label: "ثابت‌سازی خودکار گواهی‌های TLS ناامن (skip-cert-verify)",
+      followGlobal: "پیروی از تنظیمات سراسری",
+      on: "همیشه فعال",
+      off: "خاموش (بررسی سخت‌گیرانه)",
+      hint: "فقط برای گره‌هایی که صریحاً دارای skip-cert-verify / allowInsecure هستند اعمال می‌شود.",
+    },
     temporary: "پیوند موقت / زمان‌دار",
     temporaryHint:
       "در به‌روزرسانی همه و به‌روزرسانی خودکار پس‌زمینه رد می‌شود؛ مناسب پیوندهای با اعتبار محدود.",
@@ -384,6 +392,8 @@ export default {
     transparentProxy: "پروکسی شفاف/پروکسی سیستم",
     transparentType: "پیاده‌سازی پروکسی شفاف/پروکسی سیستم",
     logLevel: "سطح گزارش‌گیری",
+    autoPinSkipCertVerify:
+      "ثابت‌سازی خودکار گواهی‌های TLS ناامن (skip-cert-verify)",
     pacMode: "حالت تفکیک ترافیک برای پورت قوانین",
     mux: "چندگانه‌سازی",
     autoUpdateSub: "به‌روزرسانی خودکار اشتراک‌ها",
@@ -427,6 +437,8 @@ export default {
       tunUnsupported: "در این سکو پشتیبانی نمی‌شود",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "برای گره‌هایی که صریحاً با skip-cert-verify / allowInsecure علامت‌گذاری شده‌اند به‌طور خودکار SHA-256 گواهی سرور را ثابت‌سازی کرده و در پس‌زمینه نوسازی می‌کند.",
       inboundSniffing:
         "ترافیک ورودی را شنود می‌کند. اگر این گزینه فعال نباشد، ممکن است برخی ترافیک‌ها به‌درستی هدایت نشوند.",
       gfwlist:
@@ -981,6 +993,21 @@ export default {
   },
   pinnedPeerCertSha256: "گواهی همتا با SHA256 ثابت‌شده",
   verifyPeerCertByName: "تأیید گواهی همتا بر اساس نام",
+  certPin: {
+    autoPinnedLabel: "گواهی SHA-256 ثابت‌شده خودکار (skip-cert-verify)",
+    autoPinPending:
+      "دارای skip-cert-verify است؛ SHA-256 گواهی در اولین اتصال یا نوسازی ثابت می‌شود.",
+    fetchAction: "دریافت SHA-256 گواهی",
+    addressPortRequired:
+      "پیش از دریافت گواهی، آدرس و پورت معتبر سرور را وارد کنید.",
+    refreshedPinned: "اثرانگشت گواهی نوسازی شد ({sha256}…)",
+    refreshedSystemValid:
+      "گواهی سرور با CA سیستم معتبر است؛ نیازی به ثابت‌سازی نیست.",
+    fetchedPinned: "SHA-256 گواهی همتا دریافت شد",
+    fetchedSystemValid:
+      "SHA-256 گواهی دریافت شد (گواهی از قبل با CA سیستم معتبر است)",
+    refreshFailed: "دریافت گواهی ناموفق بود: {message}",
+  },
   backend: {
     NO_SERVER_SELECTED:
       "هیچ سروری انتخاب نشده است. ابتدا یک سرور را متصل کنید.",

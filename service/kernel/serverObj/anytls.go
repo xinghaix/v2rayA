@@ -70,6 +70,10 @@ func (s *AnyTLS) Configuration(info PriorInfo) (c Configuration, err error) {
 	q := u.Query()
 	sni := q.Get("sni")
 	minIdle, _ := strconv.Atoi(q.Get("minIdleSession"))
+	explicitPin := firstNonEmpty(q.Get("pinnedPeerCertSha256"), q.Get("pinned_peer_cert_sha256"))
+	verifyByName := firstNonEmpty(q.Get("verifyPeerCertByName"), q.Get("verify_peer_cert_by_name"))
+	allowInsecure := parseAllowInsecure(q)
+	effectivePin := effectiveAutoPin(explicitPin, verifyByName, allowInsecure, info.AutoPinnedCertSha256)
 
 	settingsJSON, err := json.Marshal(anytlsSettings{
 		Address:                          s.Server,
@@ -77,8 +81,8 @@ func (s *AnyTLS) Configuration(info PriorInfo) (c Configuration, err error) {
 		Password:                         password,
 		SNI:                              sni,
 		MinIdleSessions:                  minIdle,
-		PinnedPeerCertificateChainSha256: q.Get("pinnedPeerCertSha256"),
-		VerifyPeerCertByName:             q.Get("verifyPeerCertByName"),
+		PinnedPeerCertificateChainSha256: effectivePin,
+		VerifyPeerCertByName:             verifyByName,
 	})
 	if err != nil {
 		return c, fmt.Errorf("anytls: marshal settings: %w", err)
@@ -124,4 +128,43 @@ func (s *AnyTLS) GetName() string {
 
 func (s *AnyTLS) SetName(name string) {
 	s.Name = name
+}
+
+func (s *AnyTLS) query() url.Values {
+	if s.Link == "" {
+		return nil
+	}
+	u, err := url.Parse(s.Link)
+	if err != nil {
+		return nil
+	}
+	return u.Query()
+}
+
+func (s *AnyTLS) IsSkipCertVerify() bool {
+	return parseAllowInsecure(s.query())
+}
+
+func (s *AnyTLS) GetPinnedPeerCertSha256() string {
+	q := s.query()
+	return firstNonEmpty(q.Get("pinnedPeerCertSha256"), q.Get("pinned_peer_cert_sha256"))
+}
+
+func (s *AnyTLS) GetVerifyPeerCertByName() string {
+	q := s.query()
+	return firstNonEmpty(q.Get("verifyPeerCertByName"), q.Get("verify_peer_cert_by_name"))
+}
+
+func (s *AnyTLS) CertPinTarget() (CertPinTarget, bool) {
+	if s.Server == "" || s.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	q := s.query()
+	return CertPinTarget{
+		Network:    "tcp",
+		Address:    s.Server,
+		Port:       s.Port,
+		ServerName: firstNonEmpty(q.Get("sni"), s.Server),
+		ALPN:       splitCSV(q.Get("alpn")),
+	}, true
 }

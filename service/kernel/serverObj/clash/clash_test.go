@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/v2rayA/v2rayA/kernel/serverObj"
 )
 
 const clashSample = `
@@ -99,6 +101,110 @@ func TestResolveClashRejectsNonClash(t *testing.T) {
 	}
 	if _, ok, err := Resolve("proxies:\n  - {name: x, type: wireguard, server: w, port: 1}\n"); !ok || err == nil {
 		t.Error("a Clash config with only unsupported types must report an error")
+	}
+}
+
+func TestResolveClashPreservesSkipCertVerifyAcrossProtocols(t *testing.T) {
+	const yamlCfg = `
+proxies:
+  - {name: tr-insecure, type: trojan, server: t.example.com, port: 10151, password: pw, sni: m.ctrip.com, skip-cert-verify: true}
+  - {name: tr-strict, type: trojan, server: t2.example.com, port: 443, password: pw, sni: t2.example.com}
+  - {name: vl-insecure, type: vless, server: v.example.com, port: 443, uuid: 8f6d1a3b-0000-4000-8000-000000000001, network: ws, tls: true, servername: m.ctrip.com, skip-cert-verify: true}
+  - {name: vl-reality, type: vless, server: vr.example.com, port: 443, uuid: 8f6d1a3b-0000-4000-8000-000000000001, network: tcp, tls: true, servername: cloudflare.com, skip-cert-verify: true, reality-opts: {public-key: pbk, short-id: abcd}}
+  - {name: vm-insecure, type: vmess, server: m.example.com, port: 443, uuid: 8f6d1a3b-0000-4000-8000-000000000002, alterId: 0, cipher: auto, tls: true, servername: m.ctrip.com, skip-cert-verify: true}
+  - {name: any-insecure, type: anytls, server: a.example.com, port: 443, password: pw, sni: images.ctfassets.net, skip-cert-verify: true}
+  - {name: hy-insecure, type: hysteria2, server: h.example.com, port: 443, password: pw, sni: m.ctrip.com, obfs: salamander, obfs-password: secretpw, skip-cert-verify: true}
+  - {name: tu-insecure, type: tuic, server: u.example.com, port: 443, uuid: 8f6d1a3b-0000-4000-8000-000000000003, password: pw, sni: m.ctrip.com, skip-cert-verify: true}
+  - {name: jc-insecure, type: juicity, server: j.example.com, port: 443, uuid: 8f6d1a3b-0000-4000-8000-000000000004, password: pw, sni: m.ctrip.com, skip-cert-verify: true}
+  - {name: https-insecure, type: http, server: hp.example.com, port: 8443, tls: true, sni: m.ctrip.com, skip-cert-verify: true}
+  - {name: http-plain, type: http, server: h0.example.com, port: 8080, skip-cert-verify: true}
+  - {name: ss-v2ray-insecure, type: ss, server: s1.example.com, port: 443, cipher: aes-128-gcm, password: pw, plugin: v2ray-plugin, plugin-opts: {mode: websocket, tls: true, host: m.ctrip.com, path: /ws, skip-cert-verify: true}}
+  - {name: ss-obfs-tls-insecure, type: ss, server: s2.example.com, port: 443, cipher: aes-128-gcm, password: pw, plugin: obfs, plugin-opts: {mode: tls, host: m.ctrip.com, skip-cert-verify: true}}
+`
+	infos, ok, err := Resolve(yamlCfg)
+	if !ok || err != nil {
+		t.Fatalf("Resolve failed: ok=%v err=%v", ok, err)
+	}
+	wantAutoPin := map[string]bool{
+		"tr-insecure":          true,
+		"tr-strict":            false,
+		"vl-insecure":          true,
+		"vl-reality":           false,
+		"vm-insecure":          true,
+		"any-insecure":         true,
+		"hy-insecure":          true,
+		"tu-insecure":          true,
+		"jc-insecure":          true,
+		"https-insecure":       true,
+		"http-plain":           false,
+		"ss-v2ray-insecure":    true,
+		"ss-obfs-tls-insecure": true,
+	}
+	if len(infos) != len(wantAutoPin) {
+		t.Fatalf("got %d nodes, want %d", len(infos), len(wantAutoPin))
+	}
+	for _, obj := range infos {
+		_, got := serverObj.ShouldAutoPin(obj)
+		want := wantAutoPin[obj.GetName()]
+		if got != want {
+			t.Errorf("node %q (%s): ShouldAutoPin=%v, want %v (url=%s)", obj.GetName(), obj.GetProtocol(), got, want, obj.ExportToURL())
+		}
+	}
+}
+
+func TestResolveClashCertFingerprint(t *testing.T) {
+	const rawColonFP = "06:A0:FC:3B:B0:D0:BF:91:43:3A:3F:AC:EE:EE:2A:10:1F:5C:70:61:62:45:99:C1:2A:E9:41:E7:1C:2A:12:43"
+	const wantHex = "06a0fc3bb0d0bf91433a3faceeee2a101f5c7061624599c12ae941e71c2a1243"
+
+	yamlCfg := `
+proxies:
+  - {name: tr-fp, type: trojan, server: t.example.com, port: 443, password: pw, sni: m.ctrip.com, fingerprint: "` + rawColonFP + `", skip-cert-verify: true}
+  - {name: hy-fp, type: hysteria2, server: h.example.com, port: 443, password: pw, sni: m.ctrip.com, fingerprint: "` + wantHex + `"}
+  - {name: https-fp, type: http, server: hp.example.com, port: 443, tls: true, sni: m.ctrip.com, fingerprint: "` + wantHex + `"}
+  - {name: ss-fp, type: ss, server: s.example.com, port: 443, cipher: aes-128-gcm, password: pw, plugin: v2ray-plugin, plugin-opts: {mode: websocket, tls: true, host: m.ctrip.com, fingerprint: "` + wantHex + `"}}
+  - {name: tr-utls-mistake, type: trojan, server: t2.example.com, port: 443, password: pw, sni: m.ctrip.com, fingerprint: "chrome", skip-cert-verify: true}
+`
+	infos, ok, err := Resolve(yamlCfg)
+	if !ok || err != nil {
+		t.Fatalf("Resolve failed: ok=%v err=%v", ok, err)
+	}
+	if len(infos) != 5 {
+		t.Fatalf("got %d nodes, want 5", len(infos))
+	}
+	byName := make(map[string]serverObj.ServerObj, len(infos))
+	for _, info := range infos {
+		byName[info.GetName()] = info
+	}
+
+	for _, name := range []string{"tr-fp", "hy-fp", "https-fp", "ss-fp"} {
+		obj := byName[name]
+		p, ok := obj.(serverObj.CertPinnable)
+		if !ok {
+			t.Fatalf("%s does not implement CertPinnable", name)
+		}
+		if got := p.GetPinnedPeerCertSha256(); got != wantHex {
+			t.Errorf("%s GetPinnedPeerCertSha256() = %q, want %q", name, got, wantHex)
+		}
+		// Explicit fingerprint takes precedence over TOFU auto-pin.
+		if _, auto := serverObj.ShouldAutoPin(obj); auto {
+			t.Errorf("%s with explicit fingerprint must not auto-pin", name)
+		}
+		cfg, err := obj.Configuration(serverObj.PriorInfo{Tag: "proxy"})
+		if err != nil {
+			t.Fatalf("%s Configuration failed: %v", name, err)
+		}
+		if got := cfg.CoreOutbound.StreamSettings.TLSSettings.PinnedPeerCertSha256; got != wantHex {
+			t.Errorf("%s CoreOutbound pinnedPeerCertSha256 = %q, want %q", name, got, wantHex)
+		}
+	}
+
+	// A non-SHA256 fingerprint ("chrome") must be ignored without breaking import or TOFU.
+	mistake := byName["tr-utls-mistake"]
+	if p := mistake.(serverObj.CertPinnable); p.GetPinnedPeerCertSha256() != "" {
+		t.Fatalf("tr-utls-mistake unexpectedly got pin %q", p.GetPinnedPeerCertSha256())
+	}
+	if _, auto := serverObj.ShouldAutoPin(mistake); !auto {
+		t.Fatalf("tr-utls-mistake with skip-cert-verify: true must still auto-pin")
 	}
 }
 

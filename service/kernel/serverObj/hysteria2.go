@@ -66,8 +66,10 @@ type hysteria2ClientSettings struct {
 type hysteria2Params struct {
 	password             string
 	sni                  string
+	alpn                 string
 	pinnedPeerCertSha256 string
 	verifyPeerCertByName string
+	allowInsecure        bool
 	obfs                 string
 	obfsPassword         string
 }
@@ -93,6 +95,7 @@ func (s *Hysteria2) parseLinkParams() (p hysteria2Params) {
 	}
 	q := u.Query()
 	p.sni = q.Get("sni")
+	p.alpn = q.Get("alpn")
 	p.pinnedPeerCertSha256 = q.Get("pinSHA256")
 	if p.pinnedPeerCertSha256 == "" {
 		p.pinnedPeerCertSha256 = q.Get("pinSha256")
@@ -103,7 +106,11 @@ func (s *Hysteria2) parseLinkParams() (p hysteria2Params) {
 	if p.pinnedPeerCertSha256 == "" {
 		p.pinnedPeerCertSha256 = q.Get("pinned_peer_cert_sha256")
 	}
-	p.verifyPeerCertByName = q.Get("verify_peer_cert_by_name")
+	if p.pinnedPeerCertSha256 == "" {
+		p.pinnedPeerCertSha256 = q.Get("pinnedPeerCertSha256")
+	}
+	p.verifyPeerCertByName = firstNonEmpty(q.Get("verify_peer_cert_by_name"), q.Get("verifyPeerCertByName"))
+	p.allowInsecure = parseAllowInsecure(q)
 	p.obfs = q.Get("obfs")
 	p.obfsPassword = q.Get("obfs-password")
 	return p
@@ -121,7 +128,8 @@ func (s *Hysteria2) Configuration(info PriorInfo) (c Configuration, err error) {
 		return c, fmt.Errorf("hysteria2: marshal settings: %w", err)
 	}
 
-	pins, err := coreObj.PinnedPeerCertSha256Hex(p.pinnedPeerCertSha256)
+	effectivePin := effectiveAutoPin(p.pinnedPeerCertSha256, p.verifyPeerCertByName, p.allowInsecure, info.AutoPinnedCertSha256)
+	pins, err := coreObj.PinnedPeerCertSha256Hex(effectivePin)
 	if err != nil {
 		return c, fmt.Errorf("hysteria2: %w", err)
 	}
@@ -198,4 +206,36 @@ func (s *Hysteria2) GetName() string {
 
 func (s *Hysteria2) SetName(name string) {
 	s.Name = name
+}
+
+func (s *Hysteria2) IsSkipCertVerify() bool {
+	return s.parseLinkParams().allowInsecure
+}
+
+func (s *Hysteria2) GetPinnedPeerCertSha256() string {
+	return s.parseLinkParams().pinnedPeerCertSha256
+}
+
+func (s *Hysteria2) GetVerifyPeerCertByName() string {
+	return s.parseLinkParams().verifyPeerCertByName
+}
+
+func (s *Hysteria2) CertPinTarget() (CertPinTarget, bool) {
+	if s.Server == "" || s.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	p := s.parseLinkParams()
+	alpn := splitCSV(p.alpn)
+	if len(alpn) == 0 {
+		alpn = []string{"h3"}
+	}
+	return CertPinTarget{
+		Network:      "quic",
+		Address:      s.Server,
+		Port:         s.Port,
+		ServerName:   firstNonEmpty(p.sni, s.Server),
+		ALPN:         alpn,
+		Obfs:         p.obfs,
+		ObfsPassword: p.obfsPassword,
+	}, true
 }

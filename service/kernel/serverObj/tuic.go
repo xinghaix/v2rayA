@@ -31,6 +31,7 @@ type Tuic struct {
 	UdpRelayMode         string `json:"udpRelayMode"`
 	PinnedPeerCertSha256 string `json:"pinnedPeerCertSha256,omitempty"`
 	VerifyPeerCertByName string `json:"verifyPeerCertByName,omitempty"`
+	AllowInsecure        bool   `json:"allowInsecure,omitempty"`
 	Protocol             string `json:"protocol"`
 }
 
@@ -77,6 +78,7 @@ func ParseTuicURL(link string) (data *Tuic, err error) {
 		// the GUI form and other clients spell these in snake_case
 		PinnedPeerCertSha256: firstNonEmpty(u.Query().Get("pinnedPeerCertSha256"), u.Query().Get("pinned_peer_cert_sha256")),
 		VerifyPeerCertByName: firstNonEmpty(u.Query().Get("verifyPeerCertByName"), u.Query().Get("verify_peer_cert_by_name")),
+		AllowInsecure:        parseAllowInsecure(u.Query()),
 		Protocol:             "tuic",
 	}
 	return data, nil
@@ -102,6 +104,7 @@ func (s *Tuic) Configuration(info PriorInfo) (c Configuration, err error) {
 		alpn = []string{"h3"}
 	}
 
+	effectivePin := effectiveAutoPin(s.PinnedPeerCertSha256, s.VerifyPeerCertByName, s.AllowInsecure, info.AutoPinnedCertSha256)
 	settingsJSON, err := json.Marshal(tuicSettings{
 		Address:                          net.JoinHostPort(s.Server, strconv.Itoa(s.Port)),
 		UUID:                             s.UUID,
@@ -111,7 +114,7 @@ func (s *Tuic) Configuration(info PriorInfo) (c Configuration, err error) {
 		UdpRelayMode:                     s.UdpRelayMode,
 		Alpn:                             alpn,
 		DisableSni:                       s.DisableSni,
-		PinnedPeerCertificateChainSha256: s.PinnedPeerCertSha256,
+		PinnedPeerCertificateChainSha256: effectivePin,
 		VerifyPeerCertByName:             s.VerifyPeerCertByName,
 	})
 	if err != nil {
@@ -138,6 +141,9 @@ func (s *Tuic) ExportToURL() string {
 	query := u.Query()
 	setValue(&query, "pinnedPeerCertSha256", s.PinnedPeerCertSha256)
 	setValue(&query, "verifyPeerCertByName", s.VerifyPeerCertByName)
+	if s.AllowInsecure {
+		query.Set("allowInsecure", "1")
+	}
 	if s.DisableSni {
 		query.Set("disable_sni", "true")
 	}
@@ -179,6 +185,39 @@ func (s *Tuic) GetName() string {
 
 func (s *Tuic) SetName(name string) {
 	s.Name = name
+}
+
+func (s *Tuic) IsSkipCertVerify() bool {
+	return s.AllowInsecure
+}
+
+func (s *Tuic) GetPinnedPeerCertSha256() string {
+	return s.PinnedPeerCertSha256
+}
+
+func (s *Tuic) GetVerifyPeerCertByName() string {
+	return s.VerifyPeerCertByName
+}
+
+func (s *Tuic) CertPinTarget() (CertPinTarget, bool) {
+	if s.Server == "" || s.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	sni := ""
+	if !s.DisableSni {
+		sni = firstNonEmpty(s.Sni, s.Server)
+	}
+	alpn := splitCSV(s.Alpn)
+	if len(alpn) == 0 {
+		alpn = []string{"h3"}
+	}
+	return CertPinTarget{
+		Network:    "quic",
+		Address:    s.Server,
+		Port:       s.Port,
+		ServerName: sni,
+		ALPN:       alpn,
+	}, true
 }
 
 func firstNonEmpty(values ...string) string {

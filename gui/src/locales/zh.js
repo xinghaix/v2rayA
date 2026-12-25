@@ -75,6 +75,7 @@ export default {
     },
     inUse: "使用中",
     isolated: "已隔离",
+    refreshCertPin: "刷新证书指纹",
     moreGroups: "还有 {n} 个代理分组",
     memberOfGroups: "已加入 {n} 个代理分组",
     addToGroup: "添加到代理组",
@@ -240,6 +241,13 @@ export default {
       autoRetry403Hint:
         "当订阅服务器返回 403 时，自动改用 clash.meta 或 Chrome 等兼容 User-Agent 重试。",
     },
+    autoPinCert: {
+      label: "自动固定不安全证书指纹（skip-cert-verify）",
+      followGlobal: "跟随全局设置",
+      on: "始终启用",
+      off: "关闭（严格校验证书）",
+      hint: "仅对订阅中显式标记 skip-cert-verify / allowInsecure 的节点生效；未标记的节点始终严格校验证书。",
+    },
     temporary: "临时 / 限时订阅保护",
     temporaryHint:
       "跳过「更新全部」和后台自动更新，仅手动或通过本地文件更新，适合 1 小时有效期的订阅链接。",
@@ -375,6 +383,7 @@ export default {
     transparentProxy: "透明代理/系统代理",
     transparentType: "透明代理/系统代理实现方式",
     logLevel: "日志等级",
+    autoPinSkipCertVerify: "自动固定不安全证书指纹（skip-cert-verify）",
     pacMode: "规则端口的分流模式",
     mux: "多路复用",
     autoUpdateSub: "自动更新订阅",
@@ -417,6 +426,8 @@ export default {
       tunUnsupported: "此平台不支持",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "对订阅或链接中显式标记 skip-cert-verify / allowInsecure 的节点，自动探测并固定服务端证书 SHA256（兼容 Xray v26+），并在证书轮换时后台自动刷新。",
       inboundSniffing: "嗅探入站域名，如不开启，可能导致部分域名分流错误",
       gfwlist: "该时间是指本地文件最后修改时间，因此可能会领先最新版本",
       transparentProxy:
@@ -955,6 +966,18 @@ export default {
   },
   pinnedPeerCertSha256: "固定证书 SHA256",
   verifyPeerCertByName: "证书验证域名",
+  certPin: {
+    autoPinnedLabel: "已自动固定证书 SHA-256（skip-cert-verify）",
+    autoPinPending:
+      "该节点标记了 skip-cert-verify，将在首次连接、测速或手动刷新时自动获取并固定证书指纹。",
+    fetchAction: "获取证书指纹",
+    addressPortRequired: "请先填写有效的服务器地址和端口号再获取证书指纹。",
+    refreshedPinned: "已更新证书指纹（{sha256}…）",
+    refreshedSystemValid: "服务端证书已通过系统 CA 校验，无需固定指纹。",
+    fetchedPinned: "已获取并填入服务端证书 SHA-256",
+    fetchedSystemValid: "已获取证书 SHA-256（该证书本身已通过系统 CA 校验）",
+    refreshFailed: "获取证书指纹失败：{message}",
+  },
   backend: {
     NO_SERVER_SELECTED: "未选择节点，请先连接一个节点。",
     CORE_START_FAILED: "无法启动 v2raya_core：{detail}",

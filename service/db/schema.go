@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     user_agent TEXT NOT NULL DEFAULT '',
     temporary INTEGER NOT NULL DEFAULT 0,
     disabled INTEGER NOT NULL DEFAULT 0,
+    auto_pin_cert TEXT NOT NULL DEFAULT '',
     filter TEXT DEFAULT '',
     group_id TEXT DEFAULT '',
     sort INTEGER NOT NULL DEFAULT 0,
@@ -85,6 +86,16 @@ CREATE TABLE IF NOT EXISTS subscription_runtime_status (
     sub_id INTEGER PRIMARY KEY,
     last_error TEXT NOT NULL DEFAULT '',
     last_error_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS cert_pins (
+    pin_key TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pinned',
+    subject TEXT NOT NULL DEFAULT '',
+    issuer TEXT NOT NULL DEFAULT '',
+    not_after TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -128,6 +139,7 @@ func MigrateSchema(db *sql.DB) error {
 		{"user_agent", "TEXT NOT NULL DEFAULT ''"},
 		{"temporary", "INTEGER NOT NULL DEFAULT 0"},
 		{"disabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"auto_pin_cert", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, column := range columns {
 		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name = ?", column.name).Scan(&count); err != nil {
@@ -156,6 +168,15 @@ CREATE TABLE IF NOT EXISTS subscription_runtime_status (
     sub_id INTEGER PRIMARY KEY,
     last_error TEXT NOT NULL DEFAULT '',
     last_error_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS cert_pins (
+    pin_key TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pinned',
+    subject TEXT NOT NULL DEFAULT '',
+    issuer TEXT NOT NULL DEFAULT '',
+    not_after TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
 );
 `); err != nil {
 		return err

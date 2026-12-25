@@ -331,12 +331,16 @@ func GetSettingNotNil() *Setting {
 		if !isJSONFieldExists(b, "subscriptionAutoRetryUA") {
 			r.SubscriptionAutoRetryUA = true
 		}
+		if !isJSONFieldExists(b, "autoPinSkipCertVerify") {
+			r.AutoPinSkipCertVerify = true
+		}
 	} else if e != nil || b == nil {
 		r.DnsCacheEnabled = true
 		r.DnsPrefetch = true
 		r.DnsNegativeCache = true
 		r.AutoStartRetryBackoff = true
 		r.SubscriptionAutoRetryUA = true
+		r.AutoPinSkipCertVerify = true
 	}
 	return r
 }

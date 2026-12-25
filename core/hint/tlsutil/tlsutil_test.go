@@ -65,4 +65,20 @@ func TestVerifyPeerChain(t *testing.T) {
 	if err := VerifyPeerChain([][]byte{[]byte("other")}, [][]byte{hash}); err == nil {
 		t.Fatalf("mismatched chain must fail")
 	}
+	// Multi-cert chain should verify against both the folded chain hash and the
+	// leaf certificate SHA-256 hash.
+	leaf := []byte("leaf-cert")
+	intermediate := []byte("intermediate-cert")
+	chain := [][]byte{leaf, intermediate}
+	chainHash := GenerateChainHash(chain)
+	leafHash := GenerateChainHash([][]byte{leaf})
+	if err := VerifyPeerChain(chain, [][]byte{chainHash}); err != nil {
+		t.Fatalf("multi-cert chain hash should verify: %v", err)
+	}
+	if err := VerifyPeerChain(chain, [][]byte{leafHash}); err != nil {
+		t.Fatalf("multi-cert leaf hash should verify: %v", err)
+	}
+	if err := VerifyPeerChain(nil, [][]byte{leafHash}); err == nil {
+		t.Fatalf("empty cert chain must fail")
+	}
 }

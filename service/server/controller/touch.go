@@ -16,12 +16,12 @@ func getTouch(ctx *gin.Context) {
 	getTouchWithFetchMeta(ctx, nil)
 }
 
-func getTouchWithFetchMeta(ctx *gin.Context, fetchMeta *service.SubscriptionFetchResult) {
+func buildTouchPayload() gin.H {
 	running := v2ray.ProcessManager.ServiceRunning()
 	networkPaused := v2ray.ProcessManager.NetworkPaused()
 	t := touch.GenerateTouch()
 	status := currentOutboundStatus()
-	payload := gin.H{
+	return gin.H{
 		"running":           running,
 		"networkPaused":     networkPaused,
 		"touch":             t,
@@ -29,6 +29,10 @@ func getTouchWithFetchMeta(ctx *gin.Context, fetchMeta *service.SubscriptionFetc
 		"effectiveOutbound": status.effectiveOutbound,
 		"outboundRev":       status.rev,
 	}
+}
+
+func getTouchWithFetchMeta(ctx *gin.Context, fetchMeta *service.SubscriptionFetchResult) {
+	payload := buildTouchPayload()
 	if fetchMeta != nil {
 		payload["fetchMeta"] = fetchMeta
 	}

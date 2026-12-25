@@ -78,6 +78,7 @@ export default {
     },
     inUse: "사용 중",
     isolated: "격리됨",
+    refreshCertPin: "인증서 지문 새로고침",
     moreGroups: "프록시 그룹 +{n}개 더 보기",
     memberOfGroups: "프록시 그룹 {n}개에 포함됨",
     addToGroup: "프록시 그룹에 추가",
@@ -246,6 +247,13 @@ export default {
       autoRetry403Hint:
         "서버가 기본 User-Agent를 403으로 거부하면 clash.meta 또는 Chrome으로 자동 재시도합니다.",
     },
+    autoPinCert: {
+      label: "안전하지 않은 TLS 인증서 자동 고정 (skip-cert-verify)",
+      followGlobal: "전역 설정 따르기",
+      on: "항상 사용",
+      off: "끄기 (엄격한 검증)",
+      hint: "skip-cert-verify / allowInsecure가 명시된 노드에만 적용됩니다. 표시되지 않은 노드는 항상 엄격히 검증합니다.",
+    },
     temporary: "임시 / 시간 제한 구독",
     temporaryHint:
       "모두 업데이트 및 백그라운드 자동 업데이트에서 제외됩니다. 유효 시간 동안 수동 또는 로컬 파일로 업데이트하세요.",
@@ -381,6 +389,8 @@ export default {
     transparentProxy: "투명 프록시/시스템 프록시",
     transparentType: "투명 프록시/시스템 프록시 구현 방식",
     logLevel: "로그 수준",
+    autoPinSkipCertVerify:
+      "안전하지 않은 TLS 인증서 자동 고정 (skip-cert-verify)",
     pacMode: "규칙 포트의 트래픽 분할 모드",
     mux: "멀티플렉싱",
     autoUpdateSub: "구독 자동 업데이트",
@@ -424,6 +434,8 @@ export default {
       tunUnsupported: "이 플랫폼에서는 지원되지 않음",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "skip-cert-verify / allowInsecure가 명시된 노드의 서버 인증서 SHA-256을 자동으로 조회해 고정(Xray v26+ 호환)하고 인증서 교체 시 백그라운드에서 갱신합니다.",
       inboundSniffing:
         "인바운드 트래픽을 스니핑합니다. 활성화하지 않으면 일부 트래픽이 올바르게 분할되지 않을 수 있습니다.",
       gfwlist:
@@ -976,6 +988,21 @@ export default {
   },
   pinnedPeerCertSha256: "고정 피어 인증서 SHA256",
   verifyPeerCertByName: "이름으로 피어 인증서 확인",
+  certPin: {
+    autoPinnedLabel: "자동 고정된 인증서 SHA-256 (skip-cert-verify)",
+    autoPinPending:
+      "skip-cert-verify로 표시됨: 첫 연결, 지연 측정 또는 새로고침 시 인증서 SHA-256이 자동 고정됩니다.",
+    fetchAction: "인증서 SHA-256 가져오기",
+    addressPortRequired:
+      "인증서를 가져오기 전에 올바른 서버 주소와 포트를 입력하세요.",
+    refreshedPinned: "인증서 지문이 갱신되었습니다 ({sha256}…)",
+    refreshedSystemValid:
+      "서버 인증서가 시스템 CA 검증을 통과하여 고정이 필요하지 않습니다.",
+    fetchedPinned: "서버 인증서 SHA-256을 가져왔습니다",
+    fetchedSystemValid:
+      "인증서 SHA-256을 가져왔습니다 (시스템 CA 검증을 이미 통과한 인증서입니다)",
+    refreshFailed: "인증서 가져오기 실패: {message}",
+  },
   backend: {
     NO_SERVER_SELECTED: "선택된 서버 없음. 먼저 서버에 연결하세요.",
     CORE_START_FAILED: "v2raya_core 시작 실패: {detail}",

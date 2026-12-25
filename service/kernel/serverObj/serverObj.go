@@ -35,11 +35,12 @@ type Configuration struct {
 }
 
 type PriorInfo struct {
-	Variant     where.Variant
-	CoreVersion string
-	Tag         string
-	PluginPort  int
-	Backend     string // effective backend: "v2ray" or "" (daeuniverse/system default)
+	Variant              where.Variant
+	CoreVersion          string
+	Tag                  string
+	PluginPort           int
+	Backend              string // effective backend: "v2ray" or "" (daeuniverse/system default)
+	AutoPinnedCertSha256 string // TOFU-pinned leaf SHA-256 applied only when skip-cert-verify is set without explicit pin/verifyByName
 }
 
 // BackendGetter is implemented by server types that support backend selection.

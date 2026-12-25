@@ -53,6 +53,7 @@ type V2Ray struct {
 	ECHConfigList          string `json:"echConfigList,omitempty"`
 	PinnedPeerCertSha256   string `json:"pinnedPeerCertSha256,omitempty"`
 	VerifyPeerCertByName   string `json:"verifyPeerCertByName,omitempty"`
+	AllowInsecure          bool   `json:"allowInsecure,omitempty"`
 	Key                    string `json:"key,omitempty"`
 	QuicSecurity           string `json:"quicSecurity"`
 	XHTTPMode              string `json:"xhttpMode,omitempty"`
@@ -296,6 +297,7 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 		ECHConfigList:        rawQueryValue(u.RawQuery, "ech"),
 		PinnedPeerCertSha256: u.Query().Get("pinnedPeerCertSha256"),
 		VerifyPeerCertByName: u.Query().Get("verifyPeerCertByName"),
+		AllowInsecure:        parseAllowInsecure(u.Query()),
 		Key:                  u.Query().Get("key"),
 		V:                    vless,
 		Protocol:             "vless",
@@ -419,31 +421,33 @@ func ParseVmessURL(vmess string) (data *V2Ray, err error) {
 		if security == "" {
 			security = q.Get("security")
 		}
-		sni := q.Get("sni")
+		sni := firstNonEmpty(q.Get("sni"), q.Get("peer"))
+		tlsMode := ""
+		if rawTLS := q.Get("tls"); parseBoolFlag(rawTLS) || strings.EqualFold(strings.TrimSpace(rawTLS), "tls") {
+			tlsMode = "tls"
+		}
 		info = V2Ray{
-			ID:       subMatch[1],
-			Add:      subMatch[2],
-			Port:     subMatch[3],
-			Ps:       ps,
-			Host:     obfsParam,
-			Path:     path,
-			SNI:      sni,
-			Net:      obfs,
-			Aid:      aid,
-			Security: security,
-			TLS:      map[string]string{"1": "tls"}[q.Get("tls")],
+			ID:                   subMatch[1],
+			Add:                  subMatch[2],
+			Port:                 subMatch[3],
+			Ps:                   ps,
+			Host:                 obfsParam,
+			Path:                 path,
+			SNI:                  sni,
+			Net:                  obfs,
+			Aid:                  aid,
+			Security:             security,
+			TLS:                  tlsMode,
+			PinnedPeerCertSha256: firstNonEmpty(q.Get("pinnedPeerCertSha256"), q.Get("pinned_peer_cert_sha256")),
+			VerifyPeerCertByName: firstNonEmpty(q.Get("verifyPeerCertByName"), q.Get("verify_peer_cert_by_name")),
+			AllowInsecure:        parseAllowInsecure(q),
 		}
 		if info.Net == "websocket" {
 			info.Net = "ws"
 		}
 	} else {
-		// fuzzily handle legacy allowInsecure (ignore for backward compatibility)
-		if allowInsecure := gjson.Get(raw, "allowInsecure"); allowInsecure.Exists() {
-			// allowInsecure is deprecated, silently ignore
-		}
-		// Older v2rayA releases exported a few fields with the wrong JSON type
-		// (xhttpHeaders as array, multiMode/permitWithoutStream as boolean).
-		// Normalize them into the string form the struct expects.
+		// Normalize legacy JSON values (including allowInsecure as bool/int/string
+		// and xhttpHeaders/multiMode/permitWithoutStream) before unmarshaling.
 		var m map[string]interface{}
 		if e := jsoniter.Unmarshal([]byte(raw), &m); e == nil {
 			normalizeVmessFields(m)
@@ -515,6 +519,36 @@ func normalizeVmessFields(m map[string]interface{}) {
 		if f, ok := m[key].(float64); ok {
 			m[key] = strconv.FormatInt(int64(f), 10)
 		}
+	}
+	// Normalize allowInsecure / skip-cert-verify / insecure (bool, number, or string) into bool.
+	var allowInsecure bool
+	var foundAllowInsecure bool
+	for _, key := range []string{"allowInsecure", "allow_insecure", "insecure", "skip-cert-verify", "skipCertVerify", "skip_cert_verify"} {
+		v, ok := m[key]
+		if !ok {
+			continue
+		}
+		foundAllowInsecure = true
+		switch val := v.(type) {
+		case bool:
+			if val {
+				allowInsecure = true
+			}
+		case float64:
+			if val != 0 {
+				allowInsecure = true
+			}
+		case string:
+			if parseBoolFlag(val) {
+				allowInsecure = true
+			}
+		}
+		if key != "allowInsecure" {
+			delete(m, key)
+		}
+	}
+	if foundAllowInsecure {
+		m["allowInsecure"] = allowInsecure
 	}
 }
 
@@ -824,7 +858,8 @@ func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
 		}
 		if strings.ToLower(v.TLS) == "tls" {
 			core.StreamSettings.Security = "tls"
-			pins, err := coreObj.PinnedPeerCertSha256Hex(v.PinnedPeerCertSha256)
+			effectivePin := effectiveAutoPin(v.PinnedPeerCertSha256, v.VerifyPeerCertByName, v.AllowInsecure, info.AutoPinnedCertSha256)
+			pins, err := coreObj.PinnedPeerCertSha256Hex(effectivePin)
 			if err != nil {
 				return Configuration{}, err
 			}
@@ -974,6 +1009,9 @@ func (v *V2Ray) ExportToURL() string {
 			setValue(&query, "fp", v.Fingerprint)
 			if strings.EqualFold(v.TLS, "tls") {
 				setValue(&query, "ech", v.ECHConfigList)
+				if v.AllowInsecure {
+					query.Set("allowInsecure", "1")
+				}
 			}
 			if v.TLS == "reality" {
 				setValue(&query, "pbk", v.PublicKey)
@@ -1033,4 +1071,33 @@ func (v *V2Ray) GetName() string {
 
 func (v *V2Ray) SetName(name string) {
 	v.Ps = name
+}
+
+func (v *V2Ray) IsSkipCertVerify() bool {
+	return v.AllowInsecure && strings.EqualFold(v.TLS, "tls")
+}
+
+func (v *V2Ray) GetPinnedPeerCertSha256() string {
+	return v.PinnedPeerCertSha256
+}
+
+func (v *V2Ray) GetVerifyPeerCertByName() string {
+	return v.VerifyPeerCertByName
+}
+
+func (v *V2Ray) CertPinTarget() (CertPinTarget, bool) {
+	if !strings.EqualFold(v.TLS, "tls") || v.Add == "" {
+		return CertPinTarget{}, false
+	}
+	port := v.GetPort()
+	if port <= 0 {
+		return CertPinTarget{}, false
+	}
+	return CertPinTarget{
+		Network:    "tcp",
+		Address:    v.Add,
+		Port:       port,
+		ServerName: firstNonEmpty(v.SNI, v.Host, v.Add),
+		ALPN:       splitCSV(v.Alpn),
+	}, true
 }

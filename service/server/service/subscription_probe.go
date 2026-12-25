@@ -96,9 +96,10 @@ func probeSubscriptionServerWithContext(parent context.Context, server serverObj
 	}
 	defer listener.Close()
 	port := listener.Addr().(*net.TCPAddr).Port
-	tmpl := v2ray.NewEmptyTemplate(configure.GetSettingNotNil())
+	setting := configure.GetSettingNotNil()
+	tmpl := v2ray.NewEmptyTemplate(setting)
 	defer tmpl.Close()
-	if err := tmpl.InsertMappingOutbound(server, strconv.Itoa(port), false, 0, "http"); err != nil {
+	if err := tmpl.InsertMappingOutboundWithAutoPin(server, strconv.Itoa(port), false, 0, "http", setting.AutoPinSkipCertVerify); err != nil {
 		return 0, err
 	}
 	tmpl.Inbounds[0].Listen = "127.0.0.1"

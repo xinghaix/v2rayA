@@ -35,6 +35,7 @@ type Trojan struct {
 	Alpn                 string `json:"alpn,omitempty"`
 	PinnedPeerCertSha256 string `json:"pinnedPeerCertSha256,omitempty"`
 	VerifyPeerCertByName string `json:"verifyPeerCertByName,omitempty"`
+	AllowInsecure        bool   `json:"allowInsecure,omitempty"`
 	Protocol             string `json:"protocol"`
 	Backend              string `json:"backend,omitempty"` // "" (follow system), "daeuniverse", "v2ray"
 }
@@ -76,6 +77,7 @@ func ParseTrojanURL(u string) (data *Trojan, err error) {
 		ServiceName:          t.Query().Get("serviceName"),
 		PinnedPeerCertSha256: t.Query().Get("pinnedPeerCertSha256"),
 		VerifyPeerCertByName: t.Query().Get("verifyPeerCertByName"),
+		AllowInsecure:        parseAllowInsecure(t.Query()),
 		Protocol:             "trojan",
 		Backend:              t.Query().Get("v2raya-backend"),
 	}
@@ -104,7 +106,8 @@ func (t *Trojan) ConfigurationMC(info PriorInfo) (c Configuration, err error) {
 		Port:     t.Port,
 		Password: t.Password,
 	}
-	pins, err := coreObj.PinnedPeerCertSha256Hex(t.PinnedPeerCertSha256)
+	effectivePin := effectiveAutoPin(t.PinnedPeerCertSha256, t.VerifyPeerCertByName, t.AllowInsecure, info.AutoPinnedCertSha256)
+	pins, err := coreObj.PinnedPeerCertSha256Hex(effectivePin)
 	if err != nil {
 		return Configuration{}, err
 	}
@@ -192,6 +195,9 @@ func (t *Trojan) ExportToURL() string {
 	setValue(&query, "pinnedPeerCertSha256", t.PinnedPeerCertSha256)
 	setValue(&query, "verifyPeerCertByName", t.VerifyPeerCertByName)
 	setValue(&query, "sni", t.Sni)
+	if t.AllowInsecure {
+		query.Set("allowInsecure", "1")
+	}
 
 	if t.Protocol == "trojan-go" {
 		u.Scheme = "trojan-go"
@@ -240,4 +246,29 @@ func (t *Trojan) GetName() string {
 
 func (t *Trojan) SetName(name string) {
 	t.Name = name
+}
+
+func (t *Trojan) IsSkipCertVerify() bool {
+	return t.AllowInsecure
+}
+
+func (t *Trojan) GetPinnedPeerCertSha256() string {
+	return t.PinnedPeerCertSha256
+}
+
+func (t *Trojan) GetVerifyPeerCertByName() string {
+	return t.VerifyPeerCertByName
+}
+
+func (t *Trojan) CertPinTarget() (CertPinTarget, bool) {
+	if t.Server == "" || t.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	return CertPinTarget{
+		Network:    "tcp",
+		Address:    t.Server,
+		Port:       t.Port,
+		ServerName: firstNonEmpty(t.Sni, t.Server),
+		ALPN:       splitCSV(t.Alpn),
+	}, true
 }

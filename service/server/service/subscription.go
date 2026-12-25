@@ -490,6 +490,14 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 	if err := storeSubscriptionUpdate(index, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
 		return nil, err
 	}
+	pinCtx, pinCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	pinChanged := RefreshConnectedSubscriptionCertPins(pinCtx, index)
+	pinCancel()
+	if pinChanged && v2ray.ProcessManager.Running() {
+		if err := v2ray.UpdateV2RayConfig(); err != nil {
+			log.Warn("[Subscriptions] updated cert pins for subscription %d, but core reload failed: %v", index+1, err)
+		}
+	}
 	if nextBase.AutoSelect {
 		if updated := configure.GetSubscription(index); updated != nil {
 			if err := autoSelectSubscriptionMembers(index, updated); err != nil {
@@ -694,6 +702,14 @@ func RollbackSubscription(index int, snapshotID int64) (*SubscriptionFetchResult
 	if err := storeSubscriptionUpdate(index, sub, nodes, meta, false); err != nil {
 		return nil, err
 	}
+	pinCtx, pinCancel := context.WithTimeout(context.Background(), 6*time.Second)
+	pinChanged := RefreshConnectedSubscriptionCertPins(pinCtx, index)
+	pinCancel()
+	if pinChanged && v2ray.ProcessManager.Running() {
+		if err := v2ray.UpdateV2RayConfig(); err != nil {
+			log.Warn("[Subscriptions] rolled back subscription %d cert pins, but core reload failed: %v", index+1, err)
+		}
+	}
 	if sub.AutoSelect {
 		if updated := configure.GetSubscription(index); updated != nil {
 			if err := autoSelectSubscriptionMembers(index, updated); err != nil {
@@ -824,6 +840,13 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 	if subscription.Disabled != nil {
 		raw.Disabled = *subscription.Disabled
 	}
+	if subscription.AutoPinCert != nil {
+		autoPin := strings.TrimSpace(*subscription.AutoPinCert)
+		if err := configure.ValidateSubscriptionAutoPin(autoPin); err != nil {
+			return err
+		}
+		raw.AutoPinCert = autoPin
+	}
 	raw.Remarks, raw.Address = subscription.Remarks, subscription.Address
 	raw.AutoSelect = subscription.AutoSelect
 	raw.UpdateMode, raw.UpdateIntervalMinutes, raw.FailureIntervalMinutes = mode, regular, failure
@@ -901,7 +924,7 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 		return nil
 	}
 
-	if raw.Disabled || raw.NodeDns == previous.NodeDns {
+	if raw.Disabled || (raw.NodeDns == previous.NodeDns && raw.AutoPinCert == previous.AutoPinCert) {
 		return configure.SetSubscription(index, raw)
 	}
 	return ApplyCoreConfig(func() func() error {

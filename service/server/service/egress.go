@@ -706,7 +706,9 @@ func probeGroupViaEphemeralCore(ctx context.Context, outbound string) (*rawProbe
 	}
 	selectedLink := configure.GetOutboundSetting(outbound).Selected
 	loc := configure.NewLocator()
+	subs := loc.Subscriptions()
 	var chosen serverObj.ServerObj
+	var chosenRef *configure.NodeRef
 	for _, m := range members.Get() {
 		sr, err := loc.Locate(m)
 		if err != nil || sr == nil || sr.ServerObj == nil {
@@ -717,9 +719,11 @@ func probeGroupViaEphemeralCore(ctx context.Context, outbound string) (*rawProbe
 		}
 		if chosen == nil {
 			chosen = sr.ServerObj
+			chosenRef = m
 		}
 		if selectedLink != "" && sr.ServerObj.ExportToURL() == selectedLink {
 			chosen = sr.ServerObj
+			chosenRef = m
 			break
 		}
 	}
@@ -728,6 +732,11 @@ func probeGroupViaEphemeralCore(ctx context.Context, outbound string) (*rawProbe
 	}
 
 	setting := *configure.GetSettingNotNil()
+	var chosenSub *configure.SubscriptionRaw
+	if chosenRef != nil && chosenRef.TYPE == configure.SubscriptionServerType && chosenRef.Sub >= 0 && chosenRef.Sub < len(subs) {
+		chosenSub = &subs[chosenRef.Sub]
+	}
+	chosenAutoPin := configure.EffectiveAutoPinCert(&setting, chosenSub)
 	setting.MuxOn = configure.No
 	tmpl := v2ray.NewEmptyTemplate(&setting)
 	defer tmpl.Close()
@@ -750,7 +759,7 @@ func probeGroupViaEphemeralCore(ctx context.Context, outbound string) (*rawProbe
 	}
 
 	portStr := strconv.Itoa(port)
-	if err := tmpl.InsertMappingOutbound(chosen, portStr, false, pluginPort, "socks"); err != nil {
+	if err := tmpl.InsertMappingOutboundWithAutoPin(chosen, portStr, false, pluginPort, "socks", chosenAutoPin); err != nil {
 		return nil, nil, false
 	}
 	tmpl.Inbounds[len(tmpl.Inbounds)-1].Listen = "127.0.0.1"

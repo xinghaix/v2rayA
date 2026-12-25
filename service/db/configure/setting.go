@@ -23,6 +23,7 @@ type Setting struct {
 	SubscriptionAutoUpdateIntervalHour int             `json:"subscriptionAutoUpdateIntervalHour"`
 	SubscriptionUserAgent              string          `json:"subscriptionUserAgent"`
 	SubscriptionAutoRetryUA            bool            `json:"subscriptionAutoRetryUA"`
+	AutoPinSkipCertVerify              bool            `json:"autoPinSkipCertVerify"`
 	TcpFastOpen                        DefaultYesNo    `json:"tcpFastOpen"`
 	MuxOn                              DefaultYesNo    `json:"muxOn"`
 	Mux                                int             `json:"mux"`
@@ -74,6 +75,7 @@ func NewSetting() (setting *Setting) {
 		SubscriptionAutoUpdateIntervalHour: 0,
 		SubscriptionUserAgent:              "",
 		SubscriptionAutoRetryUA:            true,
+		AutoPinSkipCertVerify:              true,
 		TcpFastOpen:                        Default,
 		MuxOn:                              No,
 		Mux:                                8,

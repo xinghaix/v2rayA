@@ -11,6 +11,7 @@ defineProps<{
   /** the groups this node is already a member of */
   memberGroups: string[];
   local: boolean;
+  skipCertVerify?: boolean;
   disabled: boolean;
   testing: boolean;
 }>();
@@ -53,6 +54,11 @@ function pick(action: NodeAction, group?: string) {
         :title="t('proxies.testLatency')"
         :disabled="testing"
         @click="pick('test')"
+      />
+      <v-list-item
+        v-if="skipCertVerify"
+        :title="t('proxies.refreshCertPin')"
+        @click="pick('refreshCertPin')"
       />
       <template v-if="compact">
         <v-list-subheader>{{ t("proxies.addToGroup") }}</v-list-subheader>

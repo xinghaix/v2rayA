@@ -78,7 +78,8 @@ func subscriptionPolicySignature(sub *configure.SubscriptionRaw) string {
 		UserAgent   string
 		Temporary   bool
 		Disabled    bool
-	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes, sub.UserAgent, sub.Temporary, sub.Disabled})
+		AutoPinCert string
+	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes, sub.UserAgent, sub.Temporary, sub.Disabled, sub.AutoPinCert})
 	return string(b)
 }
 
@@ -137,6 +138,11 @@ func (a *automation) applyUpdate(ctx context.Context, observed *configure.Subscr
 			_ = SelectServersFromSubscription(index, false)
 		}
 		return nil, err
+	}
+	if RefreshConnectedSubscriptionCertPins(ctx, index) && v2ray.ProcessManager.Running() {
+		if err := v2ray.UpdateV2RayConfig(); err != nil {
+			log.Warn("[Subscriptions] automation refreshed cert pins for %d, but core reload failed: %v", observed.DatabaseID, err)
+		}
 	}
 	if current.AutoSelect {
 		if err := SelectServersFromSubscription(index, false); err != nil {

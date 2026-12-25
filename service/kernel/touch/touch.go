@@ -32,6 +32,8 @@ type Server struct {
 	Net            string              `json:"net"`
 	PingLatency    string              `json:"pingLatency"`
 	IsolatedReason string              `json:"isolatedReason,omitempty"`
+	SkipCertVerify bool                `json:"skipCertVerify,omitempty"`
+	AutoPinnedCert string              `json:"autoPinnedCert,omitempty"`
 }
 type Subscription struct {
 	NodeDns                string                            `json:"nodeDns,omitempty"`
@@ -42,6 +44,7 @@ type Subscription struct {
 	UserAgent              *string                           `json:"userAgent,omitempty"`
 	Temporary              *bool                             `json:"temporary,omitempty"`
 	Disabled               *bool                             `json:"disabled,omitempty"`
+	AutoPinCert            *string                           `json:"autoPinCert,omitempty"`
 	IsLocal                bool                              `json:"isLocal,omitempty"`
 	SnapshotCount          int                               `json:"snapshotCount,omitempty"`
 	LastError              string                            `json:"lastError,omitempty"`
@@ -67,6 +70,10 @@ func NewUpdateStatus() SubscriptionStatus {
 
 /* Mapping []TouchServerRaw to []Server */
 func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]string) (ts []Server) {
+	return serverRawsToServersWithPins(rss, runtimeIsolated, nil, nil, nil)
+}
+
+func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[string]string, setting *configure.Setting, sub *configure.SubscriptionRaw, certPins map[string]configure.CertPinRecord) (ts []Server) {
 	ts = make([]Server, len(rss))
 	for i, v := range rss {
 		var address string
@@ -84,6 +91,8 @@ func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]s
 				isolatedReason = err.Error()
 			}
 		}
+		_, skipCertVerify := serverObj.ShouldAutoPin(v.ServerObj)
+		autoPinnedCert := configure.LookupAutoCertPinFromMap(v.ServerObj, setting, sub, certPins)
 		ts[i] = Server{
 			ID:             i + 1,
 			Name:           v.ServerObj.GetName(),
@@ -91,6 +100,8 @@ func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]s
 			Net:            v.ServerObj.ProtoToShow(),
 			PingLatency:    v.Latency,
 			IsolatedReason: isolatedReason,
+			SkipCertVerify: skipCertVerify,
+			AutoPinnedCert: autoPinnedCert,
 		}
 	}
 	return
@@ -102,8 +113,10 @@ func GenerateTouch() (t Touch) {
 	if RuntimeIsolatedReasons != nil {
 		runtimeIsolated = RuntimeIsolatedReasons()
 	}
+	setting := configure.GetSettingNotNil()
+	certPins := configure.ListCertPins()
 	servers := configure.GetServers()
-	t.Servers = serverRawsToServers(servers, runtimeIsolated)
+	t.Servers = serverRawsToServersWithPins(servers, runtimeIsolated, setting, nil, certPins)
 	subscriptions := configure.GetSubscriptions()
 	snapshotCounts := configure.CountSubscriptionSnapshotsBySubID()
 	runtimeErrors := configure.ListSubscriptionRuntimeErrors()
@@ -134,7 +147,9 @@ func GenerateTouch() (t Touch) {
 		userAgent := v.UserAgent
 		temporary := v.Temporary
 		disabled := v.Disabled
+		autoPinCert := v.AutoPinCert
 		rtErr := runtimeErrors[v.DatabaseID]
+		subCopy := v
 		t.Subscriptions[i] = Subscription{
 			NodeDns:                v.NodeDns,
 			Remarks:                v.Remarks,
@@ -146,6 +161,7 @@ func GenerateTouch() (t Touch) {
 			UserAgent:              &userAgent,
 			Temporary:              &temporary,
 			Disabled:               &disabled,
+			AutoPinCert:            &autoPinCert,
 			IsLocal:                isLocal,
 			SnapshotCount:          snapshotCounts[v.DatabaseID],
 			LastError:              rtErr.Message,
@@ -155,7 +171,7 @@ func GenerateTouch() (t Touch) {
 			Host:                   host,
 			Address:                v.Address,
 			Status:                 SubscriptionStatus(v.Status),
-			Servers:                serverRawsToServers(v.Servers, runtimeIsolated),
+			Servers:                serverRawsToServersWithPins(v.Servers, runtimeIsolated, setting, &subCopy, certPins),
 			Info:                   v.Info,
 		}
 	}

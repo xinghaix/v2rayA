@@ -79,6 +79,7 @@ export default {
     },
     inUse: "In use",
     isolated: "Isolated",
+    refreshCertPin: "Refresh certificate pin",
     moreGroups: "+{n} more proxy groups",
     memberOfGroups: "In 1 proxy group | In {n} proxy groups",
     addToGroup: "Add to proxy group",
@@ -249,6 +250,13 @@ export default {
       autoRetry403Hint:
         "Automatically retries with clash.meta or Chrome when the server rejects the default User-Agent with 403.",
     },
+    autoPinCert: {
+      label: "Auto-pin insecure TLS certificates (skip-cert-verify)",
+      followGlobal: "Follow global setting",
+      on: "Always enable",
+      off: "Off (strict verification)",
+      hint: "Only affects nodes explicitly carrying skip-cert-verify / allowInsecure. Unmarked nodes always use strict verification.",
+    },
     temporary: "Temporary / expiring link",
     temporaryHint:
       "Skips Update All and background auto-updates; update manually or from a local file during the link's active window.",
@@ -385,6 +393,8 @@ export default {
     transparentProxy: "Transparent Proxy/System Proxy",
     transparentType: "Transparent Proxy/System Proxy Implementation",
     logLevel: "Log Level",
+    autoPinSkipCertVerify:
+      "Auto-pin insecure TLS certificates (skip-cert-verify)",
     pacMode: "Traffic Splitting Mode of Rule Port",
     mux: "Multiplex",
     autoUpdateSub: "Automatically Update Subscriptions",
@@ -428,6 +438,8 @@ export default {
       tunUnsupported: "not supported on this platform",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "Automatically probes and pins leaf certificate SHA-256 for nodes explicitly marked skip-cert-verify / allowInsecure (for Xray v26+ compatibility) and refreshes rotated certificates in the background.",
       inboundSniffing:
         "Sniff inbound traffic. If it is not turned on, some traffic may not be diverted correctly.",
       gfwlist:
@@ -986,6 +998,21 @@ export default {
   },
   pinnedPeerCertSha256: "Pinned Certificate SHA256",
   verifyPeerCertByName: "Verify Peer Cert By Name",
+  certPin: {
+    autoPinnedLabel: "Auto-pinned certificate SHA-256 (skip-cert-verify)",
+    autoPinPending:
+      "Marked skip-cert-verify; certificate SHA-256 will be auto-pinned on first connection or refresh.",
+    fetchAction: "Fetch certificate SHA-256",
+    addressPortRequired:
+      "Enter a valid server address and port before fetching the certificate.",
+    refreshedPinned: "Certificate pin refreshed ({sha256}…)",
+    refreshedSystemValid:
+      "Server certificate passed system CA verification; no pin needed.",
+    fetchedPinned: "Fetched peer certificate SHA-256",
+    fetchedSystemValid:
+      "Fetched certificate SHA-256 (note: certificate already passes system CA verification)",
+    refreshFailed: "Failed to fetch certificate: {message}",
+  },
   backend: {
     NO_SERVER_SELECTED: "No server is selected. Connect a server first.",
     CORE_START_FAILED: "Failed to start v2raya_core: {detail}",

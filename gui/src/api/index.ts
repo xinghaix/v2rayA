@@ -10,6 +10,7 @@ export interface RequestOptions {
   timeout?: number;
 }
 import type {
+  CertPinRefreshResponse,
   CustomInbound,
   Param,
   DnsRule,
@@ -111,6 +112,23 @@ export const postSubscriptionRollback = (body: {
 }) =>
   call<TouchResponse>({
     url: "subscription/rollback",
+    method: "post",
+    data: body,
+  });
+export interface PostCertPinRefreshBody {
+  which?: Which;
+  address?: string;
+  port?: number;
+  sni?: string;
+  protocol?: string;
+  network?: "tcp" | "quic";
+  alpn?: string;
+  obfs?: string;
+  obfsPassword?: string;
+}
+export const postCertPinRefresh = (body: PostCertPinRefreshBody) =>
+  call<CertPinRefreshResponse>({
+    url: "certPin/refresh",
     method: "post",
     data: body,
   });

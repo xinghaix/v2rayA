@@ -79,6 +79,7 @@ export default {
     },
     inUse: "Em uso",
     isolated: "Isolado",
+    refreshCertPin: "Atualizar fixação de certificado",
     moreGroups: "+{n} outros grupos de proxy",
     memberOfGroups: "Em 1 grupo de proxy | Em {n} grupos de proxy",
     addToGroup: "Adicionar ao grupo de proxy",
@@ -251,6 +252,14 @@ export default {
       autoRetry403Hint:
         "Tenta automaticamente com clash.meta ou Chrome quando o servidor rejeita o User-Agent padrão com 403.",
     },
+    autoPinCert: {
+      label:
+        "Fixar automaticamente certificados TLS inseguros (skip-cert-verify)",
+      followGlobal: "Seguir configuração global",
+      on: "Sempre ativar",
+      off: "Desativado (verificação estrita)",
+      hint: "Afeta apenas nós com skip-cert-verify / allowInsecure explícito. Outros nós usam verificação estrita.",
+    },
     temporary: "Link temporário / com expiração",
     temporaryHint:
       "Ignorado em Atualizar todas e nas atualizações automáticas; atualize manualmente ou por arquivo local na janela ativa.",
@@ -390,6 +399,8 @@ export default {
     transparentProxy: "Proxy transparente/Proxy do sistema",
     transparentType: "Implementação do proxy transparente/proxy do sistema",
     logLevel: "Nível de registro",
+    autoPinSkipCertVerify:
+      "Fixar automaticamente certificados TLS inseguros (skip-cert-verify)",
     pacMode: "Modo de divisão de tráfego da porta de regras",
     mux: "Multiplexação",
     autoUpdateSub: "Atualizar assinaturas automaticamente",
@@ -436,6 +447,8 @@ export default {
       tunUnsupported: "não suportado nesta plataforma",
     },
     messages: {
+      autoPinSkipCertVerify:
+        "Consulta e fixa automaticamente o SHA-256 do certificado folha para nós marcados com skip-cert-verify / allowInsecure (compatibilidade Xray v26+) e atualiza em segundo plano quando o certificado muda.",
       inboundSniffing:
         "Inspeciona o tráfego de entrada. Se estiver desativado, parte do tráfego poderá não ser redirecionada corretamente.",
       gfwlist:
@@ -1002,6 +1015,21 @@ export default {
   },
   pinnedPeerCertSha256: "SHA256 do certificado fixado",
   verifyPeerCertByName: "Verificar certificado do peer pelo nome",
+  certPin: {
+    autoPinnedLabel: "SHA-256 fixado automaticamente (skip-cert-verify)",
+    autoPinPending:
+      "Marcado como skip-cert-verify; o SHA-256 será fixado automaticamente na primeira conexão ou atualização.",
+    fetchAction: "Obter SHA-256 do certificado",
+    addressPortRequired:
+      "Informe um endereço e uma porta válidos antes de obter o certificado.",
+    refreshedPinned: "Certificado fixado atualizado ({sha256}…)",
+    refreshedSystemValid:
+      "O certificado passou na verificação das CAs do sistema; não é preciso fixar.",
+    fetchedPinned: "SHA-256 do certificado do peer obtido",
+    fetchedSystemValid:
+      "SHA-256 obtido (observação: o certificado já é válido pelas CAs do sistema)",
+    refreshFailed: "Falha ao obter certificado: {message}",
+  },
   backend: {
     NO_SERVER_SELECTED:
       "Nenhum servidor selecionado. Conecte um servidor primeiro.",

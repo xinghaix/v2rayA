@@ -64,9 +64,22 @@ func ParseSSURL(u string) (data *Shadowsocks, err error) {
 		cipher := arr[0]
 		password := arr[1]
 		var sip003 Sip003
-		plugin := u.Query().Get("plugin")
+		q := u.Query()
+		plugin := q.Get("plugin")
 		if len(plugin) > 0 {
 			sip003 = ParseSip003(plugin)
+			if (sip003.Name == "v2ray-plugin" && sip003.Opts.Tls == "tls") ||
+				(sip003.Name == "simple-obfs" && sip003.Opts.Obfs == "tls") {
+				if !sip003.Opts.AllowInsecure && parseAllowInsecure(q) {
+					sip003.Opts.AllowInsecure = true
+				}
+				if sip003.Opts.PinnedPeerCertSha256 == "" {
+					sip003.Opts.PinnedPeerCertSha256 = firstNonEmpty(q.Get("pinnedPeerCertSha256"), q.Get("pinned_peer_cert_sha256"))
+				}
+				if sip003.Opts.VerifyPeerCertByName == "" {
+					sip003.Opts.VerifyPeerCertByName = firstNonEmpty(q.Get("verifyPeerCertByName"), q.Get("verify_peer_cert_by_name"))
+				}
+			}
 		}
 		port, err := strconv.Atoi(u.Port())
 		if err != nil {
@@ -189,10 +202,12 @@ func (s *Shadowsocks) ConfigurationMC(info PriorInfo) (c Configuration, err erro
 			path = "/" + path
 		}
 		if s.Plugin.Opts.Tls == "tls" {
+			tlsSettings, tlsErr := s.buildTLSSettings(host, info.AutoPinnedCertSha256)
+			if tlsErr != nil {
+				return c, tlsErr
+			}
 			streamSettings.Security = "tls"
-			streamSettings.TLSSettings = &coreObj.TLSSettings{}
-			// SNI
-			streamSettings.TLSSettings.ServerName = host
+			streamSettings.TLSSettings = tlsSettings
 		}
 		switch s.Plugin.Opts.Obfs {
 		case "quic":
@@ -298,10 +313,12 @@ func (s *Shadowsocks) ConfigurationMT(info PriorInfo) (c Configuration, err erro
 			v2StreamSettings.Network = "tcp"
 			v2StreamSettings.TCPSettings = &tcpSettings
 		case "tls":
+			tlsSettings, tlsErr := s.buildTLSSettings(host, info.AutoPinnedCertSha256)
+			if tlsErr != nil {
+				return c, tlsErr
+			}
 			v2StreamSettings.Security = "tls"
-			v2StreamSettings.TLSSettings = &coreObj.TLSSettings{}
-			// SNI
-			v2StreamSettings.TLSSettings.ServerName = host
+			v2StreamSettings.TLSSettings = tlsSettings
 		default:
 			return c, fmt.Errorf("unsupported obfs %v of plugin %v", s.Plugin.Opts.Obfs, s.Plugin.Name)
 		}
@@ -316,10 +333,12 @@ func (s *Shadowsocks) ConfigurationMT(info PriorInfo) (c Configuration, err erro
 			path = "/" + path
 		}
 		if s.Plugin.Opts.Tls == "tls" {
+			tlsSettings, tlsErr := s.buildTLSSettings(host, info.AutoPinnedCertSha256)
+			if tlsErr != nil {
+				return c, tlsErr
+			}
 			v2StreamSettings.Security = "tls"
-			v2StreamSettings.TLSSettings = &coreObj.TLSSettings{}
-			// SNI
-			v2StreamSettings.TLSSettings.ServerName = host
+			v2StreamSettings.TLSSettings = tlsSettings
 		}
 		v2Mux = &coreObj.Mux{
 			Enabled:     true,
@@ -463,25 +482,91 @@ func (s *Shadowsocks) SetName(name string) {
 	s.Name = name
 }
 
+func (s *Shadowsocks) usesTLS() bool {
+	switch s.Plugin.Name {
+	case "v2ray-plugin":
+		return s.Plugin.Opts.Tls == "tls"
+	case "simple-obfs":
+		return s.Plugin.Opts.Obfs == "tls"
+	default:
+		return false
+	}
+}
+
+func (s *Shadowsocks) buildTLSSettings(host, autoPin string) (*coreObj.TLSSettings, error) {
+	effectivePin := effectiveAutoPin(
+		s.Plugin.Opts.PinnedPeerCertSha256,
+		s.Plugin.Opts.VerifyPeerCertByName,
+		s.Plugin.Opts.AllowInsecure,
+		autoPin,
+	)
+	pins, err := coreObj.PinnedPeerCertSha256Hex(effectivePin)
+	if err != nil {
+		return nil, err
+	}
+	return &coreObj.TLSSettings{
+		ServerName:           host,
+		PinnedPeerCertSha256: pins,
+		VerifyPeerCertByName: s.Plugin.Opts.VerifyPeerCertByName,
+	}, nil
+}
+
+func (s *Shadowsocks) IsSkipCertVerify() bool {
+	return s.usesTLS() && s.Plugin.Opts.AllowInsecure
+}
+
+func (s *Shadowsocks) GetPinnedPeerCertSha256() string {
+	if !s.usesTLS() {
+		return ""
+	}
+	return s.Plugin.Opts.PinnedPeerCertSha256
+}
+
+func (s *Shadowsocks) GetVerifyPeerCertByName() string {
+	if !s.usesTLS() {
+		return ""
+	}
+	return s.Plugin.Opts.VerifyPeerCertByName
+}
+
+func (s *Shadowsocks) CertPinTarget() (CertPinTarget, bool) {
+	if !s.usesTLS() || s.Server == "" || s.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	host := s.Plugin.Opts.Host
+	if host == "" {
+		host = "cloudflare.com"
+	}
+	return CertPinTarget{
+		Network:    "tcp",
+		Address:    s.Server,
+		Port:       s.Port,
+		ServerName: host,
+	}, true
+}
+
 type Sip003 struct {
 	Name string     `json:"name"`
 	Opts Sip003Opts `json:"opts"`
 }
 type Sip003Opts struct {
-	Tls  string `json:"tls"`
-	Obfs string `json:"obfs"`
-	Host string `json:"host"`
-	Path string `json:"uri"`
-	Impl string `json:"impl"`
+	Tls                  string `json:"tls"`
+	Obfs                 string `json:"obfs"`
+	Host                 string `json:"host"`
+	Path                 string `json:"uri"`
+	Impl                 string `json:"impl"`
+	PinnedPeerCertSha256 string `json:"pinnedPeerCertSha256,omitempty"`
+	VerifyPeerCertByName string `json:"verifyPeerCertByName,omitempty"`
+	AllowInsecure        bool   `json:"allowInsecure,omitempty"`
 }
 
 func ParseSip003Opts(opts string) Sip003Opts {
 	var sip003Opts Sip003Opts
 	fields := strings.Split(opts, ";")
 	for i := range fields {
-		a := strings.Split(fields[i], "=")
-		if len(a) == 1 {
-			// to avoid panic
+		a := strings.SplitN(fields[i], "=", 2)
+		bare := len(a) == 1
+		if bare {
 			a = append(a, "")
 		}
 		switch a[0] {
@@ -498,6 +583,22 @@ func ParseSip003Opts(opts string) Sip003Opts {
 			sip003Opts.Host = a[1]
 		case "impl":
 			sip003Opts.Impl = a[1]
+		case "allowInsecure", "allow_insecure", "insecure", "skip-cert-verify", "skipCertVerify", "skip_cert_verify":
+			if bare || parseBoolFlag(a[1]) {
+				sip003Opts.AllowInsecure = true
+			}
+		case "pinnedPeerCertSha256", "pinned_peer_cert_sha256":
+			if a[1] != "" {
+				sip003Opts.PinnedPeerCertSha256 = a[1]
+			}
+		case "fingerprint":
+			if pin, err := coreObj.PinnedPeerCertSha256Hex(a[1]); err == nil && pin != "" {
+				sip003Opts.PinnedPeerCertSha256 = pin
+			}
+		case "verifyPeerCertByName", "verify_peer_cert_by_name":
+			if a[1] != "" {
+				sip003Opts.VerifyPeerCertByName = a[1]
+			}
 		}
 	}
 	return sip003Opts
@@ -533,6 +634,15 @@ func (s *Sip003) String() string {
 		if s.Opts.Impl != "" {
 			list = append(list, "impl="+s.Opts.Impl)
 		}
+		if s.Opts.PinnedPeerCertSha256 != "" {
+			list = append(list, "pinnedPeerCertSha256="+s.Opts.PinnedPeerCertSha256)
+		}
+		if s.Opts.VerifyPeerCertByName != "" {
+			list = append(list, "verifyPeerCertByName="+s.Opts.VerifyPeerCertByName)
+		}
+		if s.Opts.AllowInsecure {
+			list = append(list, "allowInsecure=1")
+		}
 	case "v2ray-plugin":
 		if s.Opts.Tls != "" {
 			list = append(list, "tls")
@@ -548,6 +658,15 @@ func (s *Sip003) String() string {
 		}
 		if s.Opts.Impl != "" {
 			list = append(list, "impl="+s.Opts.Impl)
+		}
+		if s.Opts.PinnedPeerCertSha256 != "" {
+			list = append(list, "pinnedPeerCertSha256="+s.Opts.PinnedPeerCertSha256)
+		}
+		if s.Opts.VerifyPeerCertByName != "" {
+			list = append(list, "verifyPeerCertByName="+s.Opts.VerifyPeerCertByName)
+		}
+		if s.Opts.AllowInsecure {
+			list = append(list, "allowInsecure=1")
 		}
 	}
 	return strings.Join(list, ";")

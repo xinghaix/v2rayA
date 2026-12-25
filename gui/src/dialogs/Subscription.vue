@@ -11,6 +11,7 @@ import { subscriptionName } from "@/views/subscriptions/model";
 import {
   resolveUserAgentValue,
   splitUserAgentValue,
+  subscriptionAutoPinItems,
   subscriptionUserAgentItems,
 } from "@/views/settings/options";
 
@@ -32,6 +33,7 @@ const form = reactive({
   allowDirectRecovery: false,
   temporary: false,
   disabled: false,
+  autoPinCert: "" as NonNullable<TouchSubscription["autoPinCert"]>,
   ...props.subscription,
   servers: [],
   nodeDns: props.subscription.nodeDns || "auto",
@@ -53,6 +55,7 @@ const updateModes = computed(() => [
   },
 ]);
 const uaItems = computed(() => subscriptionUserAgentItems(t, true));
+const autoPinItems = computed(() => subscriptionAutoPinItems(t));
 const isLocalAddress = computed(() =>
   form.address.trim().toLowerCase().startsWith("local://"),
 );
@@ -116,12 +119,18 @@ async function save() {
     ...(props.subscription.disabled !== undefined || form.disabled
       ? { disabled: form.disabled }
       : {}),
+    ...(props.subscription.autoPinCert !== undefined || form.autoPinCert !== ""
+      ? { autoPinCert: form.autoPinCert }
+      : {}),
   };
   if (props.subscription.temporary === undefined && !form.temporary) {
     delete (payload as Partial<typeof payload>).temporary;
   }
   if (props.subscription.disabled === undefined && !form.disabled) {
     delete (payload as Partial<typeof payload>).disabled;
+  }
+  if (props.subscription.autoPinCert === undefined && form.autoPinCert === "") {
+    delete (payload as Partial<typeof payload>).autoPinCert;
   }
   saving.value = true;
   try {
@@ -262,6 +271,17 @@ async function save() {
           dir="ltr"
           class="mb-3"
         />
+        <v-select
+          v-model="form.autoPinCert"
+          class="auto-pin-select mb-1"
+          :items="autoPinItems"
+          :label="t('subscription.autoPinCert.label')"
+          :disabled="form.disabled"
+          hide-details
+        />
+        <p class="md3-body-small text-medium-emphasis mt-1 mb-3">
+          {{ t("subscription.autoPinCert.hint") }}
+        </p>
         <v-switch
           v-model="form.temporary"
           :label="t('subscription.temporary')"

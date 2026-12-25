@@ -9,10 +9,11 @@ import (
 )
 
 type serverInfo struct {
-	Info         serverObj.ServerObj
-	OutboundName string
-	PluginPort   int
-	NodeDns      string
+	Info           serverObj.ServerObj
+	OutboundName   string
+	PluginPort     int
+	NodeDns        string
+	AutoPinEnabled bool
 }
 
 func GroupWrapper(ps string) string {

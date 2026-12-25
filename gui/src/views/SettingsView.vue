@@ -439,6 +439,16 @@ defineExpose({ sync: () => settings.load() });
           :title="t('setting.logLevel')"
           :items="logLevels"
         />
+        <SettingRow
+          :title="t('setting.autoPinSkipCertVerify')"
+          :hint="t('setting.messages.autoPinSkipCertVerify')"
+        >
+          <v-switch
+            v-model="form.autoPinSkipCertVerify"
+            :aria-label="t('setting.autoPinSkipCertVerify')"
+            hide-details
+          />
+        </SettingRow>
         <SettingChoice
           v-model="form.tcpFastOpen"
           :title="t('setting.tcpFastOpen')"

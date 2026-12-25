@@ -5,7 +5,15 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"syscall"
 )
+
+// DirectSocketControl applies the platform's direct-bypass socket option
+// (SO_MARK=0x80 on Linux, egress interface binding on macOS/Windows) so
+// service-owned probe sockets bypass transparent proxy / TUN interception.
+func DirectSocketControl(network, address string, c syscall.RawConn) error {
+	return markFd(network, address, c)
+}
 
 // egressInterface is the interface the module's own upstream sockets are
 // bound to on platforms without SO_MARK. With a TUN holding the default

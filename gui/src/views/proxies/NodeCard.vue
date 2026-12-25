@@ -54,6 +54,7 @@ const { t } = useI18n();
             :groups="groups"
             :member-groups="memberGroups"
             :local="row._type === 'server'"
+            :skip-cert-verify="!!row.skipCertVerify"
             :disabled="disabled"
             :testing="testing"
             @action="(action, group) => emit('action', action, group)"

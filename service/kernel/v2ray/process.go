@@ -444,7 +444,18 @@ func findAvailablePluginPorts(vms []serverObj.ServerObj) (pluginPortMap map[int]
 	return pluginPortMap, nil
 }
 
+// EnsureCertPinsHook is wired by server/service to probe missing TOFU
+// certificate pins for connected skip-cert-verify nodes before starting the core.
+var EnsureCertPinsHook func(targets []serverObj.CertPinTarget)
+
 func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
+	return getConnectedServerObjsWithSetting(nil)
+}
+
+func getConnectedServerObjsWithSetting(setting *configure.Setting) ([]serverObj.ServerObj, []serverInfo, error) {
+	if setting == nil {
+		setting = configure.GetSettingNotNil()
+	}
 	css := configure.GetConnectedServers()
 	if css.Len() == 0 { //no connected server. stop v2ray-core.
 		return nil, nil, nil
@@ -453,10 +464,14 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 	loc := configure.NewLocator()
 	var firstLocateErr error
 	for _, cs := range css.Get() {
+		var sub *configure.SubscriptionRaw
 		if cs.TYPE == configure.SubscriptionServerType {
 			subs := loc.Subscriptions()
-			if cs.Sub >= 0 && cs.Sub < len(subs) && subs[cs.Sub].Disabled {
-				continue
+			if cs.Sub >= 0 && cs.Sub < len(subs) {
+				if subs[cs.Sub].Disabled {
+					continue
+				}
+				sub = &subs[cs.Sub]
 			}
 		}
 		sr, err := loc.Locate(cs)
@@ -475,13 +490,14 @@ func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 			continue
 		}
 		var nodeDns string
-		if cs.TYPE == configure.SubscriptionServerType {
-			nodeDns = loc.Subscriptions()[cs.Sub].NodeDns
+		if sub != nil {
+			nodeDns = sub.NodeDns
 		}
 		serverInfos = append(serverInfos, serverInfo{
-			Info:         sr.ServerObj,
-			OutboundName: cs.Outbound,
-			NodeDns:      nodeDns,
+			Info:           sr.ServerObj,
+			OutboundName:   cs.Outbound,
+			NodeDns:        nodeDns,
+			AutoPinEnabled: configure.EffectiveAutoPinCert(setting, sub),
 		})
 	}
 	if len(serverInfos) == 0 && firstLocateErr != nil {
@@ -523,12 +539,30 @@ func applySelection(serverInfos []serverInfo, selectedOf func(outbound string) s
 
 func NewTemplateFromConnectedServers(setting *configure.Setting) (tmpl *Template, err error) {
 	//read the database and convert to the v2ray-core template
-	serverObjs, serverInfos, err := getConnectedServerObjs()
+	effectiveSetting := setting
+	if effectiveSetting == nil {
+		effectiveSetting = configure.GetSettingNotNil()
+	}
+	serverObjs, serverInfos, err := getConnectedServerObjsWithSetting(effectiveSetting)
 	if err != nil {
 		return nil, err
 	}
 	if len(serverObjs) == 0 {
 		return nil, NoConnectedServerErr
+	}
+	if hook := EnsureCertPinsHook; hook != nil {
+		var targets []serverObj.CertPinTarget
+		for _, info := range serverInfos {
+			if !info.AutoPinEnabled {
+				continue
+			}
+			if target, ok := serverObj.ShouldAutoPin(info.Info); ok {
+				targets = append(targets, target)
+			}
+		}
+		if len(targets) > 0 {
+			hook(targets)
+		}
 	}
 	var pluginPorts map[int]int
 	if pluginPorts, err = findAvailablePluginPorts(serverObjs); err != nil {

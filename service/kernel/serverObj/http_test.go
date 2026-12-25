@@ -25,11 +25,21 @@ func TestParseHttpURLDefaultPort(t *testing.T) {
 		"http-proxy://example.com:abc",
 		"http-proxy://",
 		"http-proxy://user:pass@",
+		"http-proxy://example.com?allowInsecure=1",
 		"https://example.com/sub?token=x",
+		"https://example.com?token=x",
 		"http://example.com/sub",
 	} {
 		if _, err := ParseHttpURL(bad); err == nil {
 			t.Errorf("%s should be rejected", bad)
 		}
+	}
+
+	got, err := ParseHttpURL("https-proxy://user:pass@proxy.example:8443?sni=m.ctrip.com&allowInsecure=1#hp1")
+	if err != nil {
+		t.Fatalf("https-proxy with TLS params failed: %v", err)
+	}
+	if got.Protocol != "https" || got.Port != 8443 || got.Sni != "m.ctrip.com" || !got.AllowInsecure {
+		t.Fatalf("parsed https-proxy = %+v", got)
 	}
 }

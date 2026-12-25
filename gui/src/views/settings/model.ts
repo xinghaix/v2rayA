@@ -36,6 +36,7 @@ export const defaultForm = () => ({
   proxyModeWhenSubscribe: "direct",
   subscriptionUserAgent: "",
   subscriptionAutoRetryUA: true,
+  autoPinSkipCertVerify: true,
   tcpFastOpen: "default",
   logLevel: "info",
   nodeProbeMode: "",

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	jsoniter "github.com/json-iterator/go"
+	"github.com/v2rayA/v2rayA/kernel/coreObj"
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 	"gopkg.in/yaml.v3"
@@ -28,19 +29,23 @@ type clashProxy struct {
 	Username    string   `yaml:"username"`
 	Cipher      string   `yaml:"cipher"`
 	AlterID     int      `yaml:"alterId"`
-	TLS         bool     `yaml:"tls"`
-	SNI         string   `yaml:"sni"`
-	ServerName  string   `yaml:"servername"`
-	ALPN        []string `yaml:"alpn"`
-	Fingerprint string   `yaml:"client-fingerprint"`
-	Network     string   `yaml:"network"`
-	Flow        string   `yaml:"flow"`
-	Plugin      string   `yaml:"plugin"`
-	PluginOpts  struct {
-		Mode string `yaml:"mode"`
-		Host string `yaml:"host"`
-		Path string `yaml:"path"`
-		TLS  bool   `yaml:"tls"`
+	TLS             bool     `yaml:"tls"`
+	SkipCertVerify  bool     `yaml:"skip-cert-verify"`
+	CertFingerprint string   `yaml:"fingerprint"`
+	SNI             string   `yaml:"sni"`
+	ServerName      string   `yaml:"servername"`
+	ALPN            []string `yaml:"alpn"`
+	Fingerprint     string   `yaml:"client-fingerprint"`
+	Network         string   `yaml:"network"`
+	Flow            string   `yaml:"flow"`
+	Plugin          string   `yaml:"plugin"`
+	PluginOpts      struct {
+		Mode           string `yaml:"mode"`
+		Host           string `yaml:"host"`
+		Path           string `yaml:"path"`
+		TLS            bool   `yaml:"tls"`
+		SkipCertVerify bool   `yaml:"skip-cert-verify"`
+		Fingerprint    string `yaml:"fingerprint"`
 	} `yaml:"plugin-opts"`
 	WSOpts struct {
 		Path    string            `yaml:"path"`
@@ -134,6 +139,22 @@ func (p *clashProxy) sni() string {
 	return p.ServerName
 }
 
+func normalizeCertFingerprint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	pin, err := coreObj.PinnedPeerCertSha256Hex(raw)
+	if err != nil {
+		return ""
+	}
+	return pin
+}
+
+func (p *clashProxy) certPin() string {
+	return normalizeCertFingerprint(p.CertFingerprint)
+}
+
 func setIf(q url.Values, key, value string) {
 	if value != "" {
 		q.Set(key, value)
@@ -176,16 +197,26 @@ func (p *clashProxy) link() (string, error) {
 	if p.Server == "" || p.Port == 0 {
 		return "", fmt.Errorf("missing server or port")
 	}
+	pin := p.certPin()
 	q := url.Values{}
 	switch p.Type {
 	case "anytls":
 		setIf(q, "sni", p.sni())
+		setIf(q, "alpn", strings.Join(p.ALPN, ","))
+		setIf(q, "pinnedPeerCertSha256", pin)
+		if p.SkipCertVerify {
+			q.Set("allowInsecure", "1")
+		}
 		return buildLink("anytls", url.User(p.Password), p.hostPort(), q, p.Name), nil
 	case "trojan":
 		setIf(q, "sni", p.sni())
 		setIf(q, "alpn", strings.Join(p.ALPN, ","))
+		setIf(q, "pinnedPeerCertSha256", pin)
 		if p.Network != "" && p.Network != "tcp" {
 			p.transport(q)
+		}
+		if p.SkipCertVerify {
+			q.Set("allowInsecure", "1")
 		}
 		return buildLink("trojan", url.User(p.Password), p.hostPort(), q, p.Name), nil
 	case "vless":
@@ -200,6 +231,10 @@ func (p *clashProxy) link() (string, error) {
 			setIf(q, "spx", p.RealityOpts.SpiderX)
 		} else if p.TLS {
 			q.Set("security", "tls")
+			setIf(q, "pinnedPeerCertSha256", pin)
+			if p.SkipCertVerify {
+				q.Set("allowInsecure", "1")
+			}
 		} else {
 			q.Set("security", "none")
 		}
@@ -230,6 +265,12 @@ func (p *clashProxy) link() (string, error) {
 		}
 		if p.TLS {
 			info["tls"] = "tls"
+			if pin != "" {
+				info["pinnedPeerCertSha256"] = pin
+			}
+			if p.SkipCertVerify {
+				info["allowInsecure"] = true
+			}
 		}
 		switch network {
 		case "ws":
@@ -251,6 +292,11 @@ func (p *clashProxy) link() (string, error) {
 	case "ss":
 		if p.Plugin != "" {
 			opts := []string{p.Plugin}
+			ssPin := normalizeCertFingerprint(p.PluginOpts.Fingerprint)
+			if ssPin == "" {
+				ssPin = pin
+			}
+			ssSkip := p.PluginOpts.SkipCertVerify || p.SkipCertVerify
 			switch p.Plugin {
 			case "obfs":
 				opts[0] = "simple-obfs"
@@ -259,6 +305,14 @@ func (p *clashProxy) link() (string, error) {
 				}
 				if p.PluginOpts.Host != "" {
 					opts = append(opts, "obfs-host="+p.PluginOpts.Host)
+				}
+				if p.PluginOpts.Mode == "tls" {
+					if ssPin != "" {
+						opts = append(opts, "pinnedPeerCertSha256="+ssPin)
+					}
+					if ssSkip {
+						opts = append(opts, "allowInsecure=1")
+					}
 				}
 			case "v2ray-plugin":
 				if p.PluginOpts.TLS {
@@ -273,6 +327,14 @@ func (p *clashProxy) link() (string, error) {
 				if p.PluginOpts.Path != "" {
 					opts = append(opts, "path="+p.PluginOpts.Path)
 				}
+				if p.PluginOpts.TLS {
+					if ssPin != "" {
+						opts = append(opts, "pinnedPeerCertSha256="+ssPin)
+					}
+					if ssSkip {
+						opts = append(opts, "allowInsecure=1")
+					}
+				}
 			default:
 				return "", fmt.Errorf("ss plugin %q not supported", p.Plugin)
 			}
@@ -284,18 +346,35 @@ func (p *clashProxy) link() (string, error) {
 		return "", fmt.Errorf("ShadowsocksR is not supported")
 	case "hysteria2":
 		setIf(q, "sni", p.sni())
+		setIf(q, "alpn", strings.Join(p.ALPN, ","))
 		setIf(q, "obfs", p.Obfs)
 		setIf(q, "obfs-password", p.ObfsPassword)
+		setIf(q, "pinSHA256", pin)
+		if p.SkipCertVerify {
+			q.Set("insecure", "1")
+		}
 		return buildLink("hysteria2", url.User(p.Password), p.hostPort(), q, p.Name), nil
 	case "tuic":
 		setIf(q, "sni", p.sni())
 		setIf(q, "congestion_control", p.CongestionController)
 		setIf(q, "udp_relay_mode", p.UDPRelayMode)
 		setIf(q, "alpn", strings.Join(p.ALPN, ","))
+		setIf(q, "pinnedPeerCertSha256", pin)
 		if p.DisableSNI {
 			q.Set("disable_sni", "true")
 		}
+		if p.SkipCertVerify {
+			q.Set("allowInsecure", "1")
+		}
 		return buildLink("tuic", url.UserPassword(p.UUID, p.Password), p.hostPort(), q, p.Name), nil
+	case "juicity":
+		setIf(q, "sni", p.sni())
+		setIf(q, "congestion_control", p.CongestionController)
+		setIf(q, "pinned_certchain_sha256", pin)
+		if p.SkipCertVerify {
+			q.Set("allowInsecure", "1")
+		}
+		return buildLink("juicity", url.UserPassword(p.UUID, p.Password), p.hostPort(), q, p.Name), nil
 	case "socks5", "http":
 		var user *url.Userinfo
 		if p.Username != "" {
@@ -306,6 +385,11 @@ func (p *clashProxy) link() (string, error) {
 			scheme = "http-proxy"
 			if p.TLS {
 				scheme = "https-proxy"
+				setIf(q, "sni", p.sni())
+				setIf(q, "pinnedPeerCertSha256", pin)
+				if p.SkipCertVerify {
+					q.Set("allowInsecure", "1")
+				}
 			}
 		}
 		return buildLink(scheme, user, p.hostPort(), q, p.Name), nil

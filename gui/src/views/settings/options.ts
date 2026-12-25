@@ -100,6 +100,12 @@ export function resolveUserAgentValue(preset: string, custom: string): string {
   return preset;
 }
 
+export const subscriptionAutoPinItems = (t: T) => [
+  { value: "", title: t("subscription.autoPinCert.followGlobal") },
+  { value: "on", title: t("subscription.autoPinCert.on") },
+  { value: "off", title: t("subscription.autoPinCert.off") },
+];
+
 /** what the transparent proxy can be implemented with on this instance */
 export const transparentTypes = (
   t: T,

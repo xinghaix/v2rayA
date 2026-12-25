@@ -76,7 +76,9 @@ func (s *Juicity) Configuration(info PriorInfo) (c Configuration, err error) {
 	if congestion == "" {
 		congestion = q.Get("congestionControl")
 	}
-	pinnedSHA := q.Get("pinned_certchain_sha256")
+	pinnedSHA := firstNonEmpty(q.Get("pinned_certchain_sha256"), q.Get("pinnedPeerCertSha256"))
+	allowInsecure := parseAllowInsecure(q)
+	effectivePin := effectiveAutoPin(pinnedSHA, "", allowInsecure, info.AutoPinnedCertSha256)
 
 	settingsJSON, err := json.Marshal(juicitySettings{
 		Address:           net.JoinHostPort(s.Server, strconv.Itoa(s.Port)),
@@ -84,7 +86,7 @@ func (s *Juicity) Configuration(info PriorInfo) (c Configuration, err error) {
 		Password:          password,
 		SNI:               sni,
 		CongestionControl: congestion,
-		PinnedSHA256:      pinnedSHA,
+		PinnedSHA256:      effectivePin,
 	})
 	if err != nil {
 		return c, fmt.Errorf("juicity: marshal settings: %w", err)
@@ -130,4 +132,42 @@ func (s *Juicity) GetName() string {
 
 func (s *Juicity) SetName(name string) {
 	s.Name = name
+}
+
+func (s *Juicity) query() url.Values {
+	if s.Link == "" {
+		return nil
+	}
+	u, err := url.Parse(s.Link)
+	if err != nil {
+		return nil
+	}
+	return u.Query()
+}
+
+func (s *Juicity) IsSkipCertVerify() bool {
+	return parseAllowInsecure(s.query())
+}
+
+func (s *Juicity) GetPinnedPeerCertSha256() string {
+	q := s.query()
+	return firstNonEmpty(q.Get("pinned_certchain_sha256"), q.Get("pinnedPeerCertSha256"))
+}
+
+func (s *Juicity) GetVerifyPeerCertByName() string {
+	return ""
+}
+
+func (s *Juicity) CertPinTarget() (CertPinTarget, bool) {
+	if s.Server == "" || s.Port <= 0 {
+		return CertPinTarget{}, false
+	}
+	q := s.query()
+	return CertPinTarget{
+		Network:    "quic",
+		Address:    s.Server,
+		Port:       s.Port,
+		ServerName: firstNonEmpty(q.Get("sni"), s.Server),
+		ALPN:       []string{"h3"},
+	}, true
 }

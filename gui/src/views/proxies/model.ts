@@ -4,6 +4,7 @@ import {
   deleteTouch,
   getSharingAddress,
   patchSubscription,
+  postCertPinRefresh,
   putOutboundConnections,
 } from "@/api";
 import { errorText } from "@/api/errors";
@@ -41,7 +42,13 @@ import {
 import { subscriptionName, useSubscriptions } from "../subscriptions/model";
 
 export type NodeAction =
-  "test" | "addToGroup" | "removeFromGroup" | "edit" | "share" | "delete";
+  | "test"
+  | "refreshCertPin"
+  | "addToGroup"
+  | "removeFromGroup"
+  | "edit"
+  | "share"
+  | "delete";
 export type SubscriptionAction =
   | "toggleDisabled"
   | "update"
@@ -440,11 +447,32 @@ export function useProxies() {
     if (action === "removeFromGroup") return setMembership(row, group, false);
     if (action === "delete") return removeRows([row]);
     await run(async () => {
+      if (action === "refreshCertPin") {
+        const res = await postCertPinRefresh({ which: whichOf(row) });
+        if (res.touch) {
+          nodes.apply(res as import("@/api/types").TouchResponse);
+        }
+        if (res.certPin.systemValid) {
+          notify.success(t("certPin.refreshedSystemValid"));
+        } else {
+          notify.success(
+            t("certPin.refreshedPinned", {
+              sha256: res.certPin.sha256.slice(0, 16),
+            }),
+          );
+        }
+        return;
+      }
       if (action === "edit") {
         if (
           await open<boolean>(
             ServerDialog,
-            { which: whichOf(row), readonly: row._type !== "server" },
+            {
+              which: whichOf(row),
+              readonly: row._type !== "server",
+              autoPinnedCert: row.autoPinnedCert,
+              skipCertVerify: row.skipCertVerify,
+            },
             { width: 560 },
           ).result
         )

@@ -547,11 +547,43 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 			exactClaimed[id] = true
 		}
 	}
+	oldURLs := make(map[string]struct{}, len(old.Servers))
+	type endpointKey struct {
+		protocol string
+		hostname string
+		port     int
+	}
+	oldEndpointCounts := make(map[endpointKey]int, len(old.Servers))
+	for _, srv := range old.Servers {
+		if srv.ServerObj == nil {
+			continue
+		}
+		oldURLs[srv.ServerObj.ExportToURL()] = struct{}{}
+		oldEndpointCounts[endpointKey{
+			protocol: srv.ServerObj.GetProtocol(),
+			hostname: srv.ServerObj.GetHostname(),
+			port:     srv.ServerObj.GetPort(),
+		}]++
+	}
+	for i, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if _, unchanged := oldURLs[node.ExportToURL()]; unchanged {
+			exactClaimed[i+1] = true
+		}
+	}
 	for _, refID := range refIDs {
 		if exactMatches[refID] {
 			continue
 		}
-		if id := fallbackMatchSubscriptionNode(old.Servers[refID-1].ServerObj, nodes, exactClaimed); id != 0 {
+		oldObj := old.Servers[refID-1].ServerObj
+		uniqueOldEndpoint := oldObj != nil && oldEndpointCounts[endpointKey{
+			protocol: oldObj.GetProtocol(),
+			hostname: oldObj.GetHostname(),
+			port:     oldObj.GetPort(),
+		}] == 1
+		if id := fallbackMatchSubscriptionNode(oldObj, nodes, exactClaimed, uniqueOldEndpoint); id != 0 {
 			mappedIDs[refID] = id
 			fallbackClaims[id]++
 		}
@@ -695,21 +727,25 @@ func exactMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.Serve
 
 // Accept a renamed/rotated endpoint only when its match among unclaimed nodes
 // is unambiguous. Two accounts on one relay endpoint are not interchangeable.
-func fallbackMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.ServerObj, excluded map[int]bool) int {
+func fallbackMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.ServerObj, excluded map[int]bool, uniqueOldEndpoint bool) int {
 	if old == nil {
 		return 0
 	}
-	for _, match := range []func(serverObj.ServerObj) bool{
-		func(n serverObj.ServerObj) bool {
+	matchers := make([]func(serverObj.ServerObj) bool, 0, 3)
+	if uniqueOldEndpoint {
+		matchers = append(matchers, func(n serverObj.ServerObj) bool {
 			return n.GetProtocol() == old.GetProtocol() && n.GetHostname() == old.GetHostname() && n.GetPort() == old.GetPort()
-		},
+		})
+	}
+	matchers = append(matchers,
 		func(n serverObj.ServerObj) bool {
 			return old.GetName() != "" && n.GetName() == old.GetName() && n.GetProtocol() == old.GetProtocol()
 		},
 		func(n serverObj.ServerObj) bool {
 			return old.GetName() != "" && n.GetName() == old.GetName()
 		},
-	} {
+	)
+	for _, match := range matchers {
 		found := 0
 		for i, node := range nodes {
 			if excluded[i+1] {

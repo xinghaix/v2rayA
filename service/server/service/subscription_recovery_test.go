@@ -547,6 +547,64 @@ func TestSubscriptionSharedRelaySiblingRecoversViaUniqueName(t *testing.T) {
 	}
 }
 
+func TestSubscriptionUnconnectedSharedRelaySiblingIsNotStolenOnMigration(t *testing.T) {
+	old := resetSubscription(t)
+	// Tokyo is NOT connected, while Osaka and Nagoya are connected on the same relay.
+	stayUnconnected, err := serverObj.NewFromLink("trojan", "trojan://pass-tokyo@relay.example.com:443#Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	osakaOld, err := serverObj.NewFromLink("trojan", "trojan://pass-osaka@relay.example.com:443#Osaka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nagoyaOld, err := serverObj.NewFromLink("trojan", "trojan://pass-nagoya@relay.example.com:443#Nagoya")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Servers = []configure.ServerRaw{
+		{ServerObj: stayUnconnected},
+		{ServerObj: osakaOld},
+		{ServerObj: nagoyaOld},
+	}
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{2, 3} {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.SubscriptionServerType, Sub: 0, ID: id, Outbound: "proxy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Osaka & Nagoya migrate to new hosts + protocols; Tokyo stays on the old relay (even if its password rotates).
+	stayRotated, err := serverObj.NewFromLink("trojan", "trojan://pass-tokyo-v2@relay.example.com:443#Tokyo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	osakaNew, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@osaka-new.example.net:443?type=tcp&security=tls&sni=osaka-new.example.net#Osaka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nagoyaNew, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@nagoya-new.example.net:443?type=tcp&security=tls&sni=nagoya-new.example.net#Nagoya")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old = configure.GetSubscription(0)
+	if err := storeSubscriptionUpdate(0, old, []serverObj.ServerObj{stayRotated, osakaNew, nagoyaNew}, subscriptionMetadata{}, false); err != nil {
+		t.Fatalf("storeSubscriptionUpdate failed: %v", err)
+	}
+	updatedSub := configure.GetSubscription(0)
+	if len(updatedSub.Servers) != 3 {
+		t.Fatalf("expected 3 servers without ghost duplicates, got %d", len(updatedSub.Servers))
+	}
+	refs := configure.GetConnectedServersByOutbound("proxy").Get()
+	if len(refs) != 2 || refs[0].ID != 2 || refs[1].ID != 3 {
+		t.Fatalf("expected connected refs [2, 3] (Osaka, Nagoya), got %+v", refs)
+	}
+}
+
 func TestManualCommitSubscriptionUpdateRecoversAutoSelectNodes(t *testing.T) {
 	old := resetSubscription(t)
 	badNode, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@old.example.com:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#Auto-A")

@@ -243,8 +243,9 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 
 	// 用于上游去重的 key
 	type upstreamKey struct {
-		addr string
-		tag  string
+		addr  string
+		proto string
+		tag   string
 	}
 	seenUpstream := make(map[upstreamKey]int) // key → index in upstreams list
 	upstreams := cfg["upstreams"].([]map[string]interface{})
@@ -252,9 +253,9 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	defaultUpstream := ""
 
 	for _, rule := range migrated {
-		upstreamAddr := rule.Upstream
+		upstreamAddr := strings.TrimSpace(rule.Upstream)
 		if upstreamAddr == "" {
-			upstreamAddr = rule.Server
+			upstreamAddr = strings.TrimSpace(rule.Server)
 		}
 		if upstreamAddr == "" {
 			continue
@@ -270,23 +271,29 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 		addr := upstreamAddr
 		needDefaultPort := false
 
-		if strings.Contains(upstreamAddr, "://") {
-			if strings.HasPrefix(upstreamAddr, "https://") {
+		if scheme, rest, found := strings.Cut(upstreamAddr, "://"); found {
+			switch strings.ToLower(scheme) {
+			case "https":
 				proto = "https"
 				// DoH 地址保留完整 URL，端口由 URL 隐含
-			} else if strings.HasPrefix(upstreamAddr, "tcp://") {
+				addr = "https://" + rest
+			case "udp":
+				proto = "udp"
+				addr = rest
+				needDefaultPort = true
+			case "tcp":
 				proto = "tcp"
-				addr = strings.TrimPrefix(upstreamAddr, "tcp://")
+				addr = rest
 				needDefaultPort = true
-			} else if strings.HasPrefix(upstreamAddr, "tls://") {
+			case "tls":
 				proto = "tcp-tls"
-				addr = strings.TrimPrefix(upstreamAddr, "tls://")
+				addr = rest
 				needDefaultPort = true
-			} else if strings.HasPrefix(upstreamAddr, "quic://") {
+			case "quic":
 				proto = "quic"
-				addr = strings.TrimPrefix(upstreamAddr, "quic://")
+				addr = rest
 				needDefaultPort = true
-			} else {
+			default:
 				addr = upstreamAddr
 				needDefaultPort = true
 			}
@@ -308,22 +315,26 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 			}
 		}
 
-		// 如果是域名地址，加入 bootstrap 列表，由 v2raya-core 用系统 DNS 解析
-		bootHost := addr
-		if proto == "https" {
-			if u, err := url.Parse(upstreamAddr); err == nil {
-				bootHost = u.Hostname()
-			}
-		} else if host, _, err := net.SplitHostPort(addr); err == nil {
-			bootHost = host
-		}
-		if bootHost != "" && net.ParseIP(bootHost) == nil {
-			bootstrapList = append(bootstrapList, bootHost)
-		}
-
 		outboundTag := rule.Outbound
 		if outboundTag == "" {
 			outboundTag = "direct"
+		}
+
+		// Only direct upstreams need local bootstrap resolution. Proxied upstreams
+		// pass their hostname to the proxy outbound for remote resolution so local
+		// plaintext DNS cannot poison foreign DoH/DoT domains.
+		if outboundTag == "direct" {
+			bootHost := addr
+			if proto == "https" {
+				if u, err := url.Parse(addr); err == nil {
+					bootHost = u.Hostname()
+				}
+			} else if host, _, err := net.SplitHostPort(addr); err == nil {
+				bootHost = host
+			}
+			if bootHost != "" && net.ParseIP(bootHost) == nil {
+				bootstrapList = append(bootstrapList, bootHost)
+			}
 		}
 
 		// 构建 proxy_map：为每个非直连的出站标签创建 SOCKS5 映射
@@ -333,8 +344,8 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 			}
 		}
 
-		// 上游去重（相同地址+代理标签的上游只创建一个实例）
-		key := upstreamKey{addr: addr, tag: outboundTag}
+		// 上游去重（相同地址+协议+代理标签的上游只创建一个实例）
+		key := upstreamKey{addr: addr, proto: proto, tag: outboundTag}
 		upstreamID := fmt.Sprintf("upstream-%d", len(upstreams))
 		if idx, ok := seenUpstream[key]; ok {
 			upstreamID = fmt.Sprintf("upstream-%d", idx)

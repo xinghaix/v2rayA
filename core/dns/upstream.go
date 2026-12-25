@@ -1,13 +1,35 @@
 package dns
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/miekg/dns"
 )
+
+func isDirectProxyTag(proxyTag string) bool {
+	return proxyTag == "" || proxyTag == "direct"
+}
+
+// BootstrapResolver resolves a direct DNS upstream's hostname using marked/bound
+// bootstrap sockets without touching the host's potentially hijacked resolver.
+type BootstrapResolver func(ctx context.Context, host string) (ip string, ttl time.Duration, err error)
+
+type bootstrapEntry struct {
+	ip         string
+	resolvedAt time.Time
+	expiresAt  time.Time // zero means static/manual entry that does not expire
+}
+
+type bootstrapInFlight struct {
+	done chan struct{}
+	ip   string
+	err  error
+}
 
 // BuildUpstreamKey builds a composite key for an upstream instance,
 // combining the address and proxy channel tag.
@@ -57,11 +79,13 @@ func (u *UpstreamInstance) CompositeKey() string {
 // allowing the same DNS server to be used through different proxy channels
 // as independent instances with separate connection pools and health states.
 type UpstreamManager struct {
-	upstreams         map[string]*UpstreamInstance // Composite key → instance
-	upstreamsByID     map[string]*UpstreamInstance // ID → instance (backward compatibility)
-	proxyAddrResolver ProxyAddrResolver            // Resolver for proxy tag → SOCKS5 address (legacy)
-	dispatcher        RouteDispatcher              // xray-core internal routing dispatcher
-	bootstrapIPs      map[string]string            // upstream hostname → IP from bootstrap
+	upstreams         map[string]*UpstreamInstance  // Composite key → instance
+	upstreamsByID     map[string]*UpstreamInstance  // ID → instance (backward compatibility)
+	proxyAddrResolver ProxyAddrResolver             // Resolver for proxy tag → SOCKS5 address (legacy)
+	dispatcher        RouteDispatcher               // xray-core internal routing dispatcher
+	bootstrapEntries  map[string]bootstrapEntry     // normalized hostname → cached IP + expiry (direct upstreams only)
+	bootstrapInFlight map[string]*bootstrapInFlight // single-flight deduplication for lazy direct bootstrap
+	bootstrapResolver BootstrapResolver             // direct marked-socket bootstrap resolver
 	mu                sync.RWMutex
 }
 
@@ -71,8 +95,10 @@ type UpstreamManager struct {
 // stored as separate instances.
 func NewUpstreamManager(configs []UpstreamConfig) *UpstreamManager {
 	m := &UpstreamManager{
-		upstreams:     make(map[string]*UpstreamInstance),
-		upstreamsByID: make(map[string]*UpstreamInstance),
+		upstreams:         make(map[string]*UpstreamInstance),
+		upstreamsByID:     make(map[string]*UpstreamInstance),
+		bootstrapEntries:  make(map[string]bootstrapEntry),
+		bootstrapInFlight: make(map[string]*bootstrapInFlight),
 	}
 
 	for _, cfg := range configs {
@@ -194,13 +220,18 @@ func (m *UpstreamManager) GetOrCreateUpstream(config UpstreamConfig) *UpstreamIn
 // Returns a map of composite key → health status.
 func (m *UpstreamManager) HealthCheck() map[string]bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	results := make(map[string]bool, len(m.upstreams))
-
+	snapshot := make(map[string]*UpstreamInstance, len(m.upstreams))
 	for key, upstream := range m.upstreams {
+		snapshot[key] = upstream
+	}
+	m.mu.RUnlock()
+
+	results := make(map[string]bool, len(snapshot))
+	for key, upstream := range snapshot {
 		healthy := m.pingUpstream(upstream)
+		m.mu.Lock()
 		upstream.Healthy = healthy
+		m.mu.Unlock()
 		results[key] = healthy
 		log.Printf("[dns upstream] health check: %s (%s, proxy=%s) → healthy=%v",
 			key, upstream.Addr, upstream.ProxyTag, healthy)
@@ -213,15 +244,21 @@ func (m *UpstreamManager) HealthCheck() map[string]bool {
 // matching the given proxy tag. This allows per-channel health checks.
 func (m *UpstreamManager) HealthCheckByProxyTag(proxyTag string) map[string]bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	results := make(map[string]bool)
+	snapshot := make(map[string]*UpstreamInstance)
 	for key, upstream := range m.upstreams {
 		if upstream.ProxyTag == proxyTag {
-			healthy := m.pingUpstream(upstream)
-			upstream.Healthy = healthy
-			results[key] = healthy
+			snapshot[key] = upstream
 		}
+	}
+	m.mu.RUnlock()
+
+	results := make(map[string]bool, len(snapshot))
+	for key, upstream := range snapshot {
+		healthy := m.pingUpstream(upstream)
+		m.mu.Lock()
+		upstream.Healthy = healthy
+		m.mu.Unlock()
+		results[key] = healthy
 	}
 
 	return results
@@ -238,11 +275,22 @@ func (m *UpstreamManager) pingUpstream(upstream *UpstreamInstance) bool {
 	msg.SetQuestion(".", dns.TypeSOA)
 	msg.RecursionDesired = true
 
+	target := upstream.Addr
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if isDirectProxyTag(upstream.ProxyTag) {
+		resolved, err := m.resolveDirectTarget(ctx, target)
+		if err != nil {
+			return false
+		}
+		target = resolved
+	}
+
 	// upstream.Client is always built by newMarkedDnsClient, whose Dialer
 	// sets SO_MARK=0x80 on every socket (UDP included — miekg/dns dials via
 	// net.Dialer, which honors Control for all socket types). The mark lets
 	// health-check pings bypass the transparent-proxy DNS redirect rules.
-	_, _, err := client.Exchange(msg, upstream.Addr)
+	_, _, err := client.ExchangeContext(ctx, msg, target)
 	return err == nil
 }
 

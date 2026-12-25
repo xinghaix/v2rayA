@@ -122,8 +122,14 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 	// The Control function sets the socket mark to 0x80, which iptables
 	// DNS_MARK/TP_OUT chains check and RETURN (skip), preventing the loop.
 	client := newMarkedDnsClient(protocol)
-	if protocol == "tcp-tls" && upstream.ServerName != "" {
-		client.TLSConfig = &tls.Config{ServerName: upstream.ServerName}
+	if protocol == "tcp-tls" {
+		serverName := upstream.ServerName
+		if serverName == "" {
+			serverName, _, _ = net.SplitHostPort(upstream.Addr)
+		}
+		if serverName != "" {
+			client.TLSConfig = &tls.Config{ServerName: serverName, RootCAs: dohRootCAs}
+		}
 	}
 
 	// Attempt the exchange with retry logic.
@@ -137,7 +143,9 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 			if err != nil {
 				log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
 					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
-				time.Sleep(100 * time.Millisecond)
+				if attempt == 0 {
+					time.Sleep(100 * time.Millisecond)
+				}
 				continue
 			}
 			break
@@ -148,9 +156,24 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 			time.Sleep(100 * time.Millisecond)
 		}
 
-		resp, rtt, err = client.Exchange(msg, upstream.Addr)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		target, resolveErr := m.resolveDirectTarget(ctx, upstream.Addr)
+		if resolveErr != nil {
+			cancel()
+			err = resolveErr
+			log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
+				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+			continue
+		}
+
+		resp, rtt, err = client.ExchangeContext(ctx, msg, target)
+		cancel()
 
 		if err != nil {
+			if target != upstream.Addr {
+				failedIP, _, _ := net.SplitHostPort(target)
+				m.invalidateBootstrap(upstream.Addr, failedIP)
+			}
 			log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
 				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
 			continue
@@ -162,7 +185,7 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
 
 			tcpClient := newMarkedDnsClient("tcp")
-			resp, rtt, err = tcpClient.Exchange(msg, upstream.Addr)
+			resp, rtt, err = tcpClient.Exchange(msg, target)
 			if err != nil {
 				log.Printf("[dns upstream] TCP fallback error (attempt %d): %s %s → %s: %v", attempt+1,
 					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
@@ -535,7 +558,18 @@ func (m *UpstreamManager) ExchangeRaw(upstream *UpstreamInstance, msg *dns.Msg) 
 
 	client := m.getClientForProtocol(upstream, protocol)
 
-	resp, rtt, err := client.Exchange(msg, upstream.Addr)
+	target := upstream.Addr
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if isDirectProxyTag(upstream.ProxyTag) {
+		resolved, err := m.resolveDirectTarget(ctx, target)
+		if err != nil {
+			return nil, 0, fmt.Errorf("dns upstream: exchange raw: %w", err)
+		}
+		target = resolved
+	}
+
+	resp, rtt, err := client.ExchangeContext(ctx, msg, target)
 	if err != nil {
 		return nil, rtt, fmt.Errorf("dns upstream: exchange raw: %w", err)
 	}
@@ -546,7 +580,7 @@ func (m *UpstreamManager) ExchangeRaw(upstream *UpstreamInstance, msg *dns.Msg) 
 			upstream.Addr)
 
 		tcpClient := m.getClientForProtocol(upstream, "tcp")
-		resp, rtt, err = tcpClient.Exchange(msg, upstream.Addr)
+		resp, rtt, err = tcpClient.Exchange(msg, target)
 		if err != nil {
 			return nil, rtt, fmt.Errorf("dns upstream: exchange raw tcp fallback: %w", err)
 		}
@@ -598,11 +632,21 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 		return conn, err
 	}
 	if upstream.Protocol == "https" {
-		resp, rtt, err := m.exchangeDoH(upstream, msg, dial)
-		if err != nil {
-			return nil, fmt.Errorf("dns upstream: doh via dispatcher: %w", err)
+		var (
+			resp *dns.Msg
+			rtt  time.Duration
+			err  error
+		)
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				time.Sleep(100 * time.Millisecond)
+			}
+			resp, rtt, err = m.exchangeDoH(upstream, msg, dial)
+			if err == nil {
+				return m.finishDispatched(upstream, query, resp, rtt)
+			}
 		}
-		return m.finishDispatched(upstream, query, resp, rtt)
+		return nil, fmt.Errorf("dns upstream: doh via dispatcher: %w", err)
 	}
 
 	// Pack DNS query for TCP transport.

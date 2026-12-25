@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,6 +54,72 @@ func NewDnsModule(config *DnsModuleConfig) *DnsModule {
 	}
 }
 
+func upstreamHostname(u UpstreamConfig) string {
+	if u.Protocol == "https" {
+		if parsed, err := url.Parse(u.Addr); err == nil {
+			return parsed.Hostname()
+		}
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(u.Addr); err == nil {
+		return host
+	}
+	return strings.TrimSpace(u.Addr)
+}
+
+func (m *DnsModule) collectDirectBootstrapDomains() []string {
+	directHosts := make(map[string]bool)
+	proxiedHosts := make(map[string]bool)
+	var directOrder []string
+
+	for _, u := range m.config.Upstreams {
+		if u.Bootstrap {
+			continue
+		}
+		host := upstreamHostname(u)
+		norm := normalizeBootstrapHost(host)
+		if norm == "" || norm == "localhost" || net.ParseIP(host) != nil {
+			continue
+		}
+		if isDirectProxyTag(u.ProxyTag) {
+			if !directHosts[norm] {
+				directHosts[norm] = true
+				directOrder = append(directOrder, host)
+			}
+		} else {
+			proxiedHosts[norm] = true
+		}
+	}
+
+	var domains []string
+	seen := make(map[string]bool)
+	for _, d := range m.config.Bootstrap {
+		d = strings.TrimSpace(d)
+		norm := normalizeBootstrapHost(d)
+		if norm == "" || norm == "localhost" || net.ParseIP(d) != nil {
+			continue
+		}
+		// Never locally bootstrap hostnames that belong solely to proxied
+		// upstreams: they are resolved remotely by the proxy outbound.
+		if proxiedHosts[norm] && !directHosts[norm] {
+			log.Printf("[dns module] bootstrap: skipping proxied-only domain %s", d)
+			continue
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			domains = append(domains, d)
+		}
+	}
+	for _, host := range directOrder {
+		norm := normalizeBootstrapHost(host)
+		if !seen[norm] {
+			seen[norm] = true
+			domains = append(domains, host)
+		}
+	}
+	return domains
+}
+
 // Start initializes and starts all DNS module components.
 // It validates the configuration, creates the handler, router, upstream manager,
 // and listener, and begins serving DNS queries on the configured address.
@@ -82,70 +149,44 @@ func (m *DnsModule) Start() error {
 	// Reset metrics (fresh start).
 	m.metrics.Reset()
 
-	// 解析 bootstrap domain — 当 DNS 上游地址是域名时，用系统 DNS 解析出 IP。
-	// 避免 DNS 模块自身依赖 DNS 的循环依赖。
-	resolvedBootstrap := map[string]string{}
-	if len(m.config.Bootstrap) > 0 {
-		log.Printf("[dns module] bootstrap: %d domains to resolve: %v", len(m.config.Bootstrap), m.config.Bootstrap)
-		resolved := m.resolveBootstrap(m.config.Bootstrap)
-		resolvedBootstrap = resolved
-		log.Printf("[dns module] bootstrap: resolved %d/%d domains", len(resolved), len(m.config.Bootstrap))
-		for domain, ip := range resolved {
-			log.Printf("[dns module] bootstrap: %s → %s", domain, ip)
+	// Normalize default ports and TLS ServerName before bootstrap so both
+	// direct and proxied upstreams keep their canonical address/SNI.
+	for i, upstream := range m.config.Upstreams {
+		if upstream.Protocol != "https" {
+			if _, _, err := net.SplitHostPort(upstream.Addr); err != nil {
+				port := "53"
+				switch upstream.Protocol {
+				case "tcp-tls", "tls":
+					port = "853"
+				}
+				m.config.Upstreams[i].Addr = net.JoinHostPort(upstream.Addr, port)
+				log.Printf("[dns module] added default port %s to upstream %s (protocol=%s)", port, upstream.Addr, upstream.Protocol)
+			}
 		}
-		for i, upstream := range m.config.Upstreams {
-			if upstream.Bootstrap {
-				continue
-			}
-			before := upstream.Addr
-			if upstream.Protocol == "https" {
-				// the URL stays; the dialer substitutes the resolved IP
-				if u, err := url.Parse(upstream.Addr); err == nil {
-					m.config.Upstreams[i].ServerName = u.Hostname()
-				}
-				continue
-			}
-			// 从上游地址中提取主机名
-			host, port, err := net.SplitHostPort(upstream.Addr)
-			if err != nil {
-				// 格式不符合 host:port，尝试直接匹配
-				if ip, ok := resolved[upstream.Addr]; ok {
-					m.config.Upstreams[i].Addr = ip + ":53"
-					log.Printf("[dns module] bootstrap: upstream %s → %s (was %s)", upstream.ID, m.config.Upstreams[i].Addr, before)
-				} else {
-					log.Printf("[dns module] bootstrap: upstream %s addr=%s not resolved, keeping as-is", upstream.ID, upstream.Addr)
-				}
-				continue
-			}
-			if net.ParseIP(host) == nil {
+		if !upstream.Bootstrap && m.config.Upstreams[i].ServerName == "" &&
+			(upstream.Protocol == "https" || upstream.Protocol == "tcp-tls" || upstream.Protocol == "tls") {
+			if host := upstreamHostname(m.config.Upstreams[i]); host != "" && net.ParseIP(host) == nil {
 				m.config.Upstreams[i].ServerName = host
-				if ip, ok := resolved[host]; ok {
-					m.config.Upstreams[i].Addr = net.JoinHostPort(ip, port)
-					log.Printf("[dns module] bootstrap: upstream %s → %s (was %s)", upstream.ID, m.config.Upstreams[i].Addr, before)
-				} else {
-					log.Printf("[dns module] bootstrap: upstream %s host=%s not resolved, keeping as-is", upstream.ID, host)
-				}
 			}
 		}
-	} else {
-		log.Printf("[dns module] bootstrap: no domains to resolve (list is empty)")
 	}
 
-	// 为所有缺失端口的上游地址补充默认端口
-	for i, upstream := range m.config.Upstreams {
-		if upstream.Protocol == "https" {
-			continue
+	// Pre-resolve direct upstream domains within a bounded startup budget.
+	// Proxied upstream domains are excluded and resolved remotely by the proxy;
+	// direct domains that fail at boot retry lazily on demand via marked sockets.
+	bootstrapDomains := m.collectDirectBootstrapDomains()
+	resolvedBootstrap := map[string]bootstrapEntry{}
+	if len(bootstrapDomains) > 0 {
+		log.Printf("[dns module] bootstrap: %d direct domains to resolve: %v", len(bootstrapDomains), bootstrapDomains)
+		bootCtx, bootCancel := context.WithTimeout(m.ctx, 4*time.Second)
+		resolvedBootstrap = m.resolveBootstrapEntries(bootCtx, bootstrapDomains)
+		bootCancel()
+		log.Printf("[dns module] bootstrap: resolved %d/%d direct domains", len(resolvedBootstrap), len(bootstrapDomains))
+		for domain, entry := range resolvedBootstrap {
+			log.Printf("[dns module] bootstrap: %s → %s", domain, entry.ip)
 		}
-		if _, _, err := net.SplitHostPort(upstream.Addr); err != nil {
-			// 没有端口号，根据协议补充
-			port := "53"
-			switch upstream.Protocol {
-			case "tcp-tls", "tls":
-				port = "853"
-			}
-			m.config.Upstreams[i].Addr = net.JoinHostPort(upstream.Addr, port)
-			log.Printf("[dns module] added default port %s to upstream %s (protocol=%s)", port, upstream.Addr, upstream.Protocol)
-		}
+	} else {
+		log.Printf("[dns module] bootstrap: no direct domains to resolve")
 	}
 
 	// 打印最终上游列表
@@ -156,7 +197,28 @@ func (m *DnsModule) Start() error {
 
 	// Create the UpstreamManager.
 	m.upstreamMgr = NewUpstreamManager(m.config.Upstreams)
-	m.upstreamMgr.SetBootstrapIPs(resolvedBootstrap)
+	m.upstreamMgr.setBootstrapEntries(resolvedBootstrap)
+	moduleCtx := m.ctx
+	m.upstreamMgr.SetBootstrapResolver(func(ctx context.Context, host string) (string, time.Duration, error) {
+		if moduleCtx != nil {
+			select {
+			case <-moduleCtx.Done():
+				return "", 0, moduleCtx.Err()
+			default:
+			}
+			derived, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				select {
+				case <-moduleCtx.Done():
+					cancel()
+				case <-derived.Done():
+				}
+			}()
+			ctx = derived
+		}
+		return m.resolveBootstrapDomain(ctx, host)
+	})
 
 	// Set xray-core internal dispatcher (if configured before Start).
 	if m.dispatcher != nil {
@@ -254,20 +316,14 @@ func selectDefaultUpstream(config *DnsModuleConfig) string {
 	return defaultUpstream
 }
 
-// resolveBootstrap resolves a list of domain names using the system DNS.
-// Returns a map of domain → first resolved IP address.
-// This breaks the circular dependency: DNS upstream addresses that are domain names
-// need DNS resolution themselves, so we use the system resolver (/etc/resolv.conf).
-func (m *DnsModule) resolveBootstrap(domains []string) map[string]string {
-	resolved := make(map[string]string, len(domains))
+// resolveBootstrapEntries resolves a list of direct upstream domains within ctx,
+// returning TTL-bounded bootstrap entries.
+func (m *DnsModule) resolveBootstrapEntries(ctx context.Context, domains []string) map[string]bootstrapEntry {
+	resolved := make(map[string]bootstrapEntry, len(domains))
 	if len(domains) == 0 {
 		return resolved
 	}
 
-	// 收集可用的 bootstrap DNS 服务器（优先级从高到低）：
-	// 1. 配置中保存的系统 DNS（劫持发生前由 v2rayA 读取）
-	// 2. /etc/resolv.conf 实时读取
-	// 3. 硬编码的著名公共 DNS（兜底）
 	sysServers := m.collectBootstrapDns()
 	if len(sysServers) == 0 {
 		log.Printf("[dns module] warning: no DNS servers available for bootstrap resolution")
@@ -280,52 +336,131 @@ func (m *DnsModule) resolveBootstrap(domains []string) map[string]string {
 	}
 
 	for _, domain := range domains {
+		if ctx.Err() != nil {
+			log.Printf("[dns module] bootstrap startup budget reached, remaining domains will resolve lazily on demand")
+			break
+		}
+		domain = strings.TrimSpace(domain)
 		if domain == "" {
 			continue
 		}
+		key := normalizeBootstrapHost(domain)
 		if net.ParseIP(domain) != nil {
-			resolved[domain] = domain
+			resolved[key] = bootstrapEntry{ip: domain}
 			continue
 		}
-		// 对每个 DNS 服务器尝试解析
-		for _, srv := range sysServers {
-			addr := srv.String()
-			m := new(dns.Msg)
-			m.SetQuestion(dns.Fqdn(domain), dns.TypeA)
-			m.RecursionDesired = true
-
-			// Use SO_MARK=0x80 to bypass iptables DNS redirect loop.
-			// newMarkedDnsClient sets the mark on all sockets; the bootstrap
-			// client only overrides the timeout so a dead server fails fast
-			// and the next candidate is tried.
-			client := newMarkedDnsClient("udp")
-			client.Timeout = 3 * time.Second
-			client.Dialer.Timeout = 3 * time.Second
-			resp, _, err := client.Exchange(m, addr)
-			if err != nil {
-				log.Printf("[dns module] bootstrap: %s via %s failed: %v", domain, addr, err)
-				continue
-			}
-			if resp == nil || len(resp.Answer) == 0 {
-				continue
-			}
-			for _, ans := range resp.Answer {
-				if a, ok := ans.(*dns.A); ok {
-					resolved[domain] = a.A.String()
-					log.Printf("[dns module] bootstrap resolved %s → %s via %s", domain, a.A.String(), addr)
-					break
-				}
-			}
-			if _, ok := resolved[domain]; ok {
-				break // 已解析成功
-			}
+		ip, ttl, err := m.resolveBootstrapDomainWithServers(ctx, domain, sysServers)
+		if err != nil {
+			continue
 		}
-		if _, ok := resolved[domain]; !ok {
-			log.Printf("[dns module] warning: bootstrap resolution failed for %s (all system DNS exhausted)", domain)
+		now := time.Now()
+		resolved[key] = bootstrapEntry{
+			ip:         ip,
+			resolvedAt: now,
+			expiresAt:  now.Add(clampBootstrapTTL(ttl)),
 		}
 	}
 
 	return resolved
+}
+
+// resolveBootstrapDomain resolves a single direct upstream domain via the
+// module's marked/bound bootstrap DNS servers without touching the OS resolver.
+func (m *DnsModule) resolveBootstrapDomain(ctx context.Context, domain string) (string, time.Duration, error) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", 0, fmt.Errorf("empty bootstrap domain")
+	}
+	if net.ParseIP(domain) != nil {
+		return domain, 0, nil
+	}
+	sysServers := m.collectBootstrapDns()
+	if len(sysServers) == 0 {
+		return "", 0, fmt.Errorf("no DNS servers available for bootstrap resolution")
+	}
+	return m.resolveBootstrapDomainWithServers(ctx, domain, sysServers)
+}
+
+func (m *DnsModule) resolveBootstrapDomainWithServers(ctx context.Context, domain string, sysServers []netip.AddrPort) (string, time.Duration, error) {
+	var lastErr error
+	for _, srv := range sysServers {
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+		addr := srv.String()
+		ip, ttl, err := queryBootstrapServer(ctx, addr, domain)
+		if err != nil {
+			lastErr = err
+			log.Printf("[dns module] bootstrap: %s via %s failed: %v", domain, addr, err)
+			continue
+		}
+		log.Printf("[dns module] bootstrap resolved %s → %s via %s (ttl=%v)", domain, ip, addr, ttl)
+		return ip, ttl, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no A/AAAA answer found")
+	}
+	log.Printf("[dns module] warning: bootstrap resolution failed for %s (all bootstrap DNS exhausted): %v", domain, lastErr)
+	return "", 0, lastErr
+}
+
+func queryBootstrapServer(ctx context.Context, serverAddr, domain string) (string, time.Duration, error) {
+	// Use SO_MARK=0x80 (or bound egress interface on macOS/Windows) to bypass
+	// transparent-proxy DNS redirect rules, and carry our loop token so a local
+	// resolver forwarding back to v2rayA is immediately refused instead of looping.
+	query := func(qtype uint16) (string, time.Duration, error) {
+		msg := new(dns.Msg)
+		msg.SetQuestion(dns.Fqdn(domain), qtype)
+		msg.RecursionDesired = true
+		markOutgoing(msg)
+
+		qCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+
+		client := newMarkedDnsClient("udp")
+		client.Timeout = 1500 * time.Millisecond
+		client.Dialer.Timeout = 1500 * time.Millisecond
+		resp, _, err := client.ExchangeContext(qCtx, msg, serverAddr)
+		if err != nil {
+			return "", 0, err
+		}
+		if resp == nil {
+			return "", 0, fmt.Errorf("empty response")
+		}
+		if resp.Rcode != dns.RcodeSuccess {
+			return "", 0, fmt.Errorf("rcode %s", dns.RcodeToString[resp.Rcode])
+		}
+		for _, ans := range resp.Answer {
+			switch rr := ans.(type) {
+			case *dns.A:
+				if qtype == dns.TypeA && rr.A != nil && !rr.A.IsUnspecified() {
+					return rr.A.String(), time.Duration(rr.Hdr.Ttl) * time.Second, nil
+				}
+			case *dns.AAAA:
+				if qtype == dns.TypeAAAA && rr.AAAA != nil && !rr.AAAA.IsUnspecified() {
+					return rr.AAAA.String(), time.Duration(rr.Hdr.Ttl) * time.Second, nil
+				}
+			}
+		}
+		return "", 0, nil
+	}
+
+	ip, ttl, err := query(dns.TypeA)
+	if err != nil {
+		return "", 0, err
+	}
+	if ip != "" {
+		return ip, ttl, nil
+	}
+	// Fall back to AAAA for IPv6-only direct DoH/DoT hosts.
+	ip, ttl, err = query(dns.TypeAAAA)
+	if err != nil {
+		return "", 0, err
+	}
+	if ip != "" {
+		return ip, ttl, nil
+	}
+	return "", 0, fmt.Errorf("no A/AAAA record")
 }
 
 // wellKnownPublicDns 是硬编码的著名公共 DNS 服务器列表，作为 bootstrap 解析的兜底。
@@ -360,46 +495,73 @@ func (m *DnsModule) collectBootstrapDns() []netip.AddrPort {
 	var servers []netip.AddrPort
 	seen := make(map[string]bool) // 去重
 
-	addServers := func(list []string) {
+	addAddrPort := func(ap netip.AddrPort, source string) {
+		if m.isOwnAddress(ap) {
+			log.Printf("[dns module] bootstrap: skipping own address %s from %s", ap.String(), source)
+			return
+		}
+		canon := ap.String()
+		if !seen[canon] {
+			servers = append(servers, ap)
+			seen[canon] = true
+		}
+	}
+
+	addServers := func(list []string, source string) {
 		for _, s := range list {
-			if !seen[s] {
-				if ap, err := netip.ParseAddrPort(s); err == nil {
-					servers = append(servers, ap)
-					seen[s] = true
-				}
+			if ap, err := netip.ParseAddrPort(s); err == nil {
+				addAddrPort(ap, source)
 			}
 		}
 	}
 
 	// 1. 配置中保存的系统 DNS（劫持发生前由 v2rayA 读取并写入配置）
 	if len(m.config.BootstrapDns) > 0 {
-		addServers(m.config.BootstrapDns)
+		addServers(m.config.BootstrapDns, "config")
 	}
 
 	// 2. /etc/resolv.conf 实时读取（劫持可能已生效，但过滤掉自身的地址避免自引用）
-	sysDns := GetSystemDNS()
-	for _, ap := range sysDns {
-		s := ap.String()
-		// 跳过自身地址（DNS 模块的监听地址），避免自引用循环
-		if isOwnAddress(ap) {
-			log.Printf("[dns module] bootstrap: skipping own address %s from system DNS", s)
-			continue
-		}
-		if !seen[s] {
-			servers = append(servers, ap)
-			seen[s] = true
-		}
+	for _, ap := range GetSystemDNS() {
+		addAddrPort(ap, "system DNS")
 	}
 
 	// 3. 硬编码的著名公共 DNS（兜底）
 	// 即使系统 DNS 全部被劫持，也能通过公共 DNS 解析上游域名
-	addServers(wellKnownPublicDns)
+	addServers(wellKnownPublicDns, "public fallback")
 
 	return servers
 }
 
 // isOwnAddress 检查地址是否是 DNS 模块自身监听的地址。
 // 用于过滤 bootstrap 中的自引用地址，避免循环。
+func (m *DnsModule) isOwnAddress(ap netip.AddrPort) bool {
+	if m != nil && m.config != nil {
+		if matchesListenerAddr(ap, m.config.Listener.ListenAddr) {
+			return true
+		}
+		for _, extra := range m.config.Listener.ExtraListenAddrs {
+			if matchesListenerAddr(ap, extra) {
+				return true
+			}
+		}
+	}
+	return isOwnAddress(ap)
+}
+
+func matchesListenerAddr(ap netip.AddrPort, listener string) bool {
+	if listener == "" {
+		return false
+	}
+	lp, err := netip.ParseAddrPort(listener)
+	if err != nil {
+		return false
+	}
+	if lp == ap {
+		return true
+	}
+	return lp.Addr().IsUnspecified() && lp.Port() == ap.Port() && ap.Addr().IsLoopback()
+}
+
 func isOwnAddress(ap netip.AddrPort) bool {
 	if !ap.Addr().IsLoopback() && !ap.Addr().IsPrivate() {
 		return false
@@ -409,6 +571,8 @@ func isOwnAddress(ap netip.AddrPort) bool {
 		"127.0.0.1:53",
 		"127.2.0.17:53",
 		"127.0.0.1:5353",
+		"127.0.0.1:52353",
+		"[::1]:52353",
 	}
 	for _, addr := range selfAddrs {
 		if parsed, err := netip.ParseAddrPort(addr); err == nil {

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
+import { VSelect } from "vuetify/components";
 import type * as Api from "@/api";
 import { getSetting, putSubscription } from "@/api";
 import { closeAllDialogs } from "@/composables/useDialog";
@@ -91,4 +92,29 @@ test("updates subscription in place from pasted offline content", async () => {
     }),
   );
   expect(wrapper.emitted("close")).toEqual([[true]]);
+});
+
+test("explicitly sends empty userAgent when clearing saved UA back to follow global", async () => {
+  wrapper.unmount();
+  wrapper = mountWithApp(SubscriptionUpdateSource, {
+    props: {
+      subscription: { ...subscription, userAgent: "clash_meta" },
+    },
+  });
+  useAppStore().setRunning("running");
+  const selects = wrapper.findAllComponents(VSelect);
+  selects[1].vm.$emit("update:modelValue", "");
+  await flushPromises();
+  await wrapper
+    .findAll("button")
+    .find((b) => b.text() === "Replace and update")!
+    .trigger("click");
+  await flushPromises();
+  expect(putSubscription).toHaveBeenCalledWith(
+    { _type: "subscription", id: 2 },
+    expect.objectContaining({
+      address: "https://example.test/old",
+      userAgent: "",
+    }),
+  );
 });

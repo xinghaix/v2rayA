@@ -196,6 +196,12 @@ export default {
       interval: "Atualiza ao iniciar e depois no intervalo configurado.",
       intervalFailsafe:
         "Atualiza ao iniciar e no intervalo regular. Se todos os servidores da assinatura ficarem indisponíveis, repete no intervalo de falha até que um funcione.",
+      pausedDisabled:
+        "As atualizações automáticas ficam pausadas enquanto a assinatura estiver desativada; a programação salva é preservada.",
+      pausedTemporary:
+        "As atualizações automáticas ficam pausadas com Link temporário / com expiração ativo; a programação salva é preservada.",
+      pausedLocal:
+        "Atualizações automáticas não estão disponíveis para assinaturas offline locais. Informe uma URL http(s):// para reativá-las.",
     },
     allowDirectRecovery:
       "Ignorar a rota de download da assinatura durante a recuperação",

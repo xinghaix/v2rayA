@@ -293,6 +293,9 @@ type SubscriptionFetchOptions struct {
 	FetchMode string
 	// UserAgent overrides the resolved User-Agent preset or literal value.
 	UserAgent string
+	// UserAgentSet distinguishes an explicit empty UserAgent ("follow global")
+	// from an omitted field so callers can clear a saved per-subscription UA.
+	UserAgentSet bool
 	// ForceOverwrite bypasses the suspicious placeholder/cliff-drop guard.
 	ForceOverwrite bool
 	// Content supplies offline Clash YAML / Base64 / SIP008 / link lines
@@ -392,12 +395,16 @@ func PrepareSubscriptionUpdate(index int, options SubscriptionFetchOptions) (*Pr
 	if !ok {
 		return nil, common.Coded("REQUEST_IN_PROGRESS", fmt.Errorf("subscription #%d is already being updated", index+1), map[string]interface{}{"id": index + 1})
 	}
+	effectiveSubUA := subscription.UserAgent
+	if options.UserAgentSet {
+		effectiveSubUA = ""
+	}
 	return &PreparedSubscriptionUpdate{
 		Index:        index,
 		DatabaseID:   subscription.DatabaseID,
 		Address:      addr,
 		ReplaceAddr:  replaceAddr,
-		UserAgent:    subscription.UserAgent,
+		UserAgent:    effectiveSubUA,
 		ProfileTitle: subscription.ProfileTitle,
 		Options:      options,
 		release:      release,
@@ -472,8 +479,13 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 			nextBase.ProfileTitle = ""
 		}
 	}
-	if strings.TrimSpace(plan.Options.UserAgent) != "" {
+	if plan.Options.UserAgentSet {
 		nextBase.UserAgent = strings.TrimSpace(plan.Options.UserAgent)
+	} else if strings.TrimSpace(plan.Options.UserAgent) != "" {
+		nextBase.UserAgent = strings.TrimSpace(plan.Options.UserAgent)
+	}
+	if nextBase.UserAgent == "" && result.UAFallbackUsed && result.UserAgentUsed != "" && result.UserAgentUsed != configure.SubscriptionUADefault && result.UserAgentUsed != "custom" {
+		nextBase.UserAgent = result.UserAgentUsed
 	}
 	if err := storeSubscriptionUpdate(index, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
 		return nil, err

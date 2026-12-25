@@ -291,3 +291,48 @@ test("disabling a subscription preserves saved update settings and sends disable
     },
   });
 });
+
+test("disables automatic update controls with contextual help for temporary and local subscriptions", async () => {
+  wrapper = mountWithApp(Subscription, {
+    props: {
+      subscription: {
+        ...subscription,
+        updateMode: "at_interval",
+        updateIntervalMinutes: 30,
+        temporary: false,
+      },
+    },
+  });
+  const modeSelect = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("update-mode-select"))!;
+  expect(modeSelect.props("disabled")).toBe(false);
+
+  const tempSwitch = wrapper
+    .findAllComponents(VSwitch)
+    .find((s) => s.props("label") === "Temporary / expiring link")!;
+  tempSwitch.vm.$emit("update:modelValue", true);
+  await flushPromises();
+  expect(modeSelect.props("disabled")).toBe(true);
+  expect(wrapper.text()).toContain(
+    "Automatic updates are paused while Temporary / expiring link is enabled",
+  );
+
+  wrapper.unmount();
+  wrapper = mountWithApp(Subscription, {
+    props: {
+      subscription: {
+        ...subscription,
+        address: "local://offline-1",
+        isLocal: true,
+      },
+    },
+  });
+  const localModeSelect = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("update-mode-select"))!;
+  expect(localModeSelect.props("disabled")).toBe(true);
+  expect(wrapper.text()).toContain(
+    "Automatic updates are unavailable for local offline subscriptions",
+  );
+});

@@ -193,6 +193,12 @@ export default {
       interval: "시작할 때 한 번 업데이트한 뒤 설정된 주기로 업데이트합니다.",
       intervalFailsafe:
         "시작 시와 정기 주기에 업데이트합니다. 구독의 모든 서버가 사용할 수 없으면 하나가 복구될 때까지 장애 주기로 다시 시도합니다.",
+      pausedDisabled:
+        "구독이 비활성화된 동안 자동 업데이트가 일시 중지됩니다. 저장된 일정 설정은 유지됩니다.",
+      pausedTemporary:
+        "임시 / 시간 제한 구독이 켜져 있는 동안 자동 업데이트가 일시 중지됩니다. 저장된 일정 설정은 유지됩니다.",
+      pausedLocal:
+        "로컬 오프라인 구독에서는 자동 업데이트를 사용할 수 없습니다. 다시 사용하려면 http(s):// URL을 입력하세요.",
     },
     allowDirectRecovery: "장애 복구 중 구독 다운로드 경로 규칙 무시",
     recoveryRouteHelp:

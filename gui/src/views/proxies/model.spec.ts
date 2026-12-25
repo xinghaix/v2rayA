@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { defineComponent, h, nextTick } from "vue";
-import type { VueWrapper } from "@vue/test-utils";
+import { flushPromises, type VueWrapper } from "@vue/test-utils";
 import type * as Api from "@/api";
 import type * as Download from "@/lib/download";
 import type { OutboundStatus, TouchResponse, Which } from "@/api/types";
@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   getHttpLatency: vi.fn(),
   putOutboundConnections: vi.fn(),
   getSharingAddress: vi.fn(),
+  putSubscription: vi.fn(),
 }));
 const lib = vi.hoisted(() => ({ copyText: vi.fn(), saveText: vi.fn() }));
 vi.mock("@/api", async (original) => ({
@@ -415,5 +416,38 @@ describe("proxy node management", () => {
         "proxy",
       ),
     ).toEqual([]);
+  });
+
+  test("re-syncs touch when a suspicious subscription update is cancelled so backend lastError appears immediately", async () => {
+    const model = getModel();
+    model.store.setRunning("running");
+    const { ApiError } = await import("@/api/client");
+    const { closeDialog, dialogState } =
+      await import("@/composables/useDialog");
+    api.putSubscription.mockRejectedValueOnce(
+      new ApiError("http", "blocked", "subscription", {
+        status: 200,
+        body: {
+          code: "FAIL",
+          errorCode: "SUBSCRIPTION_SUSPICIOUS_UPDATE",
+          params: { oldCount: 5, newCount: 1, sampleNames: ["Expired"] },
+          data: null,
+        },
+      }),
+    );
+    const updated = structuredClone(response);
+    updated.touch.subscriptions[0].lastError = "blocked expired";
+    api.getTouch.mockResolvedValueOnce(updated);
+
+    const action = model.subscriptionAction(
+      response.touch.subscriptions[0],
+      "update",
+    );
+    await flushPromises();
+    closeDialog(dialogState.stack.at(-1)!.id, false);
+    await action;
+    await flushPromises();
+
+    expect(model.subscriptions.value[0].lastError).toBe("blocked expired");
   });
 });

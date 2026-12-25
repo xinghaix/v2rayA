@@ -44,12 +44,12 @@ func PutSubscription(ctx *gin.Context) {
 		// BypassProxy selects a direct route for this one subscription fetch.
 		// It records the user's consent to go direct; the server does not
 		// check that the proxy route is actually unavailable.
-		BypassProxy    bool   `json:"bypassProxy"`
-		FetchMode      string `json:"fetchMode"`
-		UserAgent      string `json:"userAgent"`
-		ForceOverwrite bool   `json:"forceOverwrite"`
-		Content        string `json:"content"`
-		Address        string `json:"address"`
+		BypassProxy    bool    `json:"bypassProxy"`
+		FetchMode      string  `json:"fetchMode"`
+		UserAgent      *string `json:"userAgent"`
+		ForceOverwrite bool    `json:"forceOverwrite"`
+		Content        string  `json:"content"`
+		Address        string  `json:"address"`
 	}
 	err := ctx.ShouldBindJSON(&data)
 	index := data.ID - 1
@@ -58,10 +58,16 @@ func PutSubscription(ctx *gin.Context) {
 		return
 	}
 
+	ua := ""
+	uaSet := data.UserAgent != nil
+	if uaSet {
+		ua = *data.UserAgent
+	}
 	opts := service.SubscriptionFetchOptions{
 		BypassProxy:    data.BypassProxy,
 		FetchMode:      data.FetchMode,
-		UserAgent:      data.UserAgent,
+		UserAgent:      ua,
+		UserAgentSet:   uaSet,
 		ForceOverwrite: data.ForceOverwrite,
 		Content:        data.Content,
 		Address:        data.Address,

@@ -675,7 +675,11 @@ export function useProxies() {
         const res = await updateWithGuard(whichOf(subscription), {
           bypassProxy,
         });
-        if (!res) return;
+        if (!res) {
+          setSubscriptionError(subscription.id, "");
+          await nodes.sync().catch(() => {});
+          return;
+        }
         nodes.apply(res);
         setSubscriptionError(subscription.id, "");
         notify.success(
@@ -687,16 +691,13 @@ export function useProxies() {
     if (action === "replace") {
       if (subscription.disabled) return;
       await runForSubscription(subscription.id, async () => {
-        if (
-          !(await open<boolean>(
-            SubscriptionUpdateSourceDialog,
-            { subscription },
-            { width: 520 },
-          ).result)
-        )
-          return;
-        setSubscriptionError(subscription.id, "");
-        await sync();
+        const updated = await open<boolean>(
+          SubscriptionUpdateSourceDialog,
+          { subscription },
+          { width: 520 },
+        ).result;
+        if (updated) setSubscriptionError(subscription.id, "");
+        await sync().catch(() => {});
       });
       return;
     }

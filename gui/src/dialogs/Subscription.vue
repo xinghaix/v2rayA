@@ -56,6 +56,9 @@ const uaItems = computed(() => subscriptionUserAgentItems(t, true));
 const isLocalAddress = computed(() =>
   form.address.trim().toLowerCase().startsWith("local://"),
 );
+const autoUpdatePaused = computed(
+  () => form.disabled || form.temporary || isLocalAddress.value,
+);
 const needsRegularInterval = computed(
   () =>
     form.updateMode === "at_interval" ||
@@ -65,6 +68,9 @@ const needsFailureInterval = computed(
   () => form.updateMode === "interval_failsafe",
 );
 const updateModeHelp = computed(() => {
+  if (form.disabled) return t("subscription.updateModeHelp.pausedDisabled");
+  if (isLocalAddress.value) return t("subscription.updateModeHelp.pausedLocal");
+  if (form.temporary) return t("subscription.updateModeHelp.pausedTemporary");
   switch (form.updateMode) {
     case "on_start":
       return t("subscription.updateModeHelp.onStart");
@@ -166,6 +172,7 @@ async function save() {
         </v-sheet>
         <v-textarea
           v-model="form.address"
+          :class="{ 'mb-3': isLocalAddress }"
           :label="t('subscription.subscription')"
           :hint="
             isLocalAddress ? t('subscription.localAddressHint') : undefined
@@ -196,7 +203,7 @@ async function save() {
           class="update-mode-select"
           :items="updateModes"
           :label="t('subscription.updateMode')"
-          :disabled="form.disabled"
+          :disabled="autoUpdatePaused"
         />
         <p class="md3-body-large mb-4">
           {{ updateModeHelp }}
@@ -211,7 +218,7 @@ async function save() {
             :label="t('subscription.updateIntervalMinutes')"
             :rules="[intervalRule(1)]"
             :hint="t('subscription.regularHelp')"
-            :disabled="form.disabled"
+            :disabled="autoUpdatePaused"
             persistent-hint
           />
         </div>
@@ -225,7 +232,7 @@ async function save() {
             :label="t('subscription.failureIntervalMinutes')"
             :rules="[intervalRule(1)]"
             :hint="t('subscription.failureHelp')"
-            :disabled="form.disabled"
+            :disabled="autoUpdatePaused"
             persistent-hint
           />
         </div>
@@ -233,7 +240,7 @@ async function save() {
           <v-switch
             v-model="form.allowDirectRecovery"
             :label="t('subscription.allowDirectRecovery')"
-            :disabled="form.disabled"
+            :disabled="autoUpdatePaused"
             hide-details
           />
           <p class="md3-body-small text-medium-emphasis mb-4">

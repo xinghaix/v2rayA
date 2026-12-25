@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS subscription_snapshots (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_subscription_snapshots_sub_id ON subscription_snapshots(sub_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS subscription_runtime_status (
+    sub_id INTEGER PRIMARY KEY,
+    last_error TEXT NOT NULL DEFAULT '',
+    last_error_at TEXT NOT NULL DEFAULT ''
+);
 `
 
 // InitSchema creates all tables if they don't exist
@@ -146,6 +152,11 @@ CREATE TABLE IF NOT EXISTS subscription_snapshots (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_subscription_snapshots_sub_id ON subscription_snapshots(sub_id, id DESC);
+CREATE TABLE IF NOT EXISTS subscription_runtime_status (
+    sub_id INTEGER PRIMARY KEY,
+    last_error TEXT NOT NULL DEFAULT '',
+    last_error_at TEXT NOT NULL DEFAULT ''
+);
 `); err != nil {
 		return err
 	}

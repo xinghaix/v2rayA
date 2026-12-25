@@ -418,6 +418,7 @@ export function useDashboard() {
     id: number,
     bypassProxy = false,
     silentError = false,
+    syncOnFailure = true,
   ): Promise<"ok" | "cancelled" | "failed"> {
     markSubscriptionUpdating(id, true);
     try {
@@ -425,7 +426,14 @@ export function useDashboard() {
         { _type: "subscription", id },
         bypassProxy ? { bypassProxy: true } : {},
       );
-      if (!res) return "cancelled";
+      if (!res) {
+        if (syncOnFailure) {
+          await getTouch()
+            .then(apply)
+            .catch(() => {});
+        }
+        return "cancelled";
+      }
       apply(res);
       measured.value.clear();
       if (
@@ -441,6 +449,11 @@ export function useDashboard() {
       return "ok";
     } catch (err) {
       if (!silentError) notify.warning(errorText(err));
+      if (syncOnFailure) {
+        await getTouch()
+          .then(apply)
+          .catch(() => {});
+      }
       return "failed";
     } finally {
       markSubscriptionUpdating(id, false);
@@ -538,12 +551,13 @@ export function useDashboard() {
       }
       if (action === "replace") {
         if (subscription.disabled) return;
-        const updated = await openDialog<boolean>(
+        await openDialog<boolean>(
           SubscriptionUpdateSourceDialog,
           { subscription },
           { width: 520 },
         ).result;
-        if (!updated) return;
+        apply(await getTouch());
+        return;
       }
       if (action === "rollback") {
         if (subscription.disabled) return;
@@ -611,9 +625,21 @@ export function useDashboard() {
       const bypassProxy = await subscriptionBypass(true);
       if (bypassProxy === null) return;
       let failCount = 0;
+      let cancelCount = 0;
       for (const { id } of eligible) {
-        const outcome = await refreshSubscription(id, bypassProxy, false);
+        const outcome = await refreshSubscription(
+          id,
+          bypassProxy,
+          false,
+          false,
+        );
         if (outcome === "failed") failCount++;
+        if (outcome === "cancelled") cancelCount++;
+      }
+      if (failCount > 0 || cancelCount > 0) {
+        await getTouch()
+          .then(apply)
+          .catch(() => {});
       }
       if (failCount === 0 && skipped > 0) {
         notify.info(t("subscription.updateAllSkipped", { count: skipped }));

@@ -376,3 +376,61 @@ func TestAutomationSkipsTemporaryAndBacksOffOnExpiry(t *testing.T) {
 		t.Fatalf("expected >=15m expiry backoff after 403, got %v", next.Sub(now))
 	}
 }
+
+func TestSubscriptionUpdateClearsSavedUAAndPersists403Fallback(t *testing.T) {
+	old := resetSubscription(t)
+	setting := configure.GetSettingNotNil()
+	setting.ProxyModeWhenSubscribe = configure.ProxyModeDirect
+	setting.SubscriptionUserAgent = ""
+	setting.SubscriptionAutoRetryUA = true
+	if err := configure.SetSetting(setting); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenUAs []string
+	var rejectDefault atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUAs = append(seenUAs, r.UserAgent())
+		if rejectDefault.Load() && strings.Contains(strings.ToLower(r.UserAgent()), "v2raya") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprint(w, base64.StdEncoding.EncodeToString([]byte("http-proxy://127.0.0.1:10001#node-1\nhttp-proxy://127.0.0.1:10002#node-2")))
+	}))
+	defer srv.Close()
+
+	origDirect := directSubscriptionClient
+	directSubscriptionClient = func() *http.Client { return srv.Client() }
+	t.Cleanup(func() { directSubscriptionClient = origDirect })
+
+	old.Address = srv.URL
+	old.UserAgent = configure.SubscriptionUAClashMeta
+	if err := configure.SetSubscription(0, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit empty UserAgentSet clears saved clash_meta back to global default UA.
+	if _, err := UpdateSubscriptionDetailed(0, false, SubscriptionFetchOptions{
+		UserAgent:    "",
+		UserAgentSet: true,
+	}); err != nil {
+		t.Fatalf("update clearing UA failed: %v", err)
+	}
+	if got := configure.GetSubscription(0).UserAgent; got != "" {
+		t.Fatalf("saved UserAgent = %q, want empty", got)
+	}
+	if len(seenUAs) != 1 || !strings.Contains(seenUAs[0], "v2rayA/") {
+		t.Fatalf("expected global default UA after clearing, got %v", seenUAs)
+	}
+
+	// Existing subscription with empty UA hitting 403 must persist working clash_meta preset.
+	seenUAs = nil
+	rejectDefault.Store(true)
+	res, err := UpdateSubscriptionDetailed(0, false, SubscriptionFetchOptions{})
+	if err != nil {
+		t.Fatalf("403 fallback on update failed: %v", err)
+	}
+	if !res.UAFallbackUsed || configure.GetSubscription(0).UserAgent != configure.SubscriptionUAClashMeta {
+		t.Fatalf("expected persisted clash_meta after 403 fallback, res=%+v savedUA=%q", res, configure.GetSubscription(0).UserAgent)
+	}
+}

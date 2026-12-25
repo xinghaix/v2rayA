@@ -69,13 +69,30 @@ func TestSubscriptionMetadataPersistenceAndSnapshotCleanup(t *testing.T) {
 	if err := SaveSubscriptionSnapshot(sub, 3); err != nil {
 		t.Fatal(err)
 	}
+	SetSubscriptionRuntimeError(sub.DatabaseID, "403 Forbidden")
 	if counts := CountSubscriptionSnapshotsBySubID(); counts[sub.DatabaseID] != 1 {
 		t.Fatalf("snapshot count = %d, want 1", counts[sub.DatabaseID])
 	}
+
+	// Reopening the SQLite DB must preserve runtime error status across restarts.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Open(); err != nil {
+		t.Fatal(err)
+	}
+	rtErr, ok := GetSubscriptionRuntimeError(sub.DatabaseID)
+	if !ok || rtErr.Message != "403 Forbidden" || rtErr.At == "" {
+		t.Fatalf("runtime error did not persist across restart: ok=%v err=%+v", ok, rtErr)
+	}
+
 	if err := RemoveSubscriptions([]int{0}); err != nil {
 		t.Fatal(err)
 	}
 	if counts := CountSubscriptionSnapshotsBySubID(); counts[sub.DatabaseID] != 0 {
 		t.Fatalf("snapshots leaked after subscription deletion: %+v", counts)
+	}
+	if _, ok := GetSubscriptionRuntimeError(sub.DatabaseID); ok {
+		t.Fatal("runtime error leaked after subscription deletion")
 	}
 }

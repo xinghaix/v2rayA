@@ -243,6 +243,22 @@ async function announceVersion() {
     });
 }
 
+let catalogSyncTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleCatalogSync() {
+  if (
+    store.view !== "dashboard" &&
+    store.view !== "proxies" &&
+    store.view !== "subscriptions"
+  ) {
+    return;
+  }
+  if (catalogSyncTimer !== undefined) return;
+  catalogSyncTimer = setTimeout(() => {
+    catalogSyncTimer = undefined;
+    void pageRef.value?.sync?.();
+  }, 300);
+}
+
 function onMessage(msg: WsMessage) {
   if (msg.type === "observatory") {
     const { body } = msg as ObservatoryMessage;
@@ -258,11 +274,19 @@ function onMessage(msg: WsMessage) {
       paused ? "paused" : body.running ? "running" : "stopped",
       paused,
     );
+  } else if (msg.type === "catalog_changed") {
+    scheduleCatalogSync();
   }
 }
 
 async function startSession() {
-  onSessionTeardown(() => traffic.reset());
+  onSessionTeardown(() => {
+    traffic.reset();
+    if (catalogSyncTimer !== undefined) {
+      clearTimeout(catalogSyncTimer);
+      catalogSyncTimer = undefined;
+    }
+  });
   sessionSerial.value++;
   applyTitle();
   if (!store.loggedIn) {

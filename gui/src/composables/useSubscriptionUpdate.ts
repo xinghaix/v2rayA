@@ -37,7 +37,7 @@ export function formatSubscriptionFetchMessage(
 function invokePutSubscription(which: Which, options: PutSubscriptionOptions) {
   const hasExtended = Boolean(
     options.fetchMode ||
-    options.userAgent ||
+    options.userAgent !== undefined ||
     options.forceOverwrite ||
     options.content ||
     options.address,

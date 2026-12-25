@@ -189,6 +189,12 @@ export default {
       interval: "启动时更新一次，之后按设定的间隔更新。",
       intervalFailsafe:
         "启动时及按固定间隔更新。如果该订阅的所有服务器都不可用，则按故障间隔重试，直到至少一个恢复可用。",
+      pausedDisabled:
+        "订阅已禁用，后台自动更新已暂停（原有定时配置会保留）。",
+      pausedTemporary:
+        "已开启「临时 / 限时订阅保护」，后台自动更新已暂停（原有定时配置会保留）。",
+      pausedLocal:
+        "本地离线订阅不会执行后台自动更新；填写 http(s):// 地址后可恢复。",
     },
     allowDirectRecovery: "故障恢复时忽略订阅下载路由规则",
     recoveryRouteHelp:

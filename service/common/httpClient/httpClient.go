@@ -42,7 +42,7 @@ func GetHttpClientAutomatically() (c *http.Client) {
 		if err != nil {
 			return http.DefaultClient
 		}
-	case configure.ProxyModeProxy:
+	case configure.ProxyModeProxy, configure.ProxyModeAutoProxy:
 		c, err = GetHttpClientWithv2rayAProxy()
 		if err != nil {
 			return http.DefaultClient

@@ -87,7 +87,7 @@ export const putSubscription = (
   const data: Record<string, unknown> = { ...which };
   if (opts.bypassProxy) data.bypassProxy = true;
   if (opts.fetchMode) data.fetchMode = opts.fetchMode;
-  if (opts.userAgent) data.userAgent = opts.userAgent;
+  if (opts.userAgent !== undefined) data.userAgent = opts.userAgent;
   if (opts.forceOverwrite) data.forceOverwrite = true;
   if (opts.content) data.content = opts.content;
   if (opts.address) data.address = opts.address;

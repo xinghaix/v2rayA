@@ -1,7 +1,6 @@
 package configure
 
 import (
-	"sync"
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
@@ -109,40 +108,40 @@ type SubscriptionRuntimeError struct {
 	At      string
 }
 
-var (
-	subRuntimeErrMu sync.RWMutex
-	subRuntimeErrs  = map[int64]SubscriptionRuntimeError{}
-)
-
-// SetSubscriptionRuntimeError records the latest fetch/update warning in memory
-// without mutating stored subscription rows.
+// SetSubscriptionRuntimeError persists the latest fetch/update warning in a
+// dedicated runtime status table so it survives restarts without mutating the
+// stored subscription row itself.
 func SetSubscriptionRuntimeError(databaseID int64, message string) {
 	if databaseID <= 0 || message == "" {
 		return
 	}
-	subRuntimeErrMu.Lock()
-	subRuntimeErrs[databaseID] = SubscriptionRuntimeError{
-		Message: message,
-		At:      time.Now().Format(time.RFC3339),
-	}
-	subRuntimeErrMu.Unlock()
+	_ = db.SetSubscriptionRuntimeStatus(databaseID, message, time.Now().Format(time.RFC3339))
 }
 
 func ClearSubscriptionRuntimeError(databaseID int64) {
 	if databaseID <= 0 {
 		return
 	}
-	subRuntimeErrMu.Lock()
-	delete(subRuntimeErrs, databaseID)
-	subRuntimeErrMu.Unlock()
+	_ = db.ClearSubscriptionRuntimeStatus(databaseID)
+}
+
+func ListSubscriptionRuntimeErrors() map[int64]SubscriptionRuntimeError {
+	rows, err := db.ListSubscriptionRuntimeStatuses()
+	if err != nil {
+		return nil
+	}
+	out := make(map[int64]SubscriptionRuntimeError, len(rows))
+	for id, pair := range rows {
+		out[id] = SubscriptionRuntimeError{Message: pair[0], At: pair[1]}
+	}
+	return out
 }
 
 func GetSubscriptionRuntimeError(databaseID int64) (SubscriptionRuntimeError, bool) {
 	if databaseID <= 0 {
 		return SubscriptionRuntimeError{}, false
 	}
-	subRuntimeErrMu.RLock()
-	st, ok := subRuntimeErrs[databaseID]
-	subRuntimeErrMu.RUnlock()
+	all := ListSubscriptionRuntimeErrors()
+	st, ok := all[databaseID]
 	return st, ok
 }

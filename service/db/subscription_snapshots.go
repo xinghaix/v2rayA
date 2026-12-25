@@ -117,3 +117,44 @@ func CountSubscriptionSnapshotsBySubID() (map[int64]int, error) {
 	}
 	return counts, rows.Err()
 }
+
+func SetSubscriptionRuntimeStatus(subID int64, lastError, lastErrorAt string) error {
+	if subID <= 0 {
+		return nil
+	}
+	_, err := GetDB().Exec(
+		`INSERT INTO subscription_runtime_status (sub_id, last_error, last_error_at)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(sub_id) DO UPDATE SET last_error = excluded.last_error, last_error_at = excluded.last_error_at`,
+		subID, lastError, lastErrorAt,
+	)
+	return err
+}
+
+func ClearSubscriptionRuntimeStatus(subID int64) error {
+	if subID <= 0 {
+		return nil
+	}
+	_, err := GetDB().Exec(`DELETE FROM subscription_runtime_status WHERE sub_id = ?`, subID)
+	return err
+}
+
+func ListSubscriptionRuntimeStatuses() (map[int64][2]string, error) {
+	rows, err := GetDB().Query(`SELECT sub_id, last_error, last_error_at FROM subscription_runtime_status`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64][2]string)
+	for rows.Next() {
+		var subID int64
+		var msg, at string
+		if err := rows.Scan(&subID, &msg, &at); err != nil {
+			return nil, err
+		}
+		if msg != "" {
+			out[subID] = [2]string{msg, at}
+		}
+	}
+	return out, rows.Err()
+}

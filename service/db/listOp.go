@@ -445,6 +445,10 @@ func subscriptionsRemove(db execer, indexes []int) error {
 		if err != nil {
 			return err
 		}
+		_, err = db.Exec("DELETE FROM subscription_runtime_status WHERE sub_id = ?", subID)
+		if err != nil {
+			return err
+		}
 		_, err = db.Exec("DELETE FROM subscriptions WHERE id = ?", subID)
 		if err != nil {
 			return err

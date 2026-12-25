@@ -288,6 +288,7 @@ func (a *automation) process(ctx context.Context, sub *configure.SubscriptionRaw
 	if err != nil {
 		log.Warn("[Subscriptions] Update %d failed; saved candidates retained: %v", sub.DatabaseID, err)
 		configure.SetSubscriptionRuntimeError(sub.DatabaseID, err.Error())
+		v2ray.ApiFeed.ProductMessage("catalog_changed", nil)
 		if isAuthOrExpiryError(err) {
 			state.authGuardFailures++
 			shift := min(state.authGuardFailures-1, 7)

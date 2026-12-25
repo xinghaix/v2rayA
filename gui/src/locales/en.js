@@ -196,6 +196,12 @@ export default {
       interval: "Updates on startup and then at the configured interval.",
       intervalFailsafe:
         "Updates on startup and at the regular interval. If every server becomes unavailable, retries at the failure interval until one works.",
+      pausedDisabled:
+        "Automatic updates are paused while this subscription is disabled. Saved schedule settings are preserved.",
+      pausedTemporary:
+        "Automatic updates are paused while Temporary / expiring link is enabled. Saved schedule settings are preserved.",
+      pausedLocal:
+        "Automatic updates are unavailable for local offline subscriptions. Enter an http(s):// URL to re-enable them.",
     },
     allowDirectRecovery: "Ignore subscription download routing during recovery",
     recoveryRouteHelp:

@@ -86,6 +86,7 @@ func GenerateTouch() (t Touch) {
 	t.Servers = serverRawsToServers(servers)
 	subscriptions := configure.GetSubscriptions()
 	snapshotCounts := configure.CountSubscriptionSnapshotsBySubID()
+	runtimeErrors := configure.ListSubscriptionRuntimeErrors()
 	t.Subscriptions = make([]Subscription, len(subscriptions))
 	for i, v := range subscriptions {
 		updateMode := v.UpdateMode
@@ -113,7 +114,7 @@ func GenerateTouch() (t Touch) {
 		userAgent := v.UserAgent
 		temporary := v.Temporary
 		disabled := v.Disabled
-		rtErr, _ := configure.GetSubscriptionRuntimeError(v.DatabaseID)
+		rtErr := runtimeErrors[v.DatabaseID]
 		t.Subscriptions[i] = Subscription{
 			NodeDns:                v.NodeDns,
 			Remarks:                v.Remarks,

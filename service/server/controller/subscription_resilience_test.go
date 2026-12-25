@@ -130,7 +130,26 @@ func TestSubscriptionOfflineImportSnapshotsRollbackAndSettingValidation(t *testi
 		t.Fatalf("expected 5 restored servers, got %d", got)
 	}
 
-	// 5. PUT /api/setting rejects invalid UA with control characters
+	// 5. PUT /api/subscription with explicit empty userAgent clears a saved per-sub UA
+	sub := configure.GetSubscription(0)
+	sub.UserAgent = configure.SubscriptionUAClashMeta
+	if err := configure.SetSubscription(0, sub); err != nil {
+		t.Fatal(err)
+	}
+	_, resp = doJSONReq(t, r, http.MethodPut, "/api/subscription", map[string]any{
+		"_type":     "subscription",
+		"id":        1,
+		"content":   yamlV1,
+		"userAgent": "",
+	})
+	if resp["code"] != "SUCCESS" {
+		t.Fatalf("clearing userAgent via PUT /api/subscription failed: %+v", resp)
+	}
+	if got := configure.GetSubscription(0).UserAgent; got != "" {
+		t.Fatalf("expected cleared userAgent, got %q", got)
+	}
+
+	// 6. PUT /api/setting rejects invalid UA with control characters
 	code, resp := doJSONReq(t, r, http.MethodPut, "/api/setting", map[string]any{
 		"subscriptionUserAgent": "bad\r\nInjected: 1",
 	})

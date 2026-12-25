@@ -292,6 +292,71 @@ func TestVlessRawTransportIsTCP(t *testing.T) {
 	}
 }
 
+func TestV2RayConfigurationRejectsUnsupportedTransportAndSecurity(t *testing.T) {
+	unsupported := []struct {
+		name string
+		link string
+		want string
+	}{
+		{
+			name: "vless reality over ws",
+			link: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#ws-reality",
+			want: "reality",
+		},
+		{
+			name: "vless reality over mkcp",
+			link: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=kcp&security=reality&sni=example.com&pbk=key&fp=chrome#kcp-reality",
+			want: "reality",
+		},
+		{
+			name: "vless legacy xtls",
+			link: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=tcp&security=xtls&sni=example.com#xtls",
+			want: "xtls",
+		},
+		{
+			name: "vless removed h2 transport",
+			link: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=h2&security=tls&sni=example.com#h2",
+			want: "unsupported",
+		},
+		{
+			name: "vless removed quic transport",
+			link: "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=quic&security=tls&sni=example.com#quic",
+			want: "unsupported",
+		},
+	}
+	for _, tc := range unsupported {
+		t.Run(tc.name, func(t *testing.T) {
+			obj, err := NewFromLink("vless", tc.link)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			_, err = obj.Configuration(PriorInfo{Tag: "proxy"})
+			if err == nil {
+				t.Fatalf("expected Configuration error for %s, got nil", tc.name)
+			}
+			low := strings.ToLower(err.Error())
+			if !strings.Contains(low, "unsupported") || !strings.Contains(low, tc.want) {
+				t.Fatalf("err = %q, want unsupported + %q", err.Error(), tc.want)
+			}
+		})
+	}
+
+	supported := []string{
+		"vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=tcp&security=reality&sni=example.com&pbk=key&fp=chrome#tcp-reality",
+		"vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=xhttp&security=reality&sni=example.com&pbk=key&fp=chrome#xhttp-reality",
+		"vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=grpc&security=reality&sni=example.com&pbk=key&fp=chrome#grpc-reality",
+	}
+	for _, link := range supported {
+		obj, err := NewFromLink("vless", link)
+		if err != nil {
+			t.Fatalf("parse %s: %v", link, err)
+		}
+		if _, err := obj.Configuration(PriorInfo{Tag: "proxy"}); err != nil {
+			t.Fatalf("expected valid reality config for %s, got %v", link, err)
+		}
+	}
+}
+
 func TestVlessEncryptionAndPqvReachConfigAndRoundTrip(t *testing.T) {
 	enc := "mlkem768x25519plus.native.0rtt.AAAA"
 	link := "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=tcp&security=reality&sni=example.com&pbk=key&pqv=VERIFY&fp=chrome&encryption=" + enc + "#n"

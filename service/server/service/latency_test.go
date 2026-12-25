@@ -79,16 +79,32 @@ func TestHttpLatencyDropsSubscriptions(t *testing.T) {
 
 func TestAutoSelectMembersKeepsGroupAndSkipsUnsupported(t *testing.T) {
 	existing := []*configure.NodeRef{{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"}}
+	badRealityWS, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=ws&security=reality&sni=example.com&pbk=key&fp=chrome#bad-ws-reality")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badH2, err := serverObj.NewFromLink("vless", "vless://b831381d-6324-4d53-ad4f-8cda48b30811@1.2.3.4:443?type=h2&security=tls&sni=example.com#bad-h2")
+	if err != nil {
+		t.Fatal(err)
+	}
 	sub := &configure.SubscriptionRaw{Servers: []configure.ServerRaw{
 		{ServerObj: &serverObj.SOCKS{Server: "127.0.0.1", Port: 1080, Protocol: "socks5", Name: "first"}},
 		{},
-		{ServerObj: &serverObj.SOCKS{Server: "127.0.0.1", Port: 1081, Protocol: "socks5", Name: "third"}},
+		{ServerObj: badRealityWS},
+		{ServerObj: badH2},
+		{ServerObj: &serverObj.SOCKS{Server: "127.0.0.1", Port: 1081, Protocol: "socks5", Name: "fifth"}},
 	}}
+	if ok, err := isSupportedObj(badRealityWS); ok || err == nil {
+		t.Fatalf("expected badRealityWS unsupported, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := isSupportedObj(badH2); ok || err == nil {
+		t.Fatalf("expected badH2 unsupported, got ok=%v err=%v", ok, err)
+	}
 	got := autoSelectMembers(4, sub, existing)
 	want := []configure.NodeRef{
 		{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"},
 		{TYPE: configure.SubscriptionServerType, ID: 1, Sub: 4, Outbound: "proxy"},
-		{TYPE: configure.SubscriptionServerType, ID: 3, Sub: 4, Outbound: "proxy"},
+		{TYPE: configure.SubscriptionServerType, ID: 5, Sub: 4, Outbound: "proxy"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %+v, want %+v", got, want)

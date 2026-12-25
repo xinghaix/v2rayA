@@ -72,7 +72,9 @@ func NewProcess(tmpl *Template,
 		// the func UpdateV2RayConfig should be invoked and tag2WhichIndex will be regenerated.
 		tag2WhichIndex := make(map[string]int)
 		for i, tag := range tmpl.OutboundTags {
-			tag2WhichIndex[tag] = i
+			if tag != "" {
+				tag2WhichIndex[tag] = i
+			}
 		}
 		process.tag2WhichIndex = tag2WhichIndex
 	}

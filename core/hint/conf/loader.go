@@ -14,6 +14,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"strings"
 
 	obscmd "github.com/v2rayA/v2raya-core/hint/app/observatory/command"
 	multiobs "github.com/v2rayA/v2raya-core/hint/app/observatory/multiobservatory"
@@ -267,74 +269,48 @@ func buildCustomInbounds(customs []customInboundJSON) ([]*xray_core.InboundHandl
 	return result, nil
 }
 
-// appendCustom adds the stripped descriptors to a built core config.
-func appendCustom(coreConfig *xray_core.Config, custom *customConfig) error {
-	if custom.empty() {
-		return nil
+// buildCustomOutbound converts one stripped custom outbound JSON descriptor
+// into an xray OutboundHandlerConfig proto message.
+func buildCustomOutbound(c customOutboundJSON) (*xray_core.OutboundHandlerConfig, error) {
+	senderSettings, err := buildCustomSenderSettings(c.StreamSettings)
+	if err != nil {
+		return nil, errors.New("invalid stream settings for tag ", c.Tag).Base(err)
 	}
-	if len(custom.outbounds) > 0 {
-		customOutbounds, err := buildCustomOutbounds(custom.outbounds)
-		if err != nil {
-			return err
-		}
-		coreConfig.Outbound = append(coreConfig.Outbound, customOutbounds...)
-	}
-	if len(custom.inbounds) > 0 {
-		customInbounds, err := buildCustomInbounds(custom.inbounds)
-		if err != nil {
-			return err
-		}
-		coreConfig.Inbound = append(coreConfig.Inbound, customInbounds...)
-	}
-	return nil
-}
 
-// buildCustomOutbounds converts stripped custom outbound JSON descriptors into
-// xray OutboundHandlerConfig proto messages ready to append to coreConfig.Outbound.
-func buildCustomOutbounds(customs []customOutboundJSON) ([]*xray_core.OutboundHandlerConfig, error) {
-	result := make([]*xray_core.OutboundHandlerConfig, 0, len(customs))
-	for _, c := range customs {
-		senderSettings, err := buildCustomSenderSettings(c.StreamSettings)
-		if err != nil {
-			return nil, errors.New("invalid stream settings for tag ", c.Tag).Base(err)
+	var proxySettings *serial.TypedMessage
+	switch c.Protocol {
+	case "anytls":
+		var cfg hint_anytls.ClientConfig
+		if c.Settings != nil {
+			if err := json.Unmarshal(c.Settings, &cfg); err != nil {
+				return nil, errors.New("invalid anytls settings for tag ", c.Tag).Base(err)
+			}
 		}
-
-		var proxySettings *serial.TypedMessage
-		switch c.Protocol {
-		case "anytls":
-			var cfg hint_anytls.ClientConfig
-			if c.Settings != nil {
-				if err := json.Unmarshal(c.Settings, &cfg); err != nil {
-					return nil, errors.New("invalid anytls settings for tag ", c.Tag).Base(err)
-				}
+		proxySettings = serial.ToTypedMessage(&cfg)
+	case "juicity":
+		var cfg hint_juicity.ClientConfig
+		if c.Settings != nil {
+			if err := json.Unmarshal(c.Settings, &cfg); err != nil {
+				return nil, errors.New("invalid juicity settings for tag ", c.Tag).Base(err)
 			}
-			proxySettings = serial.ToTypedMessage(&cfg)
-		case "juicity":
-			var cfg hint_juicity.ClientConfig
-			if c.Settings != nil {
-				if err := json.Unmarshal(c.Settings, &cfg); err != nil {
-					return nil, errors.New("invalid juicity settings for tag ", c.Tag).Base(err)
-				}
-			}
-			proxySettings = serial.ToTypedMessage(&cfg)
-		case "tuic":
-			var cfg hint_tuic.ClientConfig
-			if c.Settings != nil {
-				if err := json.Unmarshal(c.Settings, &cfg); err != nil {
-					return nil, errors.New("invalid tuic settings for tag ", c.Tag).Base(err)
-				}
-			}
-			proxySettings = serial.ToTypedMessage(&cfg)
-		default:
-			continue
 		}
-		result = append(result, &xray_core.OutboundHandlerConfig{
-			Tag:            c.Tag,
-			SenderSettings: senderSettings,
-			ProxySettings:  proxySettings,
-		})
+		proxySettings = serial.ToTypedMessage(&cfg)
+	case "tuic":
+		var cfg hint_tuic.ClientConfig
+		if c.Settings != nil {
+			if err := json.Unmarshal(c.Settings, &cfg); err != nil {
+				return nil, errors.New("invalid tuic settings for tag ", c.Tag).Base(err)
+			}
+		}
+		proxySettings = serial.ToTypedMessage(&cfg)
+	default:
+		return nil, errors.New("unknown custom outbound protocol ", c.Protocol)
 	}
-	return result, nil
+	return &xray_core.OutboundHandlerConfig{
+		Tag:            c.Tag,
+		SenderSettings: senderSettings,
+		ProxySettings:  proxySettings,
+	}, nil
 }
 
 func buildCustomSenderSettings(streamSettings json.RawMessage) (*serial.TypedMessage, error) {
@@ -375,10 +351,10 @@ func buildCustomSenderSettings(streamSettings json.RawMessage) (*serial.TypedMes
 }
 
 // injectMultiObservatory appends the multiobservatory.Config TypedMessage to coreConfig.App.
-func injectMultiObservatory(coreConfig *xray_core.Config, mo *multiObsJSON) {
+func injectMultiObservatory(coreConfig *xray_core.Config, mo *multiObsJSON, skipped map[string]bool) {
 	cfg := &multiobs.Config{}
 	for _, e := range mo.Observers {
-		observer := normalizeObserverConfig(e)
+		observer := normalizeObserverConfig(e, skipped)
 		if observer == nil {
 			continue
 		}
@@ -392,13 +368,17 @@ func injectMultiObservatory(coreConfig *xray_core.Config, mo *multiObsJSON) {
 
 // injectBurstObservatoryAsMulti adapts v5 burstObservatory to a single-group MultiObservatory.
 // This keeps v2rayA's per-tag API path working: unknown tag requests fall back to aggregated result.
-func injectBurstObservatoryAsMulti(coreConfig *xray_core.Config, burst *burstObsJSON) {
-	if burst == nil || len(burst.SubjectSelector) == 0 {
+func injectBurstObservatoryAsMulti(coreConfig *xray_core.Config, burst *burstObsJSON, skipped map[string]bool) {
+	if burst == nil {
+		return
+	}
+	selectors := filterExactTags(burst.SubjectSelector, skipped)
+	if len(selectors) == 0 {
 		return
 	}
 	observer := &multiobs.ObserverConfig{
 		Tag:             "_burst_global",
-		SubjectSelector: burst.SubjectSelector,
+		SubjectSelector: selectors,
 	}
 	if burst.PingConfig != nil {
 		observer.ProbeUrl = burst.PingConfig.Destination
@@ -409,7 +389,7 @@ func injectBurstObservatoryAsMulti(coreConfig *xray_core.Config, burst *burstObs
 }
 
 // normalizeObserverConfig converts legacy + v5 observatory JSON into one runtime observer config.
-func normalizeObserverConfig(e multiObsEntryJSON) *multiobs.ObserverConfig {
+func normalizeObserverConfig(e multiObsEntryJSON, skipped map[string]bool) *multiobs.ObserverConfig {
 	subjectSelector := e.SubjectSelector
 	probeURL := e.ProbeURL
 	probeInterval := e.ProbeInterval
@@ -448,6 +428,7 @@ func normalizeObserverConfig(e multiObsEntryJSON) *multiobs.ObserverConfig {
 		}
 	}
 
+	subjectSelector = filterExactTags(subjectSelector, skipped)
 	if len(subjectSelector) == 0 {
 		return nil
 	}
@@ -546,8 +527,291 @@ func loadAndExtend(arg string) (*xray_conf.Config, *extendedJSON, *customConfig,
 	return c, ext, customs, nil
 }
 
+type outboundBuildEntry struct {
+	tag      string
+	isCustom bool
+	built    *xray_core.OutboundHandlerConfig
+	err      error
+	deps     []string
+}
+
+func isSystemOutboundTag(tag string) bool {
+	switch tag {
+	case "", "direct", "block", "dns-out", "api-out":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchesAnySelector(tag string, selectors []string) bool {
+	for _, sel := range selectors {
+		if sel != "" && strings.HasPrefix(tag, sel) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterExactTags(selectors []string, skipped map[string]bool) []string {
+	if len(skipped) == 0 || len(selectors) == 0 {
+		return selectors
+	}
+	out := make([]string, 0, len(selectors))
+	for _, sel := range selectors {
+		if !skipped[sel] {
+			out = append(out, sel)
+		}
+	}
+	return out
+}
+
+func nativeOutboundDeps(raw xray_conf.OutboundDetourConfig) []string {
+	var deps []string
+	if raw.ProxySettings != nil && len(*raw.ProxySettings) > 0 {
+		var ps struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal(*raw.ProxySettings, &ps) == nil && ps.Tag != "" {
+			deps = append(deps, ps.Tag)
+		}
+	}
+	if raw.StreamSetting != nil && raw.StreamSetting.SocketSettings != nil && raw.StreamSetting.SocketSettings.DialerProxy != "" {
+		deps = append(deps, raw.StreamSetting.SocketSettings.DialerProxy)
+	}
+	return deps
+}
+
+func customOutboundDeps(c customOutboundJSON) []string {
+	if len(c.StreamSettings) == 0 {
+		return nil
+	}
+	var ss struct {
+		Sockopt struct {
+			DialerProxy string `json:"dialerProxy"`
+		} `json:"sockopt"`
+	}
+	if json.Unmarshal(c.StreamSettings, &ss) == nil && ss.Sockopt.DialerProxy != "" {
+		return []string{ss.Sockopt.DialerProxy}
+	}
+	return nil
+}
+
+// buildResilientCoreConfig builds an xray-core Config while isolating broken
+// proxy outbounds inside multi-member balancers. A failing outbound is skipped
+// with a warning only when:
+//   - it is not a built-in/system outbound (direct/block/dns-out/api-out),
+//   - it is not directly targeted by a routing rule's outboundTag, and
+//   - every balancer that selects it still has at least one surviving valid outbound.
+//
+// Standalone single outbounds or completely invalid groups still fail fast.
+func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *customConfig) (*xray_core.Config, error) {
+	for key, value := range cf.Env {
+		if err := os.Setenv(key, value); err != nil {
+			return nil, errors.New("failed to apply environment configuration").Base(err)
+		}
+	}
+
+	directRuleTags := make(map[string]bool)
+	if cf.RouterConfig != nil {
+		for _, rawRule := range cf.RouterConfig.RuleList {
+			var probe struct {
+				OutboundTag string `json:"outboundTag"`
+			}
+			if json.Unmarshal(rawRule, &probe) == nil && probe.OutboundTag != "" {
+				directRuleTags[probe.OutboundTag] = true
+			}
+		}
+	}
+
+	var customOutbounds []customOutboundJSON
+	if custom != nil {
+		customOutbounds = custom.outbounds
+	}
+	entries := make([]outboundBuildEntry, 0, len(cf.OutboundConfigs)+len(customOutbounds))
+	for _, raw := range cf.OutboundConfigs {
+		oc, err := raw.Build()
+		entries = append(entries, outboundBuildEntry{
+			tag:      raw.Tag,
+			isCustom: false,
+			built:    oc,
+			err:      err,
+			deps:     nativeOutboundDeps(raw),
+		})
+	}
+	for _, c := range customOutbounds {
+		if !customProtocols[c.Protocol] {
+			continue
+		}
+		oc, err := buildCustomOutbound(c)
+		entries = append(entries, outboundBuildEntry{
+			tag:      c.Tag,
+			isCustom: true,
+			built:    oc,
+			err:      err,
+			deps:     customOutboundDeps(c),
+		})
+	}
+
+	failedErr := make(map[string]error)
+	for _, entry := range entries {
+		if entry.err != nil {
+			if entry.tag == "" {
+				return nil, errors.New("failed to build outbound config with tag ", entry.tag).Base(entry.err)
+			}
+			failedErr[entry.tag] = entry.err
+		}
+	}
+
+	// Cascade failures to any outbound depending on a failed dialer/proxy tag.
+	for changed := true; changed; {
+		changed = false
+		for i := range entries {
+			if entries[i].err != nil {
+				continue
+			}
+			for _, dep := range entries[i].deps {
+				if depErr, bad := failedErr[dep]; bad {
+					entries[i].err = errors.New("depends on invalid outbound ", dep).Base(depErr)
+					entries[i].built = nil
+					if entries[i].tag == "" {
+						return nil, errors.New("failed to build outbound config with tag ", entries[i].tag).Base(entries[i].err)
+					}
+					failedErr[entries[i].tag] = entries[i].err
+					changed = true
+					break
+				}
+			}
+		}
+	}
+
+	skipped := make(map[string]bool)
+	if len(failedErr) > 0 {
+		survivingTags := make([]string, 0, len(entries))
+		survivingDeps := make(map[string]bool)
+		failedDependents := make(map[string][]string)
+		for _, entry := range entries {
+			if entry.err == nil {
+				survivingTags = append(survivingTags, entry.tag)
+				for _, dep := range entry.deps {
+					survivingDeps[dep] = true
+				}
+			} else {
+				for _, dep := range entry.deps {
+					failedDependents[dep] = append(failedDependents[dep], entry.tag)
+				}
+			}
+		}
+
+		var balancers []*xray_conf.BalancingRule
+		if cf.RouterConfig != nil {
+			balancers = cf.RouterConfig.Balancers
+		}
+
+		balancerSafe := func(tag string) bool {
+			matchedAny := false
+			for _, b := range balancers {
+				if !matchesAnySelector(tag, b.Selectors) {
+					continue
+				}
+				matchedAny = true
+				hasSurvivor := false
+				for _, st := range survivingTags {
+					if matchesAnySelector(st, b.Selectors) {
+						hasSurvivor = true
+						break
+					}
+				}
+				if !hasSurvivor {
+					return false
+				}
+			}
+			return matchedAny
+		}
+
+		for _, entry := range entries {
+			if entry.err == nil {
+				continue
+			}
+			tag := entry.tag
+			if isSystemOutboundTag(tag) || directRuleTags[tag] || survivingDeps[tag] {
+				return nil, errors.New("failed to build outbound config with tag ", tag).Base(entry.err)
+			}
+			if !balancerSafe(tag) {
+				// Allow skipping a failed companion dialer (e.g. "『node』-dialer")
+				// only when every outbound depending on it is itself a skippable balancer member.
+				dependents := failedDependents[tag]
+				dialerOnlyForSkippable := len(dependents) > 0
+				for _, parent := range dependents {
+					if isSystemOutboundTag(parent) || directRuleTags[parent] || !balancerSafe(parent) {
+						dialerOnlyForSkippable = false
+						break
+					}
+				}
+				if !dialerOnlyForSkippable {
+					return nil, errors.New("failed to build outbound config with tag ", tag).Base(entry.err)
+				}
+			}
+			skipped[tag] = true
+			errors.LogWarning(context.Background(), "v2raya-core: skipped invalid outbound with tag ", tag, ": ", entry.err)
+		}
+
+		// Prune skipped tags from balancers and update fallbackTag when needed.
+		for _, b := range balancers {
+			b.Selectors = filterExactTags(b.Selectors, skipped)
+			if b.FallbackTag != "" && skipped[b.FallbackTag] {
+				b.FallbackTag = ""
+				for _, st := range survivingTags {
+					if matchesAnySelector(st, b.Selectors) {
+						b.FallbackTag = st
+						break
+					}
+				}
+			}
+		}
+		if cf.Observatory != nil {
+			cf.Observatory.SubjectSelector = filterExactTags(cf.Observatory.SubjectSelector, skipped)
+		}
+		if cf.BurstObservatory != nil {
+			cf.BurstObservatory.SubjectSelector = filterExactTags(cf.BurstObservatory.SubjectSelector, skipped)
+		}
+	}
+
+	// Outbounds are already built above; clear cf.OutboundConfigs so cf.Build
+	// does not rebuild them or emit duplicate deprecation warnings.
+	cf.OutboundConfigs = nil
+	coreConfig, err := cf.Build()
+	if err != nil {
+		return nil, err
+	}
+
+	builtOutbounds := make([]*xray_core.OutboundHandlerConfig, 0, len(entries))
+	for _, entry := range entries {
+		if entry.err == nil && entry.built != nil {
+			builtOutbounds = append(builtOutbounds, entry.built)
+		}
+	}
+	coreConfig.Outbound = builtOutbounds
+
+	if ext != nil && ext.MultiObservatory != nil {
+		injectMultiObservatory(coreConfig, ext.MultiObservatory, skipped)
+	} else if ext != nil && ext.BurstObservatory != nil {
+		injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory, skipped)
+	}
+	injectCompatService(coreConfig)
+	reorderAppsForAPIReadiness(coreConfig)
+	if custom != nil && len(custom.inbounds) > 0 {
+		customInbounds, err := buildCustomInbounds(custom.inbounds)
+		if err != nil {
+			return nil, err
+		}
+		coreConfig.Inbound = append(coreConfig.Inbound, customInbounds...)
+	}
+	return coreConfig, nil
+}
+
 // buildConfigFromFiles is our replacement for xray's serial.BuildConfig.
-// It strips anytls/juicity outbounds before xray's infra/conf processes them,
+// It strips anytls/juicity/tuic outbounds before xray's infra/conf processes them,
 // then appends them as manually-built OutboundHandlerConfig entries.
 func buildConfigFromFiles(files []*xray_core.ConfigSource) (*xray_core.Config, error) {
 	cf := &xray_conf.Config{}
@@ -589,26 +853,12 @@ func buildConfigFromFiles(files []*xray_core.ConfigSource) (*xray_core.Config, e
 		}
 	}
 
-	coreConfig, err := cf.Build()
-	if err != nil {
-		return nil, err
-	}
-	if ext != nil && ext.MultiObservatory != nil {
-		injectMultiObservatory(coreConfig, ext.MultiObservatory)
-	} else if ext != nil && ext.BurstObservatory != nil {
-		injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory)
-	}
-	injectCompatService(coreConfig)
-	reorderAppsForAPIReadiness(coreConfig)
-	if err := appendCustom(coreConfig, allCustoms); err != nil {
-		return nil, err
-	}
-	return coreConfig, nil
+	return buildResilientCoreConfig(cf, ext, allCustoms)
 }
 
 func init() {
 	// Override ConfigBuilderForFiles so that when core.LoadConfig is called with cmdarg.Arg,
-	// custom protocols (anytls, juicity) are stripped before xray's infra/conf processes them,
+	// custom protocols (anytls, juicity, tuic) are stripped before xray's infra/conf processes them,
 	// then appended as fully built OutboundHandlerConfig entries.
 	xray_core.ConfigBuilderForFiles = buildConfigFromFiles
 
@@ -639,21 +889,7 @@ func init() {
 					}
 					allCustoms.merge(customs)
 				}
-				coreConfig, err := cf.Build()
-				if err != nil {
-					return nil, err
-				}
-				if ext != nil && ext.MultiObservatory != nil {
-					injectMultiObservatory(coreConfig, ext.MultiObservatory)
-				} else if ext != nil && ext.BurstObservatory != nil {
-					injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory)
-				}
-				injectCompatService(coreConfig)
-				reorderAppsForAPIReadiness(coreConfig)
-				if err := appendCustom(coreConfig, allCustoms); err != nil {
-					return nil, err
-				}
-				return coreConfig, nil
+				return buildResilientCoreConfig(cf, ext, allCustoms)
 
 			case io.Reader:
 				raw, err := io.ReadAll(v)
@@ -670,21 +906,7 @@ func init() {
 				}
 				e := &extendedJSON{}
 				_ = json.Unmarshal(raw, e)
-				coreConfig, err := c.Build()
-				if err != nil {
-					return nil, err
-				}
-				if e.MultiObservatory != nil {
-					injectMultiObservatory(coreConfig, e.MultiObservatory)
-				} else if e.BurstObservatory != nil {
-					injectBurstObservatoryAsMulti(coreConfig, e.BurstObservatory)
-				}
-				injectCompatService(coreConfig)
-				reorderAppsForAPIReadiness(coreConfig)
-				if err := appendCustom(coreConfig, customs); err != nil {
-					return nil, err
-				}
-				return coreConfig, nil
+				return buildResilientCoreConfig(c, e, customs)
 
 			default:
 				return nil, errors.New("unknown config input type")

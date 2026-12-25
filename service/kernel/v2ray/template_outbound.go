@@ -219,6 +219,65 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 	return ""
 }
 
+// filterValidServerInfos validates each connected node's outbound configuration
+// up front so a single unsupported or malformed node inside a multi-member
+// group is skipped with a warning instead of preventing the core from starting.
+// If any group loses all of its members, its first error is returned so traffic
+// never silently falls back to an empty group.
+func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, error) {
+	if len(serverInfos) == 0 {
+		return serverInfos, nil, nil
+	}
+	if setting == nil {
+		setting = configure.GetSettingNotNil()
+	}
+	valid := make([]serverInfo, 0, len(serverInfos))
+	origIndices := make([]int, 0, len(serverInfos))
+	var groupOrder []string
+	groupSeen := make(map[string]bool)
+	groupValid := make(map[string]int)
+	groupFirstErr := make(map[string]error)
+
+	for i, info := range serverInfos {
+		group := info.OutboundName
+		if !groupSeen[group] {
+			groupSeen[group] = true
+			groupOrder = append(groupOrder, group)
+		}
+		if info.Info == nil {
+			err := fmt.Errorf("server object is nil")
+			if groupFirstErr[group] == nil {
+				groupFirstErr[group] = err
+			}
+			log.Warn("[v2ray] skipping invalid node in outbound group %q: %v", group, err)
+			continue
+		}
+		if _, err := info.Info.Configuration(serverObj.PriorInfo{
+			Variant:     t.Variant,
+			CoreVersion: t.CoreVersion,
+			Tag:         "probe",
+			PluginPort:  info.PluginPort,
+			Backend:     resolveEffectiveBackend(info.Info, setting),
+		}); err != nil {
+			if groupFirstErr[group] == nil {
+				groupFirstErr[group] = err
+			}
+			log.Warn("[v2ray] skipping unsupported/invalid node %q in outbound group %q: %v", info.Info.GetName(), group, err)
+			continue
+		}
+		valid = append(valid, info)
+		origIndices = append(origIndices, i)
+		groupValid[group]++
+	}
+
+	for _, group := range groupOrder {
+		if groupValid[group] == 0 {
+			return nil, nil, groupFirstErr[group]
+		}
+	}
+	return valid, origIndices, nil
+}
+
 func (t *Template) resolveOutbounds(
 	serverData *ServerData,
 ) (supportUDP map[string]bool, outboundTags []string, err error) {

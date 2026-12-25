@@ -54,7 +54,6 @@ func (t *Template) Close() error {
 }
 
 func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Template, err error) {
-	serverData := NewServerData(serverInfos)
 	if setting != nil {
 		setting.FillEmpty()
 	} else {
@@ -105,12 +104,26 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	default:
 		t.Log = nil
 	}
-	// resolve Outbounds
-	_, outboundTags, err := t.resolveOutbounds(serverData)
+	// Validate and skip isolated unsupported/invalid nodes inside multi-member groups.
+	validInfos, origIndices, err := t.filterValidServerInfos(serverInfos, setting)
 	if err != nil {
 		return nil, err
 	}
-	t.OutboundTags = outboundTags
+	serverData := NewServerData(validInfos)
+	// resolve Outbounds
+	_, validTags, err := t.resolveOutbounds(serverData)
+	if err != nil {
+		return nil, err
+	}
+	if len(origIndices) > 0 {
+		outboundTags := make([]string, len(serverInfos))
+		for i, tag := range validTags {
+			outboundTags[origIndices[i]] = tag
+		}
+		t.OutboundTags = outboundTags
+	} else {
+		t.OutboundTags = validTags
+	}
 	t.resolveEffectiveOutbound()
 
 	//set inbound ports according to the setting
@@ -118,7 +131,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 		return nil, err
 	}
 	//生成新 DNS 模块配置
-	if err = t.setDNS(serverInfos); err != nil {
+	if err = t.setDNS(validInfos); err != nil {
 		return nil, err
 	}
 	// 路由域名匹配器
@@ -143,7 +156,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	}
 	// set routing whitelist
 	var whitelist []Addr
-	for _, info := range serverInfos {
+	for _, info := range validInfos {
 		port := ""
 		if info.Info.GetPort() != 0 {
 			port = strconv.Itoa(info.Info.GetPort())

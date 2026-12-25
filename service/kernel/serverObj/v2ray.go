@@ -713,24 +713,9 @@ func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
 				core.StreamSettings.TCPSettings = &tcpSetting
 			}
 		case "h2", "http":
-			if v.Host != "" {
-				core.StreamSettings.HTTPSettings = &coreObj.HttpSettings{
-					Path: v.Path,
-					Host: strings.Split(v.Host, ","),
-				}
-			} else {
-				core.StreamSettings.HTTPSettings = &coreObj.HttpSettings{
-					Path: v.Path,
-				}
-			}
+			return Configuration{}, fmt.Errorf("unsupported transport %q: HTTP/2 transport was removed in xray-core; use xhttp instead", v.Net)
 		case "quic":
-			core.StreamSettings.QuicSettings = &coreObj.QuicSettings{
-				Header: coreObj.KcpHeader{
-					Type: v.Type,
-				},
-				Key:      v.Key,
-				Security: v.QuicSecurity,
-			}
+			return Configuration{}, fmt.Errorf("unsupported transport %q: QUIC transport was removed in xray-core; use xhttp instead", v.Net)
 		case "xhttp":
 			xs := &coreObj.XHTTPSettings{
 				Path:              v.Path,
@@ -801,7 +786,7 @@ func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
 			}
 			core.StreamSettings.XHTTPSettings = xs
 		default:
-			return Configuration{}, fmt.Errorf("unexpected transport type: %v", v.Net)
+			return Configuration{}, fmt.Errorf("unsupported transport type: %v", v.Net)
 		}
 		if strings.ToLower(v.TLS) == "tls" {
 			core.StreamSettings.Security = "tls"
@@ -831,37 +816,21 @@ func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
 			// uTLS fingerprint
 			core.StreamSettings.TLSSettings.Fingerprint = v.Fingerprint
 		} else if strings.ToLower(v.TLS) == "xtls" {
-			core.StreamSettings.Security = "xtls"
-			pins, err := coreObj.PinnedPeerCertSha256Hex(v.PinnedPeerCertSha256)
-			if err != nil {
-				return Configuration{}, err
-			}
-			core.StreamSettings.XTLSSettings = &coreObj.TLSSettings{
-				PinnedPeerCertSha256: pins,
-				VerifyPeerCertByName: v.VerifyPeerCertByName,
-			}
-			// SNI
-			if v.SNI != "" {
-				core.StreamSettings.XTLSSettings.ServerName = v.SNI
-			} else if v.Host != "" {
-				core.StreamSettings.XTLSSettings.ServerName = v.Host
-			}
-			if v.Alpn != "" {
-				alpn := strings.Split(v.Alpn, ",")
-				for i := range alpn {
-					alpn[i] = strings.TrimSpace(alpn[i])
-				}
-				core.StreamSettings.XTLSSettings.Alpn = alpn
-			}
+			return Configuration{}, fmt.Errorf("unsupported security %q: legacy XTLS was removed in xray-core; use tls or reality", v.TLS)
 		} else if strings.ToLower(v.TLS) == "reality" {
+			switch strings.ToLower(v.Net) {
+			case "tcp", "raw", "xhttp", "splithttp", "grpc":
+			default:
+				return Configuration{}, fmt.Errorf("unsupported transport %q for reality: REALITY only supports raw/tcp, xhttp and grpc", v.Net)
+			}
 			core.StreamSettings.Security = "reality"
 			core.StreamSettings.RealitySettings = &coreObj.RealitySettings{
-				ServerName:  v.SNI,
-				Fingerprint: v.Fingerprint,
-				Show:        false,
-				PublicKey:   v.PublicKey,
-				ShortID:     v.ShortId,
-				SpiderX:     v.SpiderX,
+				ServerName:    v.SNI,
+				Fingerprint:   v.Fingerprint,
+				Show:          false,
+				PublicKey:     v.PublicKey,
+				ShortID:       v.ShortId,
+				SpiderX:       v.SpiderX,
 				Mldsa65Verify: v.Mldsa65Verify,
 			}
 		}

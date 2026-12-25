@@ -189,11 +189,12 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 		}
 		err := tmpl.InsertMappingOutbound(v, v2rayInboundPort, false, pluginPort, "socks")
 		if err != nil {
-			if strings.Contains(err.Error(), "unsupported") {
+			if strings.Contains(strings.ToLower(err.Error()), "unsupported") {
 				which[i].Latency = "UNSUPPORTED PROTOCOL"
-				continue
+			} else {
+				which[i].Latency = err.Error()
 			}
-			return nil, err
+			continue
 		}
 		tmpl.Inbounds[len(tmpl.Inbounds)-1].Listen = listenAddr
 		inboundPortMap[i] = v2rayInboundPort
@@ -335,11 +336,11 @@ func isSupportedObj(obj serverObj.ServerObj) (bool, error) {
 	})
 	// The template is thrown away: SetAPI would start a traffic producer
 	// that nothing closes.
-	err := tmpl.InsertMappingOutbound(obj, "0", false, 0, "socks")
+	// Use a valid placeholder port so InsertMappingOutbound only fails on
+	// actual outbound configuration / protocol errors.
+	err := tmpl.InsertMappingOutbound(obj, "1", false, 0, "socks")
 	if err != nil {
-		if strings.Contains(err.Error(), "unsupported") {
-			return false, err
-		}
+		return false, err
 	}
 	return true, nil
 }

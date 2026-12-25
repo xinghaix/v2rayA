@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	multiobs "github.com/v2rayA/v2raya-core/hint/app/observatory/multiobservatory"
 	hint_tunmips "github.com/v2rayA/v2raya-core/hint/proxy/tunmips"
 	xray_proxyman "github.com/xtls/xray-core/app/proxyman"
+	xray_router "github.com/xtls/xray-core/app/router"
 	xray_core "github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/confloader/external"
 )
@@ -179,5 +182,228 @@ func TestDocumentWithoutCustomProtocolsIsUntouched(t *testing.T) {
 	}
 	if !bytes.Equal(modified, raw) || !custom.empty() {
 		t.Fatalf("document was rewritten: %s", modified)
+	}
+}
+
+func outboundTagsOf(cfg *xray_core.Config) []string {
+	tags := make([]string, 0, len(cfg.Outbound))
+	for _, ob := range cfg.Outbound {
+		tags = append(tags, ob.Tag)
+	}
+	return tags
+}
+
+func routerConfigOf(t *testing.T, cfg *xray_core.Config) *xray_router.Config {
+	t.Helper()
+	for _, app := range cfg.App {
+		msg, err := app.GetInstance()
+		if err != nil {
+			continue
+		}
+		if rc, ok := msg.(*xray_router.Config); ok {
+			return rc
+		}
+	}
+	t.Fatal("router config not found")
+	return nil
+}
+
+func multiObsConfigOf(t *testing.T, cfg *xray_core.Config) *multiobs.Config {
+	t.Helper()
+	for _, app := range cfg.App {
+		msg, err := app.GetInstance()
+		if err != nil {
+			continue
+		}
+		if mo, ok := msg.(*multiobs.Config); ok {
+			return mo
+		}
+	}
+	t.Fatal("multiObservatory config not found")
+	return nil
+}
+
+func TestLoaderSkipsInvalidBalancerOutboundsAndUpdatesFallbackAndObservatory(t *testing.T) {
+	doc := `{
+  "outbounds": [
+    {
+      "tag": "『bad-reality-ws』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+    },
+    {
+      "tag": "『bad-reality-pbk』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.5", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {
+      "tag": "『good-socks』",
+      "protocol": "socks",
+      "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}
+    },
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "block", "protocol": "blackhole"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "balancerTag": "proxy"}],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["『bad-reality-ws』", "『bad-reality-pbk』", "『good-socks』"],
+      "fallbackTag": "『bad-reality-ws』",
+      "strategy": {"type": "leastping"}
+    }]
+  },
+  "multiObservatory": {
+    "observers": [{
+      "tag": "proxy",
+      "settings": {
+        "subjectSelector": ["『bad-reality-ws』", "『bad-reality-pbk』", "『good-socks』"],
+        "probeURL": "https://www.gstatic.com/generate_204",
+        "probeInterval": "60s"
+      }
+    }]
+  }
+}`
+	cfg := loadBothWays(t, []byte(doc))
+	if got, want := outboundTagsOf(cfg), []string{"『good-socks』", "direct", "block"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("outbounds = %v, want %v", got, want)
+	}
+	rc := routerConfigOf(t, cfg)
+	if len(rc.BalancingRule) != 1 {
+		t.Fatalf("balancers = %d, want 1", len(rc.BalancingRule))
+	}
+	bal := rc.BalancingRule[0]
+	if want := []string{"『good-socks』"}; !reflect.DeepEqual(bal.OutboundSelector, want) {
+		t.Fatalf("balancer selector = %v, want %v", bal.OutboundSelector, want)
+	}
+	if bal.FallbackTag != "『good-socks』" {
+		t.Fatalf("fallbackTag = %q, want 『good-socks』", bal.FallbackTag)
+	}
+	mo := multiObsConfigOf(t, cfg)
+	if len(mo.Observers) != 1 || !reflect.DeepEqual(mo.Observers[0].SubjectSelector, []string{"『good-socks』"}) {
+		t.Fatalf("multiObservatory = %+v", mo)
+	}
+}
+
+func TestLoaderSkipsInvalidCustomOutboundAndPrefixSelectorFallback(t *testing.T) {
+	doc := `{
+  "outbounds": [
+    {
+      "tag": "node-bad-anytls",
+      "protocol": "anytls",
+      "settings": {"address": "1.2.3.4", "port": 443, "password": "pw"},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {
+      "tag": "node-good",
+      "protocol": "socks",
+      "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}
+    },
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "balancerTag": "proxy"}],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["node-"],
+      "fallbackTag": "node-bad-anytls",
+      "strategy": {"type": "leastping"}
+    }]
+  }
+}`
+	cfg := loadBothWays(t, []byte(doc))
+	if got, want := outboundTagsOf(cfg), []string{"node-good", "direct"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("outbounds = %v, want %v", got, want)
+	}
+	bal := routerConfigOf(t, cfg).BalancingRule[0]
+	if want := []string{"node-"}; !reflect.DeepEqual(bal.OutboundSelector, want) {
+		t.Fatalf("prefix selector was corrupted: %v", bal.OutboundSelector)
+	}
+	if bal.FallbackTag != "node-good" {
+		t.Fatalf("fallbackTag = %q, want node-good", bal.FallbackTag)
+	}
+}
+
+func TestLoaderStillRejectsStandaloneOrAllInvalidBalancer(t *testing.T) {
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{
+			name: "standalone direct-routed bad outbound",
+			doc: `{
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "outboundTag": "proxy"}]
+  }
+}`,
+		},
+		{
+			name: "balancer with zero valid members",
+			doc: `{
+  "outbounds": [
+    {
+      "tag": "『bad-1』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "balancerTag": "proxy"}],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["『bad-1』"],
+      "fallbackTag": "『bad-1』",
+      "strategy": {"type": "leastping"}
+    }]
+  }
+}`,
+		},
+		{
+			name: "directly routed outbound even when also in a balancer",
+			doc: `{
+  "outbounds": [
+    {
+      "tag": "『bad-1』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {"tag": "『good』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1080}]}},
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [
+      {"type": "field", "domain": ["example.com"], "outboundTag": "『bad-1』"},
+      {"type": "field", "port": "0-65535", "balancerTag": "proxy"}
+    ],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["『bad-1』", "『good』"],
+      "fallbackTag": "『good』",
+      "strategy": {"type": "leastping"}
+    }]
+  }
+}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := xray_core.LoadConfig("json", strings.NewReader(tc.doc)); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
 	}
 }

@@ -217,6 +217,65 @@ export default {
     updated: "구독 업데이트됨",
     saved: "구독 저장됨",
     saveFailed: "구독 저장 실패: {message}",
+    proxyModeHint:
+      "자동 모드는 기본 경로를 먼저 시도하고 실패하면 다른 경로로 폴백합니다(코어가 중지된 경우 프록시는 건너뜁니다).",
+    fetchModes: {
+      label: "가져오기 경로",
+      followGlobal: "전역 설정 따름",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "일부 제공업체나 Cloudflare WAF는 기본 v2rayA User-Agent에 403을 반환합니다.",
+      followGlobal: "전역 설정 따름",
+      default: "기본값 (v2rayA)",
+      custom: "사용자 지정",
+      customLabel: "사용자 지정 User-Agent",
+      customPlaceholder: "clash.meta",
+      tooLong: "256자 이하여야 합니다.",
+      autoRetry403: "HTTP 403 시 호환 User-Agent로 자동 재시도",
+      autoRetry403Hint:
+        "서버가 기본 User-Agent를 403으로 거부하면 clash.meta 또는 Chrome으로 자동 재시도합니다.",
+    },
+    temporary: "임시 / 시간 제한 구독",
+    temporaryHint:
+      "모두 업데이트 및 백그라운드 자동 업데이트에서 제외됩니다. 유효 시간 동안 수동 또는 로컬 파일로 업데이트하세요.",
+    temporaryBadge: "임시",
+    localBadge: "로컬 가져오기",
+    localAddressHint:
+      "오프라인 구독입니다. 원격 업데이트를 사용하려면 http(s):// URL을 입력하거나 로컬 파일/텍스트로 업데이트하세요.",
+    fallbackDirect: "직접 연결 폴백으로 가져옴",
+    fallbackProxy: "프록시 폴백으로 가져옴",
+    fallbackUA: "호환 UA: {ua}",
+    suspiciousTitle: "만료된 구독으로 의심됨",
+    suspiciousMessage:
+      "기존 서버를 보호하기 위해 덮어쓰기가 차단되었습니다({oldCount} -> {newCount}개 서버).",
+    suspiciousSamples: "수신된 노드: {samples}",
+    forceOverwrite: "강제 덮어쓰기",
+    keepExisting: "기존 서버 유지",
+    cachedAfterError: "마지막 업데이트 실패 · 캐시된 서버 사용 중",
+    replaceSourceAction: "링크 교체 / 오프라인 업데이트",
+    replaceSourceTitle: "구독 링크 교체 또는 오프라인 업데이트",
+    replaceUrlTab: "URL 교체",
+    replaceFileTab: "로컬 파일 / 텍스트",
+    newAddressLabel: "새 구독 URL",
+    replaceUrlHint:
+      "새 URL을 먼저 가져오며 성공한 경우에만 저장된 주소와 서버를 교체합니다.",
+    replaceFileHint:
+      "프록시 그룹을 유지하고 복원 스냅샷을 저장하면서 서버를 제자리에서 업데이트합니다.",
+    replaceUrlSubmit: "교체 및 업데이트",
+    replaceFileSubmit: "오프라인 업데이트",
+    offlineUpdated: "오프라인으로 업데이트됨({count}개 서버)",
+    snapshotsAction: "스냅샷 및 복원 ({count})",
+    snapshotBadge: "스냅샷: {count}",
+    snapshotsTitle: "구독 스냅샷",
+    snapshotsHint:
+      "업데이트 전 이전 서버 목록이 자동으로 저장됩니다(최대 3개 보관).",
+    restoreSnapshot: "복원",
+    noSnapshots: "저장된 스냅샷이 없습니다.",
+    rolledBack: "스냅샷이 복원되었습니다({count}개 서버)",
+    updateAllNoneEligible:
+      "모든 구독이 임시 또는 로컬 구독입니다. 개별적으로 업데이트하세요.",
+    updateAllSkipped: "임시 또는 로컬 구독 {count}개 건너뜀",
   },
   operations: {
     refresh: "새로 고침",
@@ -319,6 +378,8 @@ export default {
       updateGfwlistWhenStart: "서비스 시작 시 GFWList 업데이트",
       updateGfwlistAtIntervals: "GFWList를 주기적으로 업데이트 (단위: 시간)",
       dependTransparentMode: "투명 프록시/시스템 프록시를 따름",
+      autoProxyFirst: "자동 (프록시 우선, 실패 시 직접 연결)",
+      autoDirectFirst: "자동 (직접 연결 우선, 실패 시 프록시)",
       leastPing: "최저 지연 우선",
       systemProxy: "시스템 프록시",
       tunUnsupported: "이 플랫폼에서는 지원되지 않음",
@@ -493,6 +554,18 @@ export default {
     qrcodeError:
       "이미지에서 QR 코드를 찾을 수 없습니다. 더 선명한 이미지를 사용해 보세요",
     notImage: "이미지 파일을 선택하세요",
+    sourceUrl: "구독 URL",
+    sourceFile: "로컬 파일 / 텍스트",
+    advancedOptions: "가져오기 및 호환성 옵션",
+    dropFileHint: "클릭하거나 구독 파일을 여기에 드롭하세요",
+    dropFileFormats: "Clash YAML, Base64, SIP008 JSON 또는 서버 링크 목록 지원",
+    pasteContentLabel: "또는 구독 내용을 붙여넣기:",
+    optionalUrlLabel: "연결할 구독 URL (선택 사항)",
+    optionalUrlHint:
+      "비워 두면 로컬 오프라인 구독으로 저장되며, 입력하면 추후 원격 업데이트가 가능합니다.",
+    fileTooLarge: "파일 크기가 32 MiB 제한을 초과합니다",
+    fileReadFailed: "선택한 파일을 읽을 수 없습니다",
+    offlineSuccess: "오프라인 구독을 가져왔습니다({count}개 서버)",
     success: "가져오기 성공",
     failed: "가져오기 실패: {message}",
     timeout: "가져오기 시간 초과. 구독 서버가 제때 응답하지 않았습니다",
@@ -885,6 +958,11 @@ export default {
     NODE_DNS_CONFLICT:
       "연결된 구독에서 노드 도메인 {domain}에 서로 다른 DNS를 사용합니다. 공유 도메인에는 같은 주소를 선택하세요.",
     SUBSCRIPTION_EMPTY: "구독에 서버 없음.",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "기존 서버를 보호하기 위해 업데이트가 차단되었습니다({oldCount} -> {newCount}개 서버).",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "로컬 구독에는 원격 URL이 없습니다. 링크 교체 / 오프라인 업데이트를 사용하세요.",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "복원할 스냅샷이 없습니다.",
     SUBSCRIPTION_NOT_FOUND: "구독 #{id} 없음. 페이지를 새로 고치세요.",
     SERVER_NOT_FOUND:
       "서버 #{id} 없음 (서버 {count}개). 페이지를 새로 고치세요.",

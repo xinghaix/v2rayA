@@ -87,4 +87,27 @@ describe("subscription import with a stopped core", () => {
       address,
     );
   });
+
+  test("imports offline subscription content without proxy confirmation", async () => {
+    const fileChip = wrapper
+      .findAll(".v-chip")
+      .find((chip) => chip.text().includes("Local file / text"))!;
+    await fileChip.trigger("click");
+    await flushPromises();
+    await wrapper
+      .get("textarea")
+      .setValue(
+        "proxies:\n  - {name: HK, type: trojan, server: hk.test, port: 443, password: pw}",
+      );
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "Import")!
+      .trigger("click");
+    await flushPromises();
+    expect(postImport).toHaveBeenCalledExactlyOnceWith({
+      kind: "subscription",
+      content: expect.stringContaining("proxies:"),
+    });
+    expect(wrapper.emitted("close")).toEqual([[true]]);
+  });
 });

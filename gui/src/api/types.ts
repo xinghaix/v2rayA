@@ -45,7 +45,32 @@ export interface TouchSubscription {
   updateIntervalMinutes?: number;
   failureIntervalMinutes?: number;
   allowDirectRecovery?: boolean;
+  userAgent?: string;
+  temporary?: boolean;
+  isLocal?: boolean;
+  snapshotCount?: number;
+  lastError?: string;
+  lastErrorAt?: string;
   nodeDns?: string;
+}
+
+export interface SubscriptionFetchMeta {
+  route: string;
+  fallbackUsed?: boolean;
+  uaFallbackUsed?: boolean;
+  userAgentUsed?: string;
+  nodeCount: number;
+  prevNodeCount?: number;
+}
+
+export interface SubscriptionSnapshotMeta {
+  id: number;
+  address: string;
+  profileTitle?: string;
+  status: string;
+  info: string;
+  serverCount: number;
+  createdAt: string;
 }
 
 /** touch.Touch */
@@ -63,6 +88,7 @@ export interface TouchResponse {
   activeOutbound?: string;
   effectiveOutbound?: string;
   outboundRev?: number;
+  fetchMeta?: SubscriptionFetchMeta;
 }
 
 /** GET /outbounds, POST /outbound, PUT /outboundActive, DELETE /outbound */
@@ -146,6 +172,8 @@ export type Setting = Record<string, unknown> & {
   autoStartRetryInterval?: number;
   autoStartRetryBackoff?: boolean;
   autoStartMaxDuration?: number;
+  subscriptionUserAgent?: string;
+  subscriptionAutoRetryUA?: boolean;
 };
 
 /** GET /setting */

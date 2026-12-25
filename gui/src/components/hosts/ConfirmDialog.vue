@@ -60,7 +60,7 @@ function cancel() {
       title
     }}</v-card-title>
     <v-card-text class="md3-body-medium">
-      <div>{{ message }}</div>
+      <div class="text-pre-line">{{ message }}</div>
       <v-text-field
         v-if="input"
         v-model="value"

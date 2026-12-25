@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -41,8 +42,9 @@ type subscriptionSchedule struct {
 	// actual all-unavailable health result. A retry reserved before a regular
 	// fetch, or re-armed after its cancellation, must not grant the direct
 	// fallback: no outage was detected for it.
-	retryFromOutage   bool
-	warnedUnprobeable bool
+	retryFromOutage    bool
+	warnedUnprobeable  bool
+	authGuardFailures  int
 }
 
 type subscriptionFetcher func(context.Context, string, bool) ([]serverObj.ServerObj, subscriptionMetadata, error)
@@ -71,20 +73,30 @@ func subscriptionPolicySignature(sub *configure.SubscriptionRaw) string {
 		Regular     int
 		AllowDirect bool
 		Failsafe    int
-	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes})
+		UserAgent   string
+		Temporary   bool
+	}{sub.DatabaseID, sub.Address, sub.UpdateMode, sub.UpdateIntervalMinutes, sub.AllowDirectRecovery, sub.FailureIntervalMinutes, sub.UserAgent, sub.Temporary})
 	return string(b)
 }
 
-func fetchSubscriptionForAutomation(ctx context.Context, address string, allowDirectFallback bool) ([]serverObj.ServerObj, subscriptionMetadata, error) {
-	client, err := subscriptionHTTPClient()
-	var nodes []serverObj.ServerObj
-	var meta subscriptionMetadata
-	if err == nil {
-		nodes, meta, err = resolveSubscriptionWithContext(ctx, address, client)
+func isDefaultAutomationFetcher(fn subscriptionFetcher) bool {
+	if fn == nil {
+		return true
 	}
-	if err != nil && allowDirectFallback && ctx.Err() == nil && configure.GetSettingNotNil().ProxyModeWhenSubscribe != configure.ProxyModeDirect {
+	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(fetchSubscriptionForAutomation).Pointer()
+}
+
+func fetchSubscriptionForAutomation(ctx context.Context, address string, allowDirectFallback bool) ([]serverObj.ServerObj, subscriptionMetadata, error) {
+	return fetchSubscriptionForAutomationWithUA(ctx, address, "", allowDirectFallback)
+}
+
+func fetchSubscriptionForAutomationWithUA(ctx context.Context, address, userAgent string, allowDirectFallback bool) ([]serverObj.ServerObj, subscriptionMetadata, error) {
+	nodes, meta, _, err := fetchSubscriptionWithPlan(ctx, address, SubscriptionFetchOptions{}, userAgent, 30*time.Second)
+	mode := configure.GetSettingNotNil().ProxyModeWhenSubscribe
+	if err != nil && allowDirectFallback && ctx.Err() == nil && (mode == configure.ProxyModeProxy || mode == configure.ProxyModePac) {
 		log.Warn("[Subscriptions] Fail-safe recovery for %s: configured download route failed; retrying directly", subscriptionHost(address))
-		return resolveSubscriptionWithContext(ctx, address, directSubscriptionClient())
+		nodes, meta, _, err = fetchSubscriptionWithPlan(ctx, address, SubscriptionFetchOptions{FetchMode: string(configure.ProxyModeDirect)}, userAgent, 30*time.Second)
+		return nodes, meta, err
 	}
 	return nodes, meta, err
 }
@@ -108,6 +120,9 @@ func (a *automation) applyUpdate(ctx context.Context, observed *configure.Subscr
 	index, current := findSubscriptionByDatabaseID(observed.DatabaseID)
 	if current == nil || subscriptionPolicySignature(current) != subscriptionPolicySignature(observed) {
 		return nil, fmt.Errorf("subscription changed during update")
+	}
+	if suspicious, reason, samples := checkSuspiciousSubscriptionUpdate(current.Servers, nodes); suspicious {
+		return nil, suspiciousUpdateError(len(current.Servers), len(nodes), reason, samples)
 	}
 	if current.AutoSelect {
 		if err := SelectServersFromSubscription(index, true); err != nil {
@@ -240,7 +255,19 @@ func (a *automation) process(ctx context.Context, sub *configure.SubscriptionRaw
 			}
 		}()
 	}
-	nodes, meta, err := a.fetch(ctx, sub.Address, retryDue && state.retryFromOutage && sub.AllowDirectRecovery)
+	var nodes []serverObj.ServerObj
+	var meta subscriptionMetadata
+	allowDirect := retryDue && state.retryFromOutage && sub.AllowDirectRecovery
+	if sub.UserAgent != "" && a.fetch == nil {
+		nodes, meta, err = fetchSubscriptionForAutomationWithUA(ctx, sub.Address, sub.UserAgent, allowDirect)
+	} else {
+		// Preserve custom test hooks injected via a.fetch while using per-subscription UA in production.
+		if sub.UserAgent != "" && isDefaultAutomationFetcher(a.fetch) {
+			nodes, meta, err = fetchSubscriptionForAutomationWithUA(ctx, sub.Address, sub.UserAgent, allowDirect)
+		} else {
+			nodes, meta, err = a.fetch(ctx, sub.Address, allowDirect)
+		}
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -248,20 +275,32 @@ func (a *automation) process(ctx context.Context, sub *configure.SubscriptionRaw
 		updated, applyErr := a.applyUpdate(ctx, sub, nodes, meta)
 		if applyErr == nil {
 			sub = updated
+			state.authGuardFailures = 0
 			v2ray.ApiFeed.ProductMessage("catalog_changed", nil)
 		} else {
 			err = applyErr
 		}
 	}
+	var authGuardBackoff time.Duration
 	if err != nil {
 		log.Warn("[Subscriptions] Update %d failed; saved candidates retained: %v", sub.DatabaseID, err)
+		configure.SetSubscriptionRuntimeError(sub.DatabaseID, err.Error())
+		if isAuthOrExpiryError(err) {
+			state.authGuardFailures++
+			shift := min(state.authGuardFailures-1, 7)
+			authGuardBackoff = min(24*time.Hour, (15*time.Minute)<<shift)
+		}
 	}
 
 	finished := a.now()
 	if regularDue {
 		state.nextUpdate = time.Time{}
 		if isIntervalMode(sub.UpdateMode) {
-			state.nextUpdate = finished.Add(time.Duration(sub.UpdateIntervalMinutes) * time.Minute)
+			delay := time.Duration(sub.UpdateIntervalMinutes) * time.Minute
+			if authGuardBackoff > delay {
+				delay = authGuardBackoff
+			}
+			state.nextUpdate = finished.Add(delay)
 		}
 	}
 	if sub.UpdateMode != configure.SubscriptionUpdateIntervalFailsafe {
@@ -278,7 +317,11 @@ func (a *automation) process(ctx context.Context, sub *configure.SubscriptionRaw
 	if !unavailable {
 		state.nextHealth = a.now().Add(interval)
 	} else {
-		state.nextRetry = a.now().Add(interval)
+		retryDelay := interval
+		if authGuardBackoff > retryDelay {
+			retryDelay = authGuardBackoff
+		}
+		state.nextRetry = a.now().Add(retryDelay)
 		state.retryFromOutage = true
 	}
 	return nil
@@ -321,7 +364,7 @@ func (a *automation) step(parent context.Context) time.Time {
 	active := map[int64]bool{}
 	for index := range subs {
 		sub := &subs[index]
-		if sub.UpdateMode == configure.SubscriptionUpdateDisabled {
+		if sub.UpdateMode == configure.SubscriptionUpdateDisabled || sub.IsLocal() || sub.Temporary {
 			continue
 		}
 		active[sub.DatabaseID] = true

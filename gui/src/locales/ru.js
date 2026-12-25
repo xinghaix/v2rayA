@@ -222,6 +222,65 @@ export default {
     updated: "Подписка обновлена",
     saved: "Подписка сохранена",
     saveFailed: "Не удалось сохранить подписку: {message}",
+    proxyModeHint:
+      "Авторежимы сначала пробуют основной маршрут и при ошибке переключаются на резервный (при остановленном ядре прокси пропускается).",
+    fetchModes: {
+      label: "Маршрут загрузки",
+      followGlobal: "Как в общих настройках",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "Некоторые провайдеры или Cloudflare WAF отклоняют стандартный User-Agent v2rayA с ошибкой HTTP 403.",
+      followGlobal: "Как в общих настройках",
+      default: "По умолчанию (v2rayA)",
+      custom: "Пользовательский",
+      customLabel: "Пользовательский User-Agent",
+      customPlaceholder: "clash.meta",
+      tooLong: "Не более 256 символов.",
+      autoRetry403: "Повторять с совместимым User-Agent при HTTP 403",
+      autoRetry403Hint:
+        "При получении 403 автоматически повторяет запрос с clash.meta или Chrome.",
+    },
+    temporary: "Временная / ограниченная ссылка",
+    temporaryHint:
+      "Пропускается при «Обновить все» и фоновых автообновлениях; обновляйте вручную или из локального файла в активном окне.",
+    temporaryBadge: "Временная",
+    localBadge: "Локальный импорт",
+    localAddressHint:
+      "Локальная подписка. Укажите URL http(s):// для удалённого обновления или обновите из локального файла/текста.",
+    fallbackDirect: "загружено напрямую (резерв)",
+    fallbackProxy: "загружено через прокси (резерв)",
+    fallbackUA: "совместимый UA: {ua}",
+    suspiciousTitle: "Возможно, срок действия подписки истёк",
+    suspiciousMessage:
+      "Обновление заблокировано для защиты текущих серверов ({oldCount} -> {newCount} серверов).",
+    suspiciousSamples: "Полученные узлы: {samples}",
+    forceOverwrite: "Перезаписать всё равно",
+    keepExisting: "Оставить текущие",
+    cachedAfterError: "Последнее обновление не удалось · используются кэшированные серверы",
+    replaceSourceAction: "Заменить ссылку / Офлайн-обновление",
+    replaceSourceTitle: "Заменить ссылку или обновить офлайн",
+    replaceUrlTab: "Заменить URL",
+    replaceFileTab: "Локальный файл / текст",
+    newAddressLabel: "Новый URL подписки",
+    replaceUrlHint:
+      "Сначала загружается новый URL; сохранённый адрес и серверы меняются только при успехе.",
+    replaceFileHint:
+      "Обновляет серверы на месте, сохраняя группы прокси и снимок для отката.",
+    replaceUrlSubmit: "Заменить и обновить",
+    replaceFileSubmit: "Обновить офлайн",
+    offlineUpdated: "Обновлено офлайн ({count} серверов)",
+    snapshotsAction: "Снимки и откат ({count})",
+    snapshotBadge: "Снимки: {count}",
+    snapshotsTitle: "Снимки подписки",
+    snapshotsHint:
+      "Предыдущие списки серверов автоматически сохраняются перед каждым обновлением (хранится до 3).",
+    restoreSnapshot: "Восстановить",
+    noSnapshots: "Сохранённых снимков пока нет.",
+    rolledBack: "Снимок восстановлен ({count} серверов)",
+    updateAllNoneEligible:
+      "Все подписки помечены как временные или локальные; обновляйте их по отдельности.",
+    updateAllSkipped: "Пропущено временных или локальных подписок: {count}",
   },
   operations: {
     refresh: "Обновить",
@@ -325,6 +384,8 @@ export default {
       updateGfwlistWhenStart: "Обновлять GFWList при запуске сервиса",
       updateGfwlistAtIntervals: "Регулярно обновлять GFWList (единица: час)",
       dependTransparentMode: "Следовать режиму прозрачного/системного прокси",
+      autoProxyFirst: "Авто (сначала прокси, затем напрямую)",
+      autoDirectFirst: "Авто (сначала напрямую, затем прокси)",
       leastPing: "Сначала узлы с наименьшей задержкой",
       systemProxy: "Системный прокси",
       tunUnsupported: "не поддерживается на этой платформе",
@@ -499,6 +560,18 @@ export default {
     qrcodeError:
       "На изображении не найден QR-код. Попробуйте изображение более высокого качества",
     notImage: "Выберите файл изображения",
+    sourceUrl: "URL подписки",
+    sourceFile: "Локальный файл / текст",
+    advancedOptions: "Параметры загрузки и совместимости",
+    dropFileHint: "Нажмите или перетащите файл подписки сюда",
+    dropFileFormats: "Поддерживаются Clash YAML, Base64, SIP008 JSON или список ссылок",
+    pasteContentLabel: "Или вставьте содержимое подписки:",
+    optionalUrlLabel: "Связанный URL подписки (необязательно)",
+    optionalUrlHint:
+      "Оставьте пустым для локальной подписки или укажите URL для будущих обновлений.",
+    fileTooLarge: "Файл превышает предел 32 МиБ",
+    fileReadFailed: "Не удалось прочитать выбранный файл",
+    offlineSuccess: "Импортирована локальная подписка ({count} серверов)",
     success: "Импорт выполнен успешно",
     failed: "Не удалось импортировать: {message}",
     timeout:
@@ -904,6 +977,11 @@ export default {
     NODE_DNS_CONFLICT:
       "Домен узла {domain} использует разные DNS в подключённых подписках. Выберите одинаковый адрес для общего домена.",
     SUBSCRIPTION_EMPTY: "Подписка не содержит серверов.",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "Обновление заблокировано для защиты текущих серверов ({oldCount} -> {newCount} серверов).",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "У локальной подписки нет удалённого URL. Используйте «Заменить ссылку / Офлайн-обновление».",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Нет снимка для восстановления.",
     SUBSCRIPTION_NOT_FOUND:
       "Подписка №{id} не существует. Перезагрузите страницу.",
     SERVER_NOT_FOUND:

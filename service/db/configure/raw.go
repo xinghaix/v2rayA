@@ -1,6 +1,8 @@
 package configure
 
 import (
+	"strings"
+
 	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
@@ -19,6 +21,8 @@ type SubscriptionRaw struct {
 	UpdateIntervalMinutes  int                    `json:"updateIntervalMinutes"`
 	FailureIntervalMinutes int                    `json:"failureIntervalMinutes"`
 	AllowDirectRecovery    bool                   `json:"allowDirectRecovery"`
+	UserAgent              string                 `json:"userAgent,omitempty"`
+	Temporary              bool                   `json:"temporary"`
 	Remarks                string                 `json:"remarks,omitempty"`
 	ProfileTitle           string                 `json:"profileTitle,omitempty"`
 	Address                string                 `json:"address"`
@@ -26,6 +30,15 @@ type SubscriptionRaw struct {
 	Servers                []ServerRaw            `json:"servers"`
 	Info                   string                 `json:"info"` // maybe include some info from provider
 	AutoSelect             bool                   `json:"autoSelect"`
+}
+
+// IsLocal reports whether the subscription was created from an offline file or
+// pasted content without a remote HTTP(S) address.
+func (s *SubscriptionRaw) IsLocal() bool {
+	if s == nil {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Address)), LocalSubscriptionScheme+"://")
 }
 
 func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {

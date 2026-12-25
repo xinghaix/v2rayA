@@ -222,6 +222,66 @@ export default {
     updated: "Assinatura atualizada",
     saved: "Assinatura salva",
     saveFailed: "Falha ao salvar a assinatura: {message}",
+    proxyModeHint:
+      "Os modos automáticos tentam primeiro a rota principal e recorrem à outra rota em caso de falha (o proxy é ignorado quando o núcleo está parado).",
+    fetchModes: {
+      label: "Rota de download",
+      followGlobal: "Seguir configuração global",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "Alguns provedores ou regras de WAF da Cloudflare bloqueiam o User-Agent padrão do v2rayA com HTTP 403.",
+      followGlobal: "Seguir configuração global",
+      default: "Padrão (v2rayA)",
+      custom: "Personalizado",
+      customLabel: "User-Agent personalizado",
+      customPlaceholder: "clash.meta",
+      tooLong: "Deve ter no máximo 256 caracteres.",
+      autoRetry403: "Tentar novamente com User-Agent compatível em HTTP 403",
+      autoRetry403Hint:
+        "Tenta automaticamente com clash.meta ou Chrome quando o servidor rejeita o User-Agent padrão com 403.",
+    },
+    temporary: "Link temporário / com expiração",
+    temporaryHint:
+      "Ignorado em Atualizar todas e nas atualizações automáticas; atualize manualmente ou por arquivo local na janela ativa.",
+    temporaryBadge: "Temporária",
+    localBadge: "Importação local",
+    localAddressHint:
+      "Assinatura offline. Informe uma URL http(s):// para ativar atualizações remotas ou atualize por arquivo/texto local.",
+    fallbackDirect: "obtido via fallback direto",
+    fallbackProxy: "obtido via fallback por proxy",
+    fallbackUA: "UA compatível: {ua}",
+    suspiciousTitle: "Possível assinatura expirada detectada",
+    suspiciousMessage:
+      "Atualização bloqueada para proteger os servidores atuais ({oldCount} -> {newCount} servidores).",
+    suspiciousSamples: "Nós recebidos: {samples}",
+    forceOverwrite: "Sobrescrever mesmo assim",
+    keepExisting: "Manter atuais",
+    cachedAfterError: "Última atualização falhou · usando servidores em cache",
+    replaceSourceAction: "Trocar link / Atualizar offline",
+    replaceSourceTitle: "Trocar link ou atualizar offline",
+    replaceUrlTab: "Trocar URL",
+    replaceFileTab: "Arquivo local / texto",
+    newAddressLabel: "Nova URL da assinatura",
+    replaceUrlHint:
+      "Baixa primeiro a nova URL; o endereço e os servidores salvos só mudam se o download tiver sucesso.",
+    replaceFileHint:
+      "Atualiza os servidores no local mantendo os grupos de proxy e salvando um instantâneo para reversão.",
+    replaceUrlSubmit: "Trocar e atualizar",
+    replaceFileSubmit: "Atualizar offline",
+    offlineUpdated: "Atualizado offline ({count} servidores)",
+    snapshotsAction: "Instantâneos e reversão ({count})",
+    snapshotBadge: "Instantâneos: {count}",
+    snapshotsTitle: "Instantâneos da assinatura",
+    snapshotsHint:
+      "As listas anteriores de servidores são salvas automaticamente antes de cada atualização (até 3 mantidos).",
+    restoreSnapshot: "Restaurar",
+    noSnapshots: "Nenhum instantâneo salvo ainda.",
+    rolledBack: "Instantâneo restaurado ({count} servidores)",
+    updateAllNoneEligible:
+      "Todas as assinaturas são temporárias ou locais; atualize-as individualmente.",
+    updateAllSkipped:
+      "{count} assinatura(s) temporária(s) ou local(is) ignorada(s)",
   },
   operations: {
     refresh: "Atualizar",
@@ -328,6 +388,8 @@ export default {
       updateGfwlistAtIntervals:
         "Atualizar GFWList regularmente (unidade: hora)",
       dependTransparentMode: "Segue o proxy transparente/proxy do sistema",
+      autoProxyFirst: "Automático (Proxy primeiro, fallback Direto)",
+      autoDirectFirst: "Automático (Direto primeiro, fallback Proxy)",
       leastPing: "Menor latência primeiro",
       systemProxy: "Proxy do sistema",
       tunUnsupported: "não suportado nesta plataforma",
@@ -504,6 +566,18 @@ export default {
     qrcodeError:
       "Nenhum código QR encontrado na imagem. Tente uma imagem mais nítida.",
     notImage: "Escolha um arquivo de imagem",
+    sourceUrl: "URL da assinatura",
+    sourceFile: "Arquivo local / texto",
+    advancedOptions: "Opções de download e compatibilidade",
+    dropFileHint: "Clique ou solte um arquivo de assinatura aqui",
+    dropFileFormats: "Suporta Clash YAML, Base64, SIP008 JSON ou listas de links",
+    pasteContentLabel: "Ou cole o conteúdo da assinatura:",
+    optionalUrlLabel: "URL da assinatura associada (opcional)",
+    optionalUrlHint:
+      "Deixe em branco para salvar como assinatura offline local; preencha para permitir futuras atualizações remotas.",
+    fileTooLarge: "O arquivo excede o limite de 32 MiB",
+    fileReadFailed: "Não foi possível ler o arquivo selecionado",
+    offlineSuccess: "Assinatura offline importada ({count} servidores)",
     success: "Importação concluída",
     failed: "Falha na importação: {message}",
     timeout:
@@ -910,6 +984,11 @@ export default {
     NODE_DNS_CONFLICT:
       "O domínio do nó {domain} usa DNS diferentes nas assinaturas conectadas. Escolha o mesmo endereço para o domínio compartilhado.",
     SUBSCRIPTION_EMPTY: "A assinatura não contém servidores.",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "Atualização bloqueada para proteger os servidores atuais ({oldCount} -> {newCount} servidores).",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "Assinatura local não possui URL remota. Use Trocar link / Atualizar offline.",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Nenhum instantâneo disponível para restaurar.",
     SUBSCRIPTION_NOT_FOUND:
       "A assinatura #{id} não existe. Recarregue a página.",
     SERVER_NOT_FOUND:

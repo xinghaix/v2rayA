@@ -45,10 +45,19 @@ func Import(url string, which *configure.NodeRef) (err error) {
 
 // ImportWithOptions imports a link and applies options if it is a subscription.
 func ImportWithOptions(url string, which *configure.NodeRef, options SubscriptionFetchOptions) (err error) {
+	_, err = ImportWithOptionsDetailed(url, which, options)
+	return err
+}
+
+// ImportWithOptionsDetailed imports a link and returns fetch metadata when importing a subscription.
+func ImportWithOptionsDetailed(url string, which *configure.NodeRef, options SubscriptionFetchOptions) (*SubscriptionFetchResult, error) {
 	log.Trace("Import: received url=%v, which=%+v", url, which)
+	if strings.TrimSpace(options.Content) != "" {
+		return ImportSubscriptionDetailed(url, options)
+	}
 	url = strings.TrimSpace(url)
 	if lines := strings.Split(url, "\n"); len(lines) >= 2 || strings.HasPrefix(url, "{") {
-		return ImportServer(url, which)
+		return nil, ImportServer(url, which)
 	}
 	// "http" and "https" are deliberately absent: a bare http(s) URL has
 	// always meant a subscription here, and single HTTP proxy nodes are
@@ -64,12 +73,12 @@ func ImportWithOptions(url string, which *configure.NodeRef, options Subscriptio
 	}
 	urlLower := strings.ToLower(url)
 	if PluginManagerValidateLink(url) || common.HasAnyPrefix(urlLower, supportedPrefix) {
-		return ImportServer(url, which)
+		return nil, ImportServer(url, which)
 	}
 	if isBareHttpProxyLink(url) {
-		return ImportServer(url, which)
+		return nil, ImportServer(url, which)
 	}
-	return ImportSubscriptionWithOptions(url, options)
+	return ImportSubscriptionDetailed(url, options)
 }
 
 // isBareHttpProxyLink recognises the one http(s) URL shape that cannot be a
@@ -184,6 +193,46 @@ func ImportServer(url string, which *configure.NodeRef) (err error) {
 	return
 }
 
+func normalizeSubscriptionURL(raw string) string {
+	source := strings.TrimSpace(raw)
+	if source == "" {
+		return ""
+	}
+	if u, err := url2.Parse(source); err == nil {
+		switch strings.ToLower(u.Scheme) {
+		case "sub":
+			payload := source[len(u.Scheme)+3:]
+			if decoded, e := common.Base64StdDecode(payload); e == nil {
+				return decoded
+			}
+			if decoded, e := common.Base64URLDecode(payload); e == nil {
+				return decoded
+			}
+		case "":
+			u.Scheme = "http"
+			return u.String()
+		}
+	}
+	return source
+}
+
+func makeLocalSubscriptionAddress(remarks string) string {
+	slug := strings.TrimSpace(remarks)
+	slug = strings.Map(func(r rune) rune {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, slug)
+	slug = strings.Trim(slug, "-.")
+	if slug == "" {
+		slug = "offline"
+	}
+	return fmt.Sprintf("%s://%s-%d", configure.LocalSubscriptionScheme, slug, time.Now().UnixNano())
+}
+
 // ImportSubscription fetches url (or the base64 payload of a sub:// link),
 // parses the server list it returns and stores it as a new subscription.
 func ImportSubscription(url string) (err error) {
@@ -192,11 +241,45 @@ func ImportSubscription(url string) (err error) {
 
 // ImportSubscriptionWithOptions imports a subscription with one-shot download options.
 func ImportSubscriptionWithOptions(url string, options SubscriptionFetchOptions) (err error) {
+	_, err = ImportSubscriptionDetailed(url, options)
+	return err
+}
+
+// ImportSubscriptionDetailed imports a subscription (remote URL or offline file/text)
+// and returns fetch details.
+func ImportSubscriptionDetailed(url string, options SubscriptionFetchOptions) (*SubscriptionFetchResult, error) {
+	if err := configure.ValidateSubscriptionUserAgent(options.UserAgent); err != nil {
+		return nil, err
+	}
 	resolv.CheckResolvConf()
 	url = strings.TrimSpace(url)
-	{
-		source := url
-		if u, err := url2.Parse(source); err == nil {
+
+	var source string
+	var infos []serverObj.ServerObj
+	var meta subscriptionMetadata
+	var result SubscriptionFetchResult
+	var err error
+	savedUA := strings.TrimSpace(options.UserAgent)
+
+	if strings.TrimSpace(options.Content) != "" {
+		var status string
+		infos, status, err = parseSubscriptionRawBytes([]byte(options.Content))
+		if err != nil {
+			return nil, err
+		}
+		meta = subscriptionMetadata{info: status}
+		if url != "" {
+			source = normalizeSubscriptionURL(url)
+		} else {
+			source = makeLocalSubscriptionAddress(options.Remarks)
+		}
+		result = SubscriptionFetchResult{
+			Route:     "offline",
+			NodeCount: len(infos),
+		}
+	} else {
+		source = url
+		if u, parseErr := url2.Parse(source); parseErr == nil {
 			switch strings.ToLower(u.Scheme) {
 			case "sub":
 				// strip the "sub://" (case-insensitive) scheme, then base64 decode
@@ -206,7 +289,7 @@ func ImportSubscriptionWithOptions(url string, options SubscriptionFetchOptions)
 				if source, e = common.Base64StdDecode(payload); e != nil {
 					if source, e = common.Base64URLDecode(payload); e != nil {
 						err := fmt.Errorf("sub:// link payload is not valid base64; expected sub://BASE64(subscription URL)")
-						return common.Coded("SUBSCRIPTION_FETCH_FAILED", err, map[string]interface{}{
+						return nil, common.Coded("SUBSCRIPTION_FETCH_FAILED", err, map[string]interface{}{
 							"host":   "unknown host",
 							"detail": err.Error(),
 						})
@@ -217,49 +300,50 @@ func ImportSubscriptionWithOptions(url string, options SubscriptionFetchOptions)
 				source = u.String()
 			}
 		}
-		client, e := subscriptionHTTPClientWithOptions(SubscriptionFetchOptions{
-			BypassProxy: options.BypassProxy,
-			Host:        subscriptionHost(source),
-		})
-		if e != nil {
-			return e
-		}
-		c := *client
-		c.Timeout = 90 * time.Second
-		// assign, do not redeclare: a shadowed err here made the
-		// AppendSubscriptions failure below vanish behind a nil return
-		var infos []serverObj.ServerObj
-		var meta subscriptionMetadata
-		infos, meta, err = resolveSubscriptionWithContext(context.Background(), source, &c)
+		fetchOpts := options
+		fetchOpts.Host = subscriptionHost(source)
+		infos, meta, result, err = fetchSubscriptionWithPlan(context.Background(), source, fetchOpts, "", 90*time.Second)
 		if err != nil {
-			return fmt.Errorf("could not fetch subscription from %s: %w", subscriptionHost(source), err)
+			return nil, fmt.Errorf("could not fetch subscription from %s: %w", subscriptionHost(source), err)
 		}
-
-		// info to serverRawV2
-		servers := make([]configure.ServerRaw, len(infos))
-		for i, v := range infos {
-			servers[i] = configure.ServerRaw{ServerObj: v}
+		// Remember the working compatibility UA preset when the default UA hit 403
+		// so subsequent updates succeed on the first request without another 403.
+		if savedUA == "" && result.UAFallbackUsed && result.UserAgentUsed != "" && result.UserAgentUsed != configure.SubscriptionUADefault && result.UserAgentUsed != "custom" {
+			savedUA = result.UserAgentUsed
 		}
-
-		// Deduplicate identical share links while preserving distinct servers that
-		// happen to use the same protocol and endpoint.
-		seen := make(map[string]struct{})
-		uniqueServers := make([]configure.ServerRaw, 0, len(servers))
-		for _, s := range servers {
-			key := s.ServerObj.ExportToURL()
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			uniqueServers = append(uniqueServers, s)
-		}
-		err = configure.AppendSubscriptions([]*configure.SubscriptionRaw{{
-			Address:      source,
-			Status:       string(touch.NewUpdateStatus()),
-			Servers:      uniqueServers,
-			Info:         meta.info,
-			ProfileTitle: meta.profileTitle,
-		}})
 	}
-	return
+
+	// info to serverRawV2
+	servers := make([]configure.ServerRaw, len(infos))
+	for i, v := range infos {
+		servers[i] = configure.ServerRaw{ServerObj: v}
+	}
+
+	// Deduplicate identical share links while preserving distinct servers that
+	// happen to use the same protocol and endpoint.
+	seen := make(map[string]struct{})
+	uniqueServers := make([]configure.ServerRaw, 0, len(servers))
+	for _, s := range servers {
+		key := s.ServerObj.ExportToURL()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		uniqueServers = append(uniqueServers, s)
+	}
+	result.NodeCount = len(uniqueServers)
+	err = configure.AppendSubscriptions([]*configure.SubscriptionRaw{{
+		Address:      source,
+		Remarks:      strings.TrimSpace(options.Remarks),
+		Status:       string(touch.NewUpdateStatus()),
+		Servers:      uniqueServers,
+		Info:         meta.info,
+		ProfileTitle: meta.profileTitle,
+		UserAgent:    savedUA,
+		Temporary:    options.Temporary,
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
 }

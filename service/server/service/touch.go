@@ -73,5 +73,17 @@ func DeleteWhich(ws []*configure.Which) (err error) {
 	if !bDeletedServer {
 		serversIndexes = nil
 	}
-	return configure.RemoveNodes(subscriptionsIndexes, serversIndexes, configure.NewNodeRefs(cssAfter))
+	var deletedSubDBIDs []int64
+	for _, idx := range subscriptionsIndexes {
+		if sub := configure.GetSubscription(idx); sub != nil && sub.DatabaseID > 0 {
+			deletedSubDBIDs = append(deletedSubDBIDs, sub.DatabaseID)
+		}
+	}
+	if err = configure.RemoveNodes(subscriptionsIndexes, serversIndexes, configure.NewNodeRefs(cssAfter)); err != nil {
+		return err
+	}
+	for _, dbID := range deletedSubDBIDs {
+		configure.ClearSubscriptionRuntimeError(dbID)
+	}
+	return nil
 }

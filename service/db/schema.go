@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     update_interval_minutes INTEGER NOT NULL DEFAULT 0,
     failure_interval_minutes INTEGER NOT NULL DEFAULT 1,
     allow_direct_recovery INTEGER NOT NULL DEFAULT 0,
+    user_agent TEXT NOT NULL DEFAULT '',
+    temporary INTEGER NOT NULL DEFAULT 0,
     filter TEXT DEFAULT '',
     group_id TEXT DEFAULT '',
     sort INTEGER NOT NULL DEFAULT 0,
@@ -64,6 +66,19 @@ CREATE TABLE IF NOT EXISTS outbound_names (
     name TEXT PRIMARY KEY,
     sort INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS subscription_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sub_id INTEGER NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    profile_title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    info TEXT NOT NULL DEFAULT '',
+    server_count INTEGER NOT NULL DEFAULT 0,
+    servers_json TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_snapshots_sub_id ON subscription_snapshots(sub_id, id DESC);
 `
 
 // InitSchema creates all tables if they don't exist
@@ -103,6 +118,8 @@ func MigrateSchema(db *sql.DB) error {
 		{"update_interval_minutes", "INTEGER NOT NULL DEFAULT 0"},
 		{"failure_interval_minutes", "INTEGER NOT NULL DEFAULT 1"},
 		{"allow_direct_recovery", "INTEGER NOT NULL DEFAULT 0"},
+		{"user_agent", "TEXT NOT NULL DEFAULT ''"},
+		{"temporary", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, column := range columns {
 		if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name = ?", column.name).Scan(&count); err != nil {
@@ -113,6 +130,22 @@ func MigrateSchema(db *sql.DB) error {
 				return err
 			}
 		}
+	}
+	if _, err := db.Exec(`
+CREATE TABLE IF NOT EXISTS subscription_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sub_id INTEGER NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    profile_title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    info TEXT NOT NULL DEFAULT '',
+    server_count INTEGER NOT NULL DEFAULT 0,
+    servers_json TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_snapshots_sub_id ON subscription_snapshots(sub_id, id DESC);
+`); err != nil {
+		return err
 	}
 	if err := migrateLegacyOutboundTables(db); err != nil {
 		return err

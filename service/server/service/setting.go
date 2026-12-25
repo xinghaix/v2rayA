@@ -32,6 +32,9 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 	if err := configure.ValidateAutoStartSetting(setting); err != nil {
 		return err
 	}
+	if err := configure.ValidateSubscriptionUserAgent(setting.SubscriptionUserAgent); err != nil {
+		return err
+	}
 	if setting.LogLevel == "" {
 		setting.LogLevel = conf.GetEnvironmentConfig().LogLevel
 	}

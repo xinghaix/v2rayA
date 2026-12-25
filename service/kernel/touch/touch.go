@@ -33,6 +33,12 @@ type Subscription struct {
 	UpdateIntervalMinutes  *int                              `json:"updateIntervalMinutes"`
 	FailureIntervalMinutes *int                              `json:"failureIntervalMinutes"`
 	AllowDirectRecovery    *bool                             `json:"allowDirectRecovery,omitempty"`
+	UserAgent              *string                           `json:"userAgent,omitempty"`
+	Temporary              *bool                             `json:"temporary,omitempty"`
+	IsLocal                bool                              `json:"isLocal,omitempty"`
+	SnapshotCount          int                               `json:"snapshotCount,omitempty"`
+	LastError              string                            `json:"lastError,omitempty"`
+	LastErrorAt            string                            `json:"lastErrorAt,omitempty"`
 	AutoSelect             bool                              `json:"autoSelect"`
 	Remarks                string                            `json:"remarks,omitempty"`
 	ProfileTitle           string                            `json:"profileTitle,omitempty"`
@@ -78,25 +84,34 @@ func GenerateTouch() (t Touch) {
 	servers := configure.GetServers()
 	t.Servers = serverRawsToServers(servers)
 	subscriptions := configure.GetSubscriptions()
+	snapshotCounts := configure.CountSubscriptionSnapshotsBySubID()
 	t.Subscriptions = make([]Subscription, len(subscriptions))
 	for i, v := range subscriptions {
 		updateMode := v.UpdateMode
-		u, err := url.Parse(v.Address)
-		if err != nil {
-			// it may is OOCv1
-			tmp := make(map[string]string)
-			_ = jsoniter.Unmarshal([]byte(v.Address), &tmp)
-			if addr, ok := tmp["baseUrl"]; !ok {
-				log.Warn("%v", err)
-				continue
-			} else {
-				u, err = url.Parse(addr)
-				if err != nil {
+		isLocal := v.IsLocal()
+		host := ""
+		if !isLocal {
+			u, err := url.Parse(v.Address)
+			if err != nil {
+				// it may is OOCv1
+				tmp := make(map[string]string)
+				_ = jsoniter.Unmarshal([]byte(v.Address), &tmp)
+				if addr, ok := tmp["baseUrl"]; !ok {
 					log.Warn("%v", err)
 					continue
+				} else {
+					u, err = url.Parse(addr)
+					if err != nil {
+						log.Warn("%v", err)
+						continue
+					}
 				}
 			}
+			host = u.Host
 		}
+		userAgent := v.UserAgent
+		temporary := v.Temporary
+		rtErr, _ := configure.GetSubscriptionRuntimeError(v.DatabaseID)
 		t.Subscriptions[i] = Subscription{
 			NodeDns:                v.NodeDns,
 			Remarks:                v.Remarks,
@@ -105,9 +120,15 @@ func GenerateTouch() (t Touch) {
 			UpdateIntervalMinutes:  &v.UpdateIntervalMinutes,
 			FailureIntervalMinutes: &v.FailureIntervalMinutes,
 			AllowDirectRecovery:    &v.AllowDirectRecovery,
+			UserAgent:              &userAgent,
+			Temporary:              &temporary,
+			IsLocal:                isLocal,
+			SnapshotCount:          snapshotCounts[v.DatabaseID],
+			LastError:              rtErr.Message,
+			LastErrorAt:            rtErr.At,
 			AutoSelect:             v.AutoSelect,
 			ID:                     i + 1,
-			Host:                   u.Host,
+			Host:                   host,
 			Address:                v.Address,
 			Status:                 SubscriptionStatus(v.Status),
 			Servers:                serverRawsToServers(v.Servers),

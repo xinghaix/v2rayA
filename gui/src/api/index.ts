@@ -19,6 +19,7 @@ import type {
   Ports,
   Setting,
   SettingResponse,
+  SubscriptionSnapshotMeta,
   TouchResponse,
   VersionResponse,
   Which,
@@ -43,12 +44,26 @@ export const deleteTouch = (touches: Which[]) =>
   call<TouchResponse>({ url: "touch", method: "delete", data: { touches } });
 // The editor sends `which: null` for a new node, as the old page did; the
 // key stays in the body. Saving one node has no time limit, a batch has.
+export interface PutSubscriptionOptions {
+  bypassProxy?: boolean;
+  fetchMode?: string;
+  userAgent?: string;
+  forceOverwrite?: boolean;
+  content?: string;
+  address?: string;
+}
+
 export const postImport = (
   body: {
-    url: string;
+    url?: string;
     kind?: string;
     which?: Which | null;
     bypassProxy?: boolean;
+    fetchMode?: string;
+    userAgent?: string;
+    content?: string;
+    remarks?: string;
+    temporary?: boolean;
   },
   timeout: number = timeouts.import,
 ) =>
@@ -59,14 +74,46 @@ export const getSharingAddress = (touch: Which) =>
     method: "get",
     params: { touch },
   });
-export const putSubscription = (which: Which, bypassProxy = false) =>
-  call<TouchResponse>({
+export const putSubscription = (
+  which: Which,
+  options: boolean | PutSubscriptionOptions = false,
+) => {
+  const opts: PutSubscriptionOptions =
+    typeof options === "boolean"
+      ? options
+        ? { bypassProxy: true }
+        : {}
+      : options;
+  const data: Record<string, unknown> = { ...which };
+  if (opts.bypassProxy) data.bypassProxy = true;
+  if (opts.fetchMode) data.fetchMode = opts.fetchMode;
+  if (opts.userAgent) data.userAgent = opts.userAgent;
+  if (opts.forceOverwrite) data.forceOverwrite = true;
+  if (opts.content) data.content = opts.content;
+  if (opts.address) data.address = opts.address;
+  return call<TouchResponse>({
     url: "subscription",
     method: "put",
-    data: bypassProxy ? { ...which, bypassProxy: true } : which,
+    data,
   });
+};
 export const patchSubscription = (body: Record<string, unknown>) =>
   call<TouchResponse>({ url: "subscription", method: "patch", data: body });
+export const getSubscriptionSnapshots = (id: number) =>
+  call<{ snapshots: SubscriptionSnapshotMeta[] }>({
+    url: "subscription/snapshots",
+    method: "get",
+    params: { id },
+  });
+export const postSubscriptionRollback = (body: {
+  id: number;
+  snapshotId?: number;
+}) =>
+  call<TouchResponse>({
+    url: "subscription/rollback",
+    method: "post",
+    data: body,
+  });
 export const getNodeLatency = (whiches: Which[], signal?: AbortSignal) =>
   call<{ whiches: Which[] }>({
     url: "nodeLatency",

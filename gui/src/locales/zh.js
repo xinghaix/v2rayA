@@ -211,6 +211,65 @@ export default {
     updated: "订阅已更新",
     saved: "订阅已保存",
     saveFailed: "无法保存订阅：{message}",
+    proxyModeHint:
+      "自动模式会优先走主链路，失败时自动回退到另一条链路（内核停止时自动跳过代理）。",
+    fetchModes: {
+      label: "拉取路线",
+      followGlobal: "跟随全局设置",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "部分机场或 Cloudflare WAF 会对默认 v2rayA User-Agent 返回 403。",
+      followGlobal: "跟随全局设置",
+      default: "默认（v2rayA）",
+      custom: "自定义",
+      customLabel: "自定义 User-Agent",
+      customPlaceholder: "clash.meta",
+      tooLong: "长度不能超过 256 个字符。",
+      autoRetry403: "遇到 HTTP 403 时自动切换兼容 UA 重试",
+      autoRetry403Hint:
+        "当订阅服务器返回 403 时，自动改用 clash.meta 或 Chrome 等兼容 User-Agent 重试。",
+    },
+    temporary: "临时 / 限时订阅保护",
+    temporaryHint:
+      "跳过「更新全部」和后台自动更新，仅手动或通过本地文件更新，适合 1 小时有效期的订阅链接。",
+    temporaryBadge: "限时订阅",
+    localBadge: "本地导入",
+    localAddressHint:
+      "当前为本地离线订阅；填写 http(s):// 地址可改为远程更新，也可直接通过本地文件/文本更新。",
+    fallbackDirect: "已通过直连回退获取",
+    fallbackProxy: "已通过代理回退获取",
+    fallbackUA: "兼容 UA：{ua}",
+    suspiciousTitle: "检测到疑似过期或占位节点",
+    suspiciousMessage:
+      "为保护现有节点已阻止覆盖（节点数将从 {oldCount} 个骤降至 {newCount} 个）。",
+    suspiciousSamples: "本次返回节点：{samples}",
+    forceOverwrite: "仍要强制覆盖",
+    keepExisting: "保留现有节点",
+    cachedAfterError: "上次更新失败 · 使用本地缓存节点",
+    replaceSourceAction: "换链 / 离线更新",
+    replaceSourceTitle: "更换订阅链接或离线更新",
+    replaceUrlTab: "更换订阅链接",
+    replaceFileTab: "本地文件 / 文本",
+    newAddressLabel: "新的订阅地址",
+    replaceUrlHint:
+      "会先拉取新链接，成功后再原子替换订阅地址与节点；失败时保留原有配置。",
+    replaceFileHint:
+      "原地替换该订阅的节点列表，保留原有代理分组并自动保存一份历史快照。",
+    replaceUrlSubmit: "替换并更新",
+    replaceFileSubmit: "离线更新",
+    offlineUpdated: "已通过本地内容更新（{count} 个节点）",
+    snapshotsAction: "历史快照回滚（{count}）",
+    snapshotBadge: "快照 {count}",
+    snapshotsTitle: "订阅历史快照",
+    snapshotsHint:
+      "每次成功更新前会自动保存旧节点列表（最多保留最近 3 份），可随时一键回滚。",
+    restoreSnapshot: "恢复此快照",
+    noSnapshots: "暂无可恢复的历史快照。",
+    rolledBack: "已恢复历史快照（{count} 个节点）",
+    updateAllNoneEligible:
+      "当前所有订阅均为限时或本地订阅，请单独手动更新。",
+    updateAllSkipped: "已跳过 {count} 个限时或本地订阅",
   },
   operations: {
     refresh: "刷新",
@@ -313,6 +372,8 @@ export default {
       updateGfwlistWhenStart: "服务端启动时更新 GFWList",
       updateGfwlistAtIntervals: "每隔一段时间更新 GFWList（单位：小时）",
       dependTransparentMode: "跟随透明代理/系统代理",
+      autoProxyFirst: "自动（优先代理，失败回退直连）",
+      autoDirectFirst: "自动（优先直连，失败回退代理）",
       leastPing: "最小时延优先",
       systemProxy: "系统代理",
       tunUnsupported: "此平台不支持",
@@ -482,6 +543,18 @@ export default {
     batchMessage: "一行一个节点链接:",
     qrcodeError: "图片中未识别到二维码，请换一张更清晰的图片",
     notImage: "请选择图片文件",
+    sourceUrl: "订阅链接",
+    sourceFile: "本地文件 / 文本",
+    advancedOptions: "拉取与兼容选项",
+    dropFileHint: "点击选择或拖入订阅文件",
+    dropFileFormats: "支持 Clash YAML、Base64、SIP008 JSON 或节点链接列表",
+    pasteContentLabel: "或直接粘贴订阅原文：",
+    optionalUrlLabel: "关联订阅链接（可选）",
+    optionalUrlHint:
+      "留空则创建本地离线订阅；填写后后续也可通过该链接远程更新。",
+    fileTooLarge: "文件大小超过 32 MiB 限制",
+    fileReadFailed: "无法读取所选文件",
+    offlineSuccess: "已导入离线订阅（{count} 个节点）",
     success: "导入成功",
     failed: "导入失败：{message}",
     timeout: "导入超时，订阅服务器未及时响应",
@@ -865,6 +938,11 @@ export default {
     NODE_DNS_CONFLICT:
       "已连接订阅的节点域名 {domain} 配置了不同 DNS，请为共享域名选择相同地址。",
     SUBSCRIPTION_EMPTY: "订阅中没有节点。",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "检测到疑似过期或占位节点，已阻止覆盖（{oldCount} -> {newCount} 个节点）。",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "本地离线订阅没有远程地址，请使用「换链 / 离线更新」。",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "没有可恢复的历史快照。",
     SUBSCRIPTION_NOT_FOUND: "订阅 #{id} 不存在，请刷新页面。",
     SERVER_NOT_FOUND: "节点 #{id} 不存在（共有 {count} 个节点），请刷新页面。",
     SUBSCRIPTION_SERVER_NOT_FOUND:

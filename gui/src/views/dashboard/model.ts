@@ -9,7 +9,6 @@ import {
   postV2ray,
   putOutboundConnections,
   putOutboundSelection,
-  putSubscription,
 } from "@/api";
 import { watchConnected } from "@/api/connect";
 import { errorText } from "@/api/errors";
@@ -21,15 +20,19 @@ import type {
   Which,
 } from "@/api/types";
 import {
+  formatSubscriptionFetchMessage,
   openLoading,
   useConfirm,
   useDialog,
   useNotify,
   useSubscriptionBypass,
+  useSubscriptionUpdate,
 } from "@/composables";
 import ImportDialog from "@/dialogs/Import.vue";
 import SharingDialog from "@/dialogs/Sharing.vue";
 import SubscriptionDialog from "@/dialogs/Subscription.vue";
+import SubscriptionSnapshotsDialog from "@/dialogs/SubscriptionSnapshots.vue";
+import SubscriptionUpdateSourceDialog from "@/dialogs/SubscriptionUpdateSource.vue";
 import PortsDialog from "@/dialogs/settings/Ports.vue";
 import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
 import GroupMembersDialog from "./GroupMembers.vue";
@@ -73,6 +76,7 @@ export function useDashboard() {
   const { t, locale } = useI18n();
   const notify = useNotify();
   const subscriptionBypass = useSubscriptionBypass();
+  const { updateWithGuard } = useSubscriptionUpdate();
   const settings = useSettings();
   const touch = shallowRef<Touch>();
   const loading = ref(true);
@@ -380,10 +384,18 @@ export function useDashboard() {
   async function refreshSubscription(id: number, bypassProxy = false) {
     updating.value = id;
     try {
-      apply(
-        await putSubscription({ _type: "subscription", id }, bypassProxy),
+      const res = await updateWithGuard(
+        { _type: "subscription", id },
+        bypassProxy ? { bypassProxy: true } : {},
       );
+      if (!res) return;
+      apply(res);
       measured.value.clear();
+      if (res.fetchMeta?.fallbackUsed || res.fetchMeta?.uaFallbackUsed) {
+        notify.success(
+          formatSubscriptionFetchMessage(t, res.fetchMeta, "update"),
+        );
+      }
     } catch (err) {
       notify.warning(errorText(err));
     } finally {
@@ -413,6 +425,22 @@ export function useDashboard() {
           { width: 420 },
         );
         return;
+      }
+      if (action === "replace") {
+        const updated = await openDialog<boolean>(
+          SubscriptionUpdateSourceDialog,
+          { subscription },
+          { width: 520 },
+        ).result;
+        if (!updated) return;
+      }
+      if (action === "rollback") {
+        const restored = await openDialog<boolean>(
+          SubscriptionSnapshotsDialog,
+          { subscription },
+          { width: 520 },
+        ).result;
+        if (!restored) return;
       }
       if (action === "edit") {
         const saved = await openDialog<boolean>(
@@ -454,12 +482,25 @@ export function useDashboard() {
 
   async function updateAll() {
     if (subscriptionsBusy.value) return;
+    const eligible = subscriptions.value.filter(
+      (sub) =>
+        !sub.temporary &&
+        !sub.isLocal &&
+        !sub.address.toLowerCase().startsWith("local://"),
+    );
+    const skipped = subscriptions.value.length - eligible.length;
+    if (!eligible.length) {
+      notify.info(t("subscription.updateAllNoneEligible"));
+      return;
+    }
     updatingAll.value = true;
     try {
       const bypassProxy = await subscriptionBypass(true);
       if (bypassProxy === null) return;
-      for (const { id } of subscriptions.value)
-        await refreshSubscription(id, bypassProxy);
+      for (const { id } of eligible) await refreshSubscription(id, bypassProxy);
+      if (skipped > 0) {
+        notify.info(t("subscription.updateAllSkipped", { count: skipped }));
+      }
     } catch (err) {
       notify.warning(errorText(err));
     } finally {

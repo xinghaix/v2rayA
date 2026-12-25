@@ -80,3 +80,14 @@ Alterar o endereço, o modo ou os intervalos reinicia imediatamente uma programa
 Importações e atualizações manuais ou programadas seguem o **Modo ao atualizar assinaturas**; a rota proxy/PAC salva nunca muda silenciosamente. Se proxy/PAC estiver selecionado enquanto o núcleo estiver parado, uma importação ou atualização manual perguntará se deve ignorar o proxy e baixar diretamente somente nessa solicitação; recusar cancela a solicitação. As atualizações programadas mantêm a rota configurada. Somente uma tentativa de recuperação após a falha de todos os servidores pode repetir diretamente se a rota de download falhar. Cada desvio é registrado; a rede pode ver o endereço do serviço de assinatura. Isso exige a opção separada **Ignorar a rota de download da assinatura durante a recuperação**, desativada por padrão para assinaturas novas e atualizadas. Sem ela, a recuperação continua tentando pelo proxy/PAC configurado. Com ela, a exceção vale apenas para baixar a assinatura, não para outro tráfego.
 
 Candidatos gerenciados por plugins não podem ser verificados com segurança pelo processo isolado. Se algum candidato salvo não puder ser verificado, a saúde é desconhecida: a recuperação da assinatura é suspensa e um aviso é registrado uma vez até que o catálogo possa ser verificado novamente. As atualizações regulares continuam. Cancelar uma verificação ou download de recuperação preserva um prazo futuro; o teste de latência do painel não desativa a recuperação.
+
+## Resiliência de assinaturas, compatibilidade de User-Agent e links temporários
+
+Em **Assinaturas → Atualização automática**, você pode escolher **Automático (Proxy primeiro, fallback Direto)** ou **Automático (Direto primeiro, fallback Proxy)** para alternar automaticamente de rota em caso de falha. Também é possível configurar um **User-Agent** global ou por assinatura (`clash.meta`, `clash-verge`, `Chrome` ou personalizado) e manter ativada a opção **Tentar novamente com User-Agent compatível em HTTP 403**.
+
+Para provedores cujos links de assinatura expiram após uma janela curta (por exemplo, 1 hora):
+
+- Marque a assinatura como **Link temporário / com expiração** para ignorá-la em **Atualizar todas** e nas agendas automáticas.
+- Atualizações suspeitas com queda abrupta para 1–2 nós ou avisos de link expirado são bloqueadas automaticamente em segundo plano e pedem confirmação em atualizações manuais.
+- Antes de cada atualização, o v2rayA salva automaticamente até 3 **Instantâneos** locais para reversão em um clique.
+- É possível importar um arquivo local ou texto diretamente como assinatura ou usar **Trocar link / Atualizar offline** em uma assinatura existente preservando os grupos de proxy.

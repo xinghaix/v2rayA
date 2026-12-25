@@ -44,6 +44,8 @@ const loaded: Setting = {
   subscriptionAutoUpdateMode: "auto_update_at_intervals",
   subscriptionAutoUpdateIntervalHour: 12,
   proxyModeWhenSubscribe: "direct",
+  subscriptionUserAgent: "",
+  subscriptionAutoRetryUA: true,
   tcpFastOpen: "default",
   logLevel: "info",
   nodeProbeMode: "",

@@ -20,7 +20,6 @@ import { useTraffic } from "@/composables/useTraffic";
 import { formatBytes, formatRate } from "@/lib/format";
 import EgressCard from "./dashboard/EgressCard.vue";
 import { useDashboard } from "./dashboard/model";
-import type { SubscriptionAction } from "./proxies/model";
 import {
   transparentModes,
   transparentTypes,
@@ -29,13 +28,6 @@ import {
 
 defineOptions({ name: "DashboardView" });
 const { t } = useI18n();
-/** the subscription menu's labels, by action */
-const actionKeys: Record<string, string> = {
-  update: "update",
-  edit: "modify",
-  share: "share",
-  delete: "delete",
-};
 const { width } = useDisplay();
 const wide = computed(() => width.value >= 600);
 const {
@@ -604,8 +596,32 @@ defineExpose({ sync: syncAll });
               :key="subscription.id"
               class="px-0 py-2"
             >
-              <p class="md3-title-small mb-1 dashboard-wrap" dir="auto">
-                {{ subscription.name }}
+              <p
+                class="md3-title-small mb-1 dashboard-wrap d-flex align-center flex-wrap ga-1"
+                dir="auto"
+              >
+                <span>{{
+                  subscription.name || t("subscription.localBadge")
+                }}</span>
+                <v-chip
+                  v-if="
+                    subscription.isLocal ||
+                    subscription.address.toLowerCase().startsWith('local://')
+                  "
+                  size="x-small"
+                  variant="tonal"
+                  color="secondary"
+                >
+                  {{ t("subscription.localBadge") }}
+                </v-chip>
+                <v-chip
+                  v-if="subscription.temporary"
+                  size="x-small"
+                  variant="tonal"
+                  color="tertiary"
+                >
+                  {{ t("subscription.temporaryBadge") }}
+                </v-chip>
               </p>
               <p
                 v-if="
@@ -631,6 +647,13 @@ defineExpose({ sync: syncAll });
                 color="primary"
                 class="mb-2"
               />
+              <p
+                v-if="subscription.lastError"
+                class="md3-body-small text-warning mb-1 text-truncate"
+                :title="subscription.lastError"
+              >
+                {{ t("subscription.cachedAfterError") }}
+              </p>
               <p class="md3-body-small text-on-surface-variant ma-0">
                 {{ t("dashboard.updatedAt", { time: subscription.updatedAt }) }}
               </p>
@@ -651,15 +674,41 @@ defineExpose({ sync: syncAll });
                   </template>
                   <v-list density="compact" min-width="200">
                     <v-list-item
-                      v-for="action in ['update', 'edit', 'share', 'delete']"
-                      :key="action"
-                      :title="t(`operations.${actionKeys[action]}`)"
-                      @click="
-                        subscriptionAction(
-                          subscription,
-                          action as SubscriptionAction,
+                      v-if="
+                        !(
+                          subscription.isLocal ||
+                          subscription.address
+                            .toLowerCase()
+                            .startsWith('local://')
                         )
                       "
+                      :title="t('operations.update')"
+                      @click="subscriptionAction(subscription, 'update')"
+                    />
+                    <v-list-item
+                      :title="t('subscription.replaceSourceAction')"
+                      @click="subscriptionAction(subscription, 'replace')"
+                    />
+                    <v-list-item
+                      v-if="(subscription.snapshotCount ?? 0) > 0"
+                      :title="
+                        t('subscription.snapshotsAction', {
+                          count: subscription.snapshotCount,
+                        })
+                      "
+                      @click="subscriptionAction(subscription, 'rollback')"
+                    />
+                    <v-list-item
+                      :title="t('operations.modify')"
+                      @click="subscriptionAction(subscription, 'edit')"
+                    />
+                    <v-list-item
+                      :title="t('operations.share')"
+                      @click="subscriptionAction(subscription, 'share')"
+                    />
+                    <v-list-item
+                      :title="t('operations.delete')"
+                      @click="subscriptionAction(subscription, 'delete')"
                     />
                   </v-list>
                 </v-menu>

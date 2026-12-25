@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// Subscription refresh policy and the existing PROXY auto-selection option.
+// Subscription refresh policy, UA compatibility, temporary-link protection,
+// and the existing PROXY auto-selection option.
 import { computed, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { patchSubscription } from "@/api";
@@ -7,6 +8,11 @@ import { errorText } from "@/api/errors";
 import type { TouchSubscription } from "@/api/types";
 import { useNotify } from "@/composables/useNotify";
 import { subscriptionName } from "@/views/subscriptions/model";
+import {
+  resolveUserAgentValue,
+  splitUserAgentValue,
+  subscriptionUserAgentItems,
+} from "@/views/settings/options";
 
 defineOptions({ name: "SubscriptionDialog" });
 const props = defineProps<{ subscription: TouchSubscription }>();
@@ -14,16 +20,22 @@ const emit = defineEmits<{ close: [saved?: boolean] }>();
 const { t } = useI18n();
 const notify = useNotify();
 
+const initialUA = splitUserAgentValue(props.subscription.userAgent, true);
+const uaPreset = ref(initialUA.preset);
+const uaCustom = ref(initialUA.custom);
+
 // the old page sent the row with its servers emptied
 const form = reactive({
   updateMode: "disabled" as NonNullable<TouchSubscription["updateMode"]>,
   updateIntervalMinutes: 0,
   failureIntervalMinutes: 1,
   allowDirectRecovery: false,
+  temporary: false,
   ...props.subscription,
   servers: [],
   nodeDns: props.subscription.nodeDns || "auto",
 });
+
 const updateModes = computed(() => [
   { value: "disabled", title: t("subscription.updateModes.disabled") },
   { value: "on_start", title: t("subscription.updateModes.onStart") },
@@ -33,6 +45,10 @@ const updateModes = computed(() => [
     title: t("subscription.updateModes.intervalFailsafe"),
   },
 ]);
+const uaItems = computed(() => subscriptionUserAgentItems(t, true));
+const isLocalAddress = computed(() =>
+  form.address.trim().toLowerCase().startsWith("local://"),
+);
 const needsRegularInterval = computed(
   () =>
     form.updateMode === "at_interval" ||
@@ -64,14 +80,33 @@ const intervalRule = (minimum: number) => (v: unknown) =>
     Number(v) >= minimum &&
     Number(v) <= 525600) ||
   t("subscription.intervalInvalid", { minimum });
+const customUARule = (v: unknown) => {
+  const s = String(v ?? "").trim();
+  if (!s) return t("configureServer.required");
+  if (s.length > 256) return t("subscription.ua.tooLong");
+  return true;
+};
 
 async function save() {
   if (saving.value) return;
   form.nodeDns = form.nodeDns.trim() || "auto";
   if (!(await validation.value?.validate())?.valid) return;
+  const resolvedUA = resolveUserAgentValue(uaPreset.value, uaCustom.value);
+  const payload = {
+    ...form,
+    ...(props.subscription.userAgent !== undefined || resolvedUA !== ""
+      ? { userAgent: resolvedUA }
+      : {}),
+    ...(props.subscription.temporary !== undefined || form.temporary
+      ? { temporary: form.temporary }
+      : {}),
+  };
+  if (props.subscription.temporary === undefined && !form.temporary) {
+    delete (payload as Partial<typeof payload>).temporary;
+  }
   saving.value = true;
   try {
-    await patchSubscription({ subscription: form });
+    await patchSubscription({ subscription: payload });
     notify.success(t("subscription.saved"));
     emit("close", true);
   } catch (err) {
@@ -97,6 +132,10 @@ async function save() {
         <v-textarea
           v-model="form.address"
           :label="t('subscription.subscription')"
+          :hint="
+            isLocalAddress ? t('subscription.localAddressHint') : undefined
+          "
+          :persistent-hint="isLocalAddress"
           rows="2"
           auto-grow
           dir="ltr"
@@ -119,6 +158,7 @@ async function save() {
         />
         <v-select
           v-model="form.updateMode"
+          class="update-mode-select"
           :items="updateModes"
           :label="t('subscription.updateMode')"
         />
@@ -161,6 +201,29 @@ async function save() {
             {{ t("subscription.recoveryRouteHelp") }}
           </p>
         </div>
+        <v-select
+          v-model="uaPreset"
+          class="ua-select mb-3"
+          :items="uaItems"
+          :label="t('subscription.ua.label')"
+        />
+        <v-text-field
+          v-if="uaPreset === 'custom'"
+          v-model="uaCustom"
+          :label="t('subscription.ua.customLabel')"
+          :placeholder="t('subscription.ua.customPlaceholder')"
+          :rules="[customUARule]"
+          dir="ltr"
+          class="mb-3"
+        />
+        <v-switch
+          v-model="form.temporary"
+          :label="t('subscription.temporary')"
+          hide-details
+        />
+        <p class="md3-body-small text-medium-emphasis mb-3">
+          {{ t("subscription.temporaryHint") }}
+        </p>
         <v-switch
           v-model="form.autoSelect"
           :label="t('subscription.autoSelect')"

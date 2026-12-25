@@ -36,10 +36,12 @@ const subscription = {
 
 test("offers four modes and only shows fields required by the mode", async () => {
   wrapper = mountWithApp(Subscription, { props: { subscription } });
-  const mode = wrapper.findComponent(VSelect);
+  const mode = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("update-mode-select"))!;
   expect(mode.props("items")).toHaveLength(4);
   expect(wrapper.findAll('input[type="number"]')).toHaveLength(0);
-  expect(wrapper.findAllComponents(VSwitch)).toHaveLength(1);
+  expect(wrapper.findAllComponents(VSwitch)).toHaveLength(2);
   expect(
     wrapper
       .findAllComponents(VSwitch)
@@ -229,4 +231,26 @@ test("a rejected node DNS leaves the dialog open and retryable", async () => {
   await wrapper.get(".node-dns input").setValue("auto");
   await save();
   expect(wrapper.emitted("close")).toEqual([[true]]);
+});
+
+test("persists per-subscription User-Agent and temporary link flag", async () => {
+  wrapper = mountWithApp(Subscription, { props: { subscription } });
+  const uaSelect = wrapper
+    .findAllComponents(VSelect)
+    .find((s) => s.classes().includes("ua-select"))!;
+  uaSelect.vm.$emit("update:modelValue", "clash_meta");
+  const tempSwitch = wrapper
+    .findAllComponents(VSwitch)
+    .find((s) => s.props("label") === "Temporary / expiring link")!;
+  tempSwitch.vm.$emit("update:modelValue", true);
+  await flushPromises();
+  await save();
+  expect(patchSubscription).toHaveBeenCalledWith({
+    subscription: {
+      ...subscription,
+      nodeDns: "auto",
+      userAgent: "clash_meta",
+      temporary: true,
+    },
+  });
 });

@@ -295,6 +295,8 @@ func Run() error {
 		auth.DELETE("geoAssets", controller.DeleteGeoAsset)
 		auth.PUT("subscription", controller.PutSubscription)
 		auth.PATCH("subscription", controller.PatchSubscription)
+		auth.GET("subscription/snapshots", controller.GetSubscriptionSnapshots)
+		auth.POST("subscription/rollback", controller.PostSubscriptionRollback)
 		auth.GET("ports", controller.GetPorts)
 		auth.PUT("ports", controller.PutPorts)
 		auth.GET("customInbound", controller.GetCustomInbound)

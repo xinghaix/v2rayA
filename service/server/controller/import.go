@@ -25,7 +25,12 @@ func PostImport(ctx *gin.Context) {
 		// BypassProxy selects a direct route for this one subscription fetch.
 		// It records the user's consent to go direct; the server does not
 		// check that the proxy route is actually unavailable.
-		BypassProxy bool `json:"bypassProxy"`
+		BypassProxy bool   `json:"bypassProxy"`
+		FetchMode   string `json:"fetchMode"`
+		UserAgent   string `json:"userAgent"`
+		Content     string `json:"content"`
+		Remarks     string `json:"remarks"`
+		Temporary   bool   `json:"temporary"`
 	}
 	if err := ctx.ShouldBindJSON(&body); err != nil {
 		common.ResponseError(ctx, badRequest("import", fmt.Sprintf("request body must be a JSON object with \"url\" (string) and optional \"kind\" and \"which\": %v", err)))
@@ -42,14 +47,24 @@ func PostImport(ctx *gin.Context) {
 		}
 	}
 
+	opts := service.SubscriptionFetchOptions{
+		BypassProxy: body.BypassProxy,
+		FetchMode:   body.FetchMode,
+		UserAgent:   body.UserAgent,
+		Content:     body.Content,
+		Remarks:     body.Remarks,
+		Temporary:   body.Temporary,
+	}
+
+	var fetchMeta *service.SubscriptionFetchResult
 	var err error
 	switch body.Kind {
 	case "server":
 		err = service.ImportServer(body.URL, which)
 	case "subscription":
-		err = service.ImportSubscriptionWithOptions(body.URL, service.SubscriptionFetchOptions{BypassProxy: body.BypassProxy})
+		fetchMeta, err = service.ImportSubscriptionDetailed(body.URL, opts)
 	case "":
-		err = service.ImportWithOptions(body.URL, which, service.SubscriptionFetchOptions{BypassProxy: body.BypassProxy})
+		fetchMeta, err = service.ImportWithOptionsDetailed(body.URL, which, opts)
 	default:
 		common.ResponseError(ctx, common.Coded("INVALID_KIND", logError(fmt.Sprintf("kind %q is not valid; expected \"server\" or \"subscription\"", body.Kind)), map[string]interface{}{"kind": body.Kind}))
 		return
@@ -58,5 +73,5 @@ func PostImport(ctx *gin.Context) {
 		common.ResponseError(ctx, logError(err))
 		return
 	}
-	getTouch(ctx)
+	getTouchWithFetchMeta(ctx, fetchMeta)
 }

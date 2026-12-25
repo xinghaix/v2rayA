@@ -219,6 +219,65 @@ export default {
     updated: "اشتراک به‌روزرسانی شد",
     saved: "اشتراک ذخیره شد",
     saveFailed: "ذخیره اشتراک ناموفق بود: {message}",
+    proxyModeHint:
+      "حالت‌های خودکار ابتدا مسیر اصلی را امتحان می‌کنند و در صورت خطا به مسیر دیگر بازمی‌گردند (وقتی هسته متوقف است پروکسی رد می‌شود).",
+    fetchModes: {
+      label: "مسیر دریافت",
+      followGlobal: "پیروی از تنظیمات سراسری",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "برخی ارائه‌دهندگان یا فایروال Cloudflare درخواست‌های با User-Agent پیش‌فرض v2rayA را با خطای 403 مسدود می‌کنند.",
+      followGlobal: "پیروی از تنظیمات سراسری",
+      default: "پیش‌فرض (v2rayA)",
+      custom: "سفارشی",
+      customLabel: "User-Agent سفارشی",
+      customPlaceholder: "clash.meta",
+      tooLong: "نباید بیش از 256 نویسه باشد.",
+      autoRetry403: "تلاش مجدد با User-Agent سازگار در خطای HTTP 403",
+      autoRetry403Hint:
+        "هنگام دریافت 403 به‌طور خودکار با clash.meta یا Chrome دوباره تلاش می‌کند.",
+    },
+    temporary: "پیوند موقت / زمان‌دار",
+    temporaryHint:
+      "در به‌روزرسانی همه و به‌روزرسانی خودکار پس‌زمینه رد می‌شود؛ مناسب پیوندهای با اعتبار محدود.",
+    temporaryBadge: "موقت",
+    localBadge: "ورود محلی",
+    localAddressHint:
+      "اشتراک آفلاین است؛ برای به‌روزرسانی از راه دور نشانی http(s):// وارد کنید یا با فایل محلی به‌روزرسانی کنید.",
+    fallbackDirect: "دریافت با بازگشت به مستقیم",
+    fallbackProxy: "دریافت با بازگشت به پروکسی",
+    fallbackUA: "UA سازگار: {ua}",
+    suspiciousTitle: "احتمال انقضای اشتراک",
+    suspiciousMessage:
+      "برای محافظت از سرورهای فعلی، بازنویسی متوقف شد ({oldCount} -> {newCount} سرور).",
+    suspiciousSamples: "گره‌های دریافتی: {samples}",
+    forceOverwrite: "بازنویسی اجباری",
+    keepExisting: "حفظ سرورهای فعلی",
+    cachedAfterError: "آخرین به‌روزرسانی ناموفق بود · استفاده از حافظه پنهان",
+    replaceSourceAction: "جایگزینی پیوند / به‌روزرسانی آفلاین",
+    replaceSourceTitle: "جایگزینی پیوند یا به‌روزرسانی آفلاین",
+    replaceUrlTab: "جایگزینی پیوند",
+    replaceFileTab: "فایل محلی / متن",
+    newAddressLabel: "نشانی اشتراک جدید",
+    replaceUrlHint:
+      "ابتدا نشانی جدید دریافت می‌شود؛ تنها در صورت موفقیت نشانی و سرورها جایگزین می‌شوند.",
+    replaceFileHint:
+      "سرورها را درجا به‌روزرسانی می‌کند، گروه‌های پروکسی را حفظ می‌کند و یک نسخه پشتیبان ذخیره می‌کند.",
+    replaceUrlSubmit: "جایگزینی و به‌روزرسانی",
+    replaceFileSubmit: "به‌روزرسانی آفلاین",
+    offlineUpdated: "به‌صورت آفلاین به‌روزرسانی شد ({count} سرور)",
+    snapshotsAction: "نسخه‌های پشتیبان و بازگشت ({count})",
+    snapshotBadge: "پشتیبان: {count}",
+    snapshotsTitle: "نسخه‌های پشتیبان اشتراک",
+    snapshotsHint:
+      "پیش از هر به‌روزرسانی فهرست قبلی سرورها به‌طور خودکار ذخیره می‌شود (تا ۳ نسخه).",
+    restoreSnapshot: "بازیابی",
+    noSnapshots: "هنوز نسخه پشتیبانی ذخیره نشده است.",
+    rolledBack: "نسخه پشتیبان بازیابی شد ({count} سرور)",
+    updateAllNoneEligible:
+      "همه اشتراک‌ها موقت یا محلی هستند؛ آن‌ها را جداگانه به‌روزرسانی کنید.",
+    updateAllSkipped: "{count} اشتراک موقت یا محلی رد شد",
   },
   operations: {
     refresh: "تازه‌سازی",
@@ -321,6 +380,8 @@ export default {
       updateGfwlistWhenStart: "به‌روزرسانی GFWList هنگام شروع سرویس",
       updateGfwlistAtIntervals: "به‌روزرسانی منظم GFWList (واحد: ساعت)",
       dependTransparentMode: "پیروی از پروکسی شفاف/پروکسی سیستم",
+      autoProxyFirst: "خودکار (اولویت پروکسی، بازگشت به مستقیم)",
+      autoDirectFirst: "خودکار (اولویت مستقیم، بازگشت به پروکسی)",
       leastPing: "ابتدا کمترین تأخیر",
       systemProxy: "پروکسی سیستم",
       tunUnsupported: "در این سکو پشتیبانی نمی‌شود",
@@ -494,6 +555,18 @@ export default {
     batchMessage: "در هر خط یک پیوند سرور وارد کنید:",
     qrcodeError: "هیچ کد QRای در تصویر پیدا نشد. تصویر واضح‌تری را امتحان کنید",
     notImage: "یک فایل تصویری انتخاب کنید",
+    sourceUrl: "نشانی اشتراک",
+    sourceFile: "فایل محلی / متن",
+    advancedOptions: "گزینه‌های دریافت و سازگاری",
+    dropFileHint: "برای انتخاب کلیک کنید یا فایل اشتراک را اینجا رها کنید",
+    dropFileFormats: "پشتیبانی از Clash YAML، Base64، SIP008 JSON یا فهرست پیوند سرور",
+    pasteContentLabel: "یا محتوای اشتراک را جای‌گذاری کنید:",
+    optionalUrlLabel: "نشانی اشتراک مرتبط (اختیاری)",
+    optionalUrlHint:
+      "برای ذخیره به‌عنوان اشتراک آفلاین خالی بگذارید؛ برای به‌روزرسانی بعدی از راه دور پر کنید.",
+    fileTooLarge: "اندازه فایل از حد ۳۲ مگابایت بیشتر است",
+    fileReadFailed: "خواندن فایل انتخاب‌شده ممکن نیست",
+    offlineSuccess: "اشتراک آفلاین وارد شد ({count} سرور)",
     success: "وارد کردن با موفقیت انجام شد",
     failed: "وارد کردن ناموفق بود: {message}",
     timeout: "مهلت وارد کردن به پایان رسید. سرور اشتراک به‌موقع پاسخ نداد",
@@ -890,6 +963,11 @@ export default {
     NODE_DNS_CONFLICT:
       "دامنهٔ گره {domain} در اشتراک‌های متصل DNS متفاوتی دارد. برای دامنهٔ مشترک یک نشانی یکسان انتخاب کنید.",
     SUBSCRIPTION_EMPTY: "اشتراک شامل هیچ سروری نیست.",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "برای محافظت از سرورهای فعلی، به‌روزرسانی متوقف شد ({oldCount} -> {newCount} سرور).",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "اشتراک محلی نشانی راه دور ندارد. از جایگزینی پیوند / به‌روزرسانی آفلاین استفاده کنید.",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "نسخه پشتیبانی برای بازیابی موجود نیست.",
     SUBSCRIPTION_NOT_FOUND:
       "اشتراک #{id} وجود ندارد. صفحه را دوباره بارگیری کنید.",
     SERVER_NOT_FOUND:

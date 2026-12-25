@@ -283,6 +283,9 @@ func GetSettingNotNil() *Setting {
 			if isJSONFieldExists(b, "autoStartMaxDuration") {
 				r.AutoStartMaxDuration = raw.AutoStartMaxDuration
 			}
+			if isJSONFieldExists(b, "subscriptionUserAgent") {
+				r.SubscriptionUserAgent = raw.SubscriptionUserAgent
+			}
 		}
 	}
 	if r.TransparentType == "" {
@@ -306,11 +309,15 @@ func GetSettingNotNil() *Setting {
 		if !isJSONFieldExists(b, "autoStartRetryBackoff") {
 			r.AutoStartRetryBackoff = true
 		}
+		if !isJSONFieldExists(b, "subscriptionAutoRetryUA") {
+			r.SubscriptionAutoRetryUA = true
+		}
 	} else if e != nil || b == nil {
 		r.DnsCacheEnabled = true
 		r.DnsPrefetch = true
 		r.DnsNegativeCache = true
 		r.AutoStartRetryBackoff = true
+		r.SubscriptionAutoRetryUA = true
 	}
 	return r
 }

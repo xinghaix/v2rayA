@@ -220,6 +220,65 @@ export default {
     updated: "Subscription updated",
     saved: "Subscription saved",
     saveFailed: "Failed to save subscription: {message}",
+    proxyModeHint:
+      "Auto modes try the primary route first and fall back to the other route on failure (proxy is skipped when the core is stopped).",
+    fetchModes: {
+      label: "Download route",
+      followGlobal: "Follow global setting",
+    },
+    ua: {
+      label: "User-Agent",
+      hint: "Some providers or Cloudflare WAF rules block the default v2rayA User-Agent with HTTP 403.",
+      followGlobal: "Follow global setting",
+      default: "Default (v2rayA)",
+      custom: "Custom",
+      customLabel: "Custom User-Agent",
+      customPlaceholder: "clash.meta",
+      tooLong: "Must be 256 characters or fewer.",
+      autoRetry403: "Retry with compatible User-Agent on HTTP 403",
+      autoRetry403Hint:
+        "Automatically retries with clash.meta or Chrome when the server rejects the default User-Agent with 403.",
+    },
+    temporary: "Temporary / expiring link",
+    temporaryHint:
+      "Skips Update All and background auto-updates; update manually or from a local file during the link's active window.",
+    temporaryBadge: "Temporary",
+    localBadge: "Local import",
+    localAddressHint:
+      "Offline subscription. Set an http(s):// URL to enable remote updates, or update via local file/text.",
+    fallbackDirect: "fetched via direct fallback",
+    fallbackProxy: "fetched via proxy fallback",
+    fallbackUA: "compatible UA: {ua}",
+    suspiciousTitle: "Possible expired subscription detected",
+    suspiciousMessage:
+      "Update blocked to protect your current servers ({oldCount} -> {newCount} servers).",
+    suspiciousSamples: "Incoming nodes: {samples}",
+    forceOverwrite: "Overwrite anyway",
+    keepExisting: "Keep existing",
+    cachedAfterError: "Last update failed · using cached servers",
+    replaceSourceAction: "Replace link / Offline update",
+    replaceSourceTitle: "Replace link or update offline",
+    replaceUrlTab: "Replace URL",
+    replaceFileTab: "Local file / text",
+    newAddressLabel: "New subscription URL",
+    replaceUrlHint:
+      "Fetches the new URL first; the saved address and servers only change if the fetch succeeds.",
+    replaceFileHint:
+      "Updates servers in place while keeping proxy groups and saving a rollback snapshot.",
+    replaceUrlSubmit: "Replace and update",
+    replaceFileSubmit: "Update offline",
+    offlineUpdated: "Updated offline ({count} servers)",
+    snapshotsAction: "Snapshots & rollback ({count})",
+    snapshotBadge: "Snapshots: {count}",
+    snapshotsTitle: "Subscription snapshots",
+    snapshotsHint:
+      "Previous server lists are saved automatically before each update (up to 3 kept).",
+    restoreSnapshot: "Restore",
+    noSnapshots: "No snapshots saved yet.",
+    rolledBack: "Restored snapshot ({count} servers)",
+    updateAllNoneEligible:
+      "All subscriptions are marked temporary or local; update them individually.",
+    updateAllSkipped: "Skipped {count} temporary or local subscription(s)",
   },
   operations: {
     refresh: "Refresh",
@@ -322,6 +381,8 @@ export default {
       updateGfwlistWhenStart: "Update GFWList When Service Starts",
       updateGfwlistAtIntervals: "Update GFWList Regularly (Unit: hour)",
       dependTransparentMode: "Follows Transparent Proxy/System Proxy",
+      autoProxyFirst: "Auto (Proxy first, fallback Direct)",
+      autoDirectFirst: "Auto (Direct first, fallback Proxy)",
       leastPing: "Least Latency First",
       systemProxy: "System Proxy",
       tunUnsupported: "not supported on this platform",
@@ -497,6 +558,18 @@ export default {
     batchMessage: "One server link per line:",
     qrcodeError: "No QR code found in the image. Try a clearer image",
     notImage: "Choose an image file",
+    sourceUrl: "Subscription URL",
+    sourceFile: "Local file / text",
+    advancedOptions: "Fetch & compatibility options",
+    dropFileHint: "Click or drop a subscription file here",
+    dropFileFormats: "Supports Clash YAML, Base64, SIP008 JSON, or server link lists",
+    pasteContentLabel: "Or paste subscription content:",
+    optionalUrlLabel: "Associated subscription URL (optional)",
+    optionalUrlHint:
+      "Leave empty to store as a local offline subscription; fill in to enable future remote updates.",
+    fileTooLarge: "File exceeds the 32 MiB limit",
+    fileReadFailed: "Could not read the selected file",
+    offlineSuccess: "Imported offline subscription ({count} servers)",
     success: "Import succeeded",
     failed: "Import failed: {message}",
     timeout:
@@ -895,6 +968,11 @@ export default {
     NODE_DNS_CONFLICT:
       "Node domain {domain} uses different DNS endpoints in connected subscriptions. Choose the same endpoint for the shared domain.",
     SUBSCRIPTION_EMPTY: "The subscription contains no servers.",
+    SUBSCRIPTION_SUSPICIOUS_UPDATE:
+      "Update blocked to protect existing servers ({oldCount} -> {newCount} servers).",
+    SUBSCRIPTION_LOCAL_ONLY:
+      "Local subscription has no remote URL. Use Replace link / Offline update instead.",
+    SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "No snapshot available to restore.",
     SUBSCRIPTION_NOT_FOUND:
       "Subscription #{id} does not exist. Reload the page.",
     SERVER_NOT_FOUND:

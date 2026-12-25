@@ -1,0 +1,147 @@
+package configure
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	jsoniter "github.com/json-iterator/go"
+	"github.com/tidwall/gjson"
+	"github.com/v2rayA/v2rayA/db"
+)
+
+// SubscriptionSnapshotMeta is the lightweight snapshot metadata returned to the UI.
+type SubscriptionSnapshotMeta struct {
+	ID           int64  `json:"id"`
+	Address      string `json:"address"`
+	ProfileTitle string `json:"profileTitle,omitempty"`
+	Status       string `json:"status"`
+	Info         string `json:"info"`
+	ServerCount  int    `json:"serverCount"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// SubscriptionSnapshot holds a full point-in-time snapshot ready for restore.
+type SubscriptionSnapshot struct {
+	SubscriptionSnapshotMeta
+	Servers []ServerRaw
+}
+
+func SaveSubscriptionSnapshot(sub *SubscriptionRaw, maxKeep int) error {
+	if sub == nil || sub.DatabaseID <= 0 || len(sub.Servers) == 0 {
+		return nil
+	}
+	b, err := jsoniter.Marshal(sub.Servers)
+	if err != nil {
+		return err
+	}
+	return db.SaveSubscriptionSnapshot(
+		sub.DatabaseID,
+		sub.Address,
+		sub.ProfileTitle,
+		sub.Status,
+		sub.Info,
+		string(b),
+		len(sub.Servers),
+		maxKeep,
+	)
+}
+
+func ListSubscriptionSnapshots(subID int64) ([]SubscriptionSnapshotMeta, error) {
+	records, err := db.ListSubscriptionSnapshots(subID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SubscriptionSnapshotMeta, 0, len(records))
+	for _, r := range records {
+		out = append(out, SubscriptionSnapshotMeta{
+			ID:           r.ID,
+			Address:      r.Address,
+			ProfileTitle: r.ProfileTitle,
+			Status:       r.Status,
+			Info:         r.Info,
+			ServerCount:  r.ServerCount,
+			CreatedAt:    r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func GetSubscriptionSnapshot(subID int64, snapshotID int64) (*SubscriptionSnapshot, error) {
+	r, err := db.GetSubscriptionSnapshot(subID, snapshotID)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	rawList := gjson.Parse(r.ServersJSON).Array()
+	servers := make([]ServerRaw, 0, len(rawList))
+	for _, item := range rawList {
+		sr, err := Bytes2ServerRaw([]byte(item.Raw))
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode snapshot server: %w", err)
+		}
+		servers = append(servers, *sr)
+	}
+	return &SubscriptionSnapshot{
+		SubscriptionSnapshotMeta: SubscriptionSnapshotMeta{
+			ID:           r.ID,
+			Address:      r.Address,
+			ProfileTitle: r.ProfileTitle,
+			Status:       r.Status,
+			Info:         r.Info,
+			ServerCount:  len(servers),
+			CreatedAt:    r.CreatedAt,
+		},
+		Servers: servers,
+	}, nil
+}
+
+func CountSubscriptionSnapshotsBySubID() map[int64]int {
+	counts, err := db.CountSubscriptionSnapshotsBySubID()
+	if err != nil {
+		return nil
+	}
+	return counts
+}
+
+type SubscriptionRuntimeError struct {
+	Message string
+	At      string
+}
+
+var (
+	subRuntimeErrMu sync.RWMutex
+	subRuntimeErrs  = map[int64]SubscriptionRuntimeError{}
+)
+
+// SetSubscriptionRuntimeError records the latest fetch/update warning in memory
+// without mutating stored subscription rows.
+func SetSubscriptionRuntimeError(databaseID int64, message string) {
+	if databaseID <= 0 || message == "" {
+		return
+	}
+	subRuntimeErrMu.Lock()
+	subRuntimeErrs[databaseID] = SubscriptionRuntimeError{
+		Message: message,
+		At:      time.Now().Format(time.RFC3339),
+	}
+	subRuntimeErrMu.Unlock()
+}
+
+func ClearSubscriptionRuntimeError(databaseID int64) {
+	if databaseID <= 0 {
+		return
+	}
+	subRuntimeErrMu.Lock()
+	delete(subRuntimeErrs, databaseID)
+	subRuntimeErrMu.Unlock()
+}
+
+func GetSubscriptionRuntimeError(databaseID int64) (SubscriptionRuntimeError, bool) {
+	if databaseID <= 0 {
+		return SubscriptionRuntimeError{}, false
+	}
+	subRuntimeErrMu.RLock()
+	st, ok := subRuntimeErrs[databaseID]
+	subRuntimeErrMu.RUnlock()
+	return st, ok
+}

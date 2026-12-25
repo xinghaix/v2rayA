@@ -19,7 +19,7 @@ import (
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/common/httpClient"
 	"github.com/v2rayA/v2rayA/common/resolv"
-	"github.com/v2rayA/v2rayA/conf"
+	"github.com/v2rayA/v2rayA/db"
 	"github.com/v2rayA/v2rayA/db/configure"
 	"github.com/v2rayA/v2rayA/kernel/ipforward"
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
@@ -220,62 +220,7 @@ func ResolveSubscriptionWithClient(source string, client *http.Client) (infos []
 }
 
 func resolveSubscriptionWithContext(ctx context.Context, source string, client *http.Client) (infos []serverObj.ServerObj, meta subscriptionMetadata, err error) {
-	defer func() {
-		if err != nil {
-			var coded *common.CodedError
-			if !errors.As(err, &coded) {
-				err = common.Coded("SUBSCRIPTION_FETCH_FAILED", err, map[string]interface{}{
-					"host":   subscriptionHost(source),
-					"detail": err.Error(),
-				})
-			}
-		}
-	}()
-
-	c := *client
-	if c.Timeout < 30*time.Second {
-		c.Timeout = 30 * time.Second
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-	if err != nil {
-		return nil, meta, err
-	}
-	req.Header.Set("User-Agent", fmt.Sprintf("v2rayA/%s WebRequestHelper", conf.Version))
-	res, err := c.Do(req)
-	if err != nil {
-		return nil, meta, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode >= 400 {
-		return nil, meta, fmt.Errorf("subscription server answered %s", res.Status)
-	}
-	b, err := readSubscriptionBody(res)
-	if err != nil {
-		return nil, meta, err
-	}
-	// base64 decode. trapBOM due to https://github.com/v2rayA/v2rayA/issues/612
-	raw, err := common.Base64StdDecode(string(trapBOM(b)))
-	if err != nil {
-		raw, _ = common.Base64URLDecode(string(b))
-	}
-	infos, status, err := ResolveByLines(raw)
-	if err != nil {
-		return nil, meta, err
-	}
-	if len(infos) == 0 {
-		// an update that replaced the list with nothing would drop every
-		// node; treat an unparseable or empty body as a failed fetch
-		return nil, meta, common.Coded("SUBSCRIPTION_EMPTY", fmt.Errorf("no server found in the subscription response"), nil)
-	}
-	// The Subscription-Userinfo header is the standard form of the usage; a
-	// STATUS= line in the body is the provider's own prose for the same
-	// numbers. Showing both printed every figure twice in two formats.
-	sui := parseSubscriptionUserInfo(res.Header.Get("Subscription-Userinfo"))
-	if sui.Known() {
-		status = sui.String()
-	}
-	return infos, subscriptionMetadata{info: status, profileTitle: parseProfileTitle(res.Header.Get("Profile-Title"))}, nil
+	return resolveSubscriptionWithUA(ctx, source, client, "", 0)
 }
 
 func ResolveByLines(raw string) (infos []serverObj.ServerObj, status string, err error) {
@@ -302,7 +247,8 @@ func getDataUsageStatus(bytesUsed, bytesRemaining uint64) (status string) {
 	return
 }
 
-// SubscriptionFetchOptions controls routing for one subscription download.
+// SubscriptionFetchOptions controls routing, compatibility, and safety for one
+// subscription import or update.
 type SubscriptionFetchOptions struct {
 	// BypassProxy uses a direct client without changing the saved download route.
 	// It is a one-request user consent: callers must only set it after the user
@@ -315,6 +261,23 @@ type SubscriptionFetchOptions struct {
 	SubscriptionID int
 	// Host is the subscription host for logging; the full address is never logged.
 	Host string
+	// FetchMode overrides the global ProxyModeWhenSubscribe for this request
+	// ("auto_proxy", "auto_direct", "proxy", "direct", "pac").
+	FetchMode string
+	// UserAgent overrides the resolved User-Agent preset or literal value.
+	UserAgent string
+	// ForceOverwrite bypasses the suspicious placeholder/cliff-drop guard.
+	ForceOverwrite bool
+	// Content supplies offline Clash YAML / Base64 / SIP008 / link lines
+	// directly instead of fetching over HTTP.
+	Content string
+	// Address optionally replaces the stored subscription URL atomically on
+	// successful update.
+	Address string
+	// Remarks optionally names a newly imported subscription.
+	Remarks string
+	// Temporary marks a newly imported subscription as a short-lived link.
+	Temporary bool
 }
 
 func UpdateSubscription(index int, disconnectIfNecessary bool) (err error) {
@@ -323,26 +286,82 @@ func UpdateSubscription(index int, disconnectIfNecessary bool) (err error) {
 
 // UpdateSubscriptionWithOptions updates a subscription with one-shot download options.
 func UpdateSubscriptionWithOptions(index int, disconnectIfNecessary bool, options SubscriptionFetchOptions) (err error) {
+	_, err = UpdateSubscriptionDetailed(index, disconnectIfNecessary, options)
+	return err
+}
+
+// UpdateSubscriptionDetailed updates a subscription and reports how it was fetched.
+func UpdateSubscriptionDetailed(index int, disconnectIfNecessary bool, options SubscriptionFetchOptions) (*SubscriptionFetchResult, error) {
 	subscription := configure.GetSubscription(index)
 	if subscription == nil {
-		return common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d no longer exists; reload the page", index+1), map[string]interface{}{"id": index + 1})
+		return nil, common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d no longer exists; reload the page", index+1), map[string]interface{}{"id": index + 1})
 	}
-	addr := subscription.Address
-	c, err := subscriptionHTTPClientWithOptions(SubscriptionFetchOptions{
-		BypassProxy:    options.BypassProxy,
-		SubscriptionID: index + 1,
-		Host:           subscriptionHost(addr),
-	})
-	if err != nil {
-		return err
+	if err := configure.ValidateSubscriptionUserAgent(options.UserAgent); err != nil {
+		return nil, err
 	}
-	resolv.CheckResolvConf()
-	subscriptionInfos, meta, err := resolveSubscriptionWithContext(context.Background(), addr, c)
-	if err != nil {
-		log.Warn("Subscription fetch failed: %v", err)
-		return fmt.Errorf("could not fetch subscription from %s: %w", subscriptionHost(addr), err)
+
+	prevCount := len(subscription.Servers)
+	replaceAddr := strings.TrimSpace(options.Address)
+	var subscriptionInfos []serverObj.ServerObj
+	var meta subscriptionMetadata
+	var result SubscriptionFetchResult
+	var err error
+
+	if strings.TrimSpace(options.Content) != "" {
+		var status string
+		subscriptionInfos, status, err = parseSubscriptionRawBytes([]byte(options.Content))
+		if err != nil {
+			return nil, err
+		}
+		meta = subscriptionMetadata{info: status, profileTitle: subscription.ProfileTitle}
+		result = SubscriptionFetchResult{
+			Route:         "offline",
+			NodeCount:     len(subscriptionInfos),
+			PrevNodeCount: prevCount,
+		}
+	} else {
+		addr := subscription.Address
+		if replaceAddr != "" {
+			addr = normalizeSubscriptionURL(replaceAddr)
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(addr)), configure.LocalSubscriptionScheme+"://") {
+			return nil, common.Coded("SUBSCRIPTION_LOCAL_ONLY", fmt.Errorf("local subscription has no remote URL; update it from a local file/text or set a subscription URL"), nil)
+		}
+		resolv.CheckResolvConf()
+		fetchOpts := options
+		fetchOpts.SubscriptionID = index + 1
+		fetchOpts.Host = subscriptionHost(addr)
+		subscriptionInfos, meta, result, err = fetchSubscriptionWithPlan(context.Background(), addr, fetchOpts, subscription.UserAgent, 30*time.Second)
+		if err != nil {
+			log.Warn("Subscription fetch failed: %v", err)
+			configure.SetSubscriptionRuntimeError(subscription.DatabaseID, err.Error())
+			return nil, fmt.Errorf("could not fetch subscription from %s: %w", subscriptionHost(addr), err)
+		}
+		result.PrevNodeCount = prevCount
 	}
-	return storeSubscriptionUpdate(index, subscription, subscriptionInfos, meta, disconnectIfNecessary)
+
+	if !options.ForceOverwrite {
+		if suspicious, reason, samples := checkSuspiciousSubscriptionUpdate(subscription.Servers, subscriptionInfos); suspicious {
+			guardErr := suspiciousUpdateError(len(subscription.Servers), len(subscriptionInfos), reason, samples)
+			configure.SetSubscriptionRuntimeError(subscription.DatabaseID, guardErr.Error())
+			return nil, guardErr
+		}
+	}
+
+	nextBase := *subscription
+	if replaceAddr != "" {
+		nextBase.Address = normalizeSubscriptionURL(replaceAddr)
+		if meta.profileTitle == "" && nextBase.Address != subscription.Address {
+			nextBase.ProfileTitle = ""
+		}
+	}
+	if strings.TrimSpace(options.UserAgent) != "" {
+		nextBase.UserAgent = strings.TrimSpace(options.UserAgent)
+	}
+	if err := storeSubscriptionUpdate(index, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []serverObj.ServerObj, meta subscriptionMetadata, disconnect bool) error {
@@ -403,7 +422,11 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 		updated.Add(copy)
 	}
 	if !affected {
-		return configure.SetSubscriptionAndConnects(index, &next, updated)
+		if err := configure.SetSubscriptionAndConnects(index, &next, updated); err != nil {
+			return err
+		}
+		recordSuccessfulSubscriptionUpdate(old)
+		return nil
 	}
 	if err := configure.SetSubscriptionAndConnects(index, &next, updated); err != nil {
 		return err
@@ -415,7 +438,61 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 			return subscriptionCoreApplyError(err)
 		}
 	}
+	recordSuccessfulSubscriptionUpdate(old)
 	return nil
+}
+
+func recordSuccessfulSubscriptionUpdate(old *configure.SubscriptionRaw) {
+	if old == nil {
+		return
+	}
+	configure.ClearSubscriptionRuntimeError(old.DatabaseID)
+	if len(old.Servers) > 0 && old.DatabaseID > 0 {
+		if err := configure.SaveSubscriptionSnapshot(old, db.DefaultMaxSubscriptionSnapshots); err != nil {
+			log.Warn("[Subscriptions] failed to save snapshot for subscription %d: %v", old.DatabaseID, err)
+		}
+	}
+}
+
+func ListSubscriptionSnapshots(index int) ([]configure.SubscriptionSnapshotMeta, error) {
+	sub := configure.GetSubscription(index)
+	if sub == nil {
+		return nil, common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d does not exist; reload the page", index+1), map[string]interface{}{"id": index + 1})
+	}
+	return configure.ListSubscriptionSnapshots(sub.DatabaseID)
+}
+
+func RollbackSubscription(index int, snapshotID int64) (*SubscriptionFetchResult, error) {
+	sub := configure.GetSubscription(index)
+	if sub == nil {
+		return nil, common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d no longer exists; reload the page", index+1), map[string]interface{}{"id": index + 1})
+	}
+	snap, err := configure.GetSubscriptionSnapshot(sub.DatabaseID, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil || len(snap.Servers) == 0 {
+		return nil, common.Coded("SUBSCRIPTION_SNAPSHOT_NOT_FOUND", fmt.Errorf("no snapshot available to restore"), nil)
+	}
+	nodes := make([]serverObj.ServerObj, 0, len(snap.Servers))
+	for _, sr := range snap.Servers {
+		if sr.ServerObj != nil {
+			nodes = append(nodes, sr.ServerObj)
+		}
+	}
+	if len(nodes) == 0 {
+		return nil, common.Coded("SUBSCRIPTION_SNAPSHOT_NOT_FOUND", fmt.Errorf("snapshot contains no valid servers"), nil)
+	}
+	prevCount := len(sub.Servers)
+	meta := subscriptionMetadata{info: snap.Info, profileTitle: snap.ProfileTitle}
+	if err := storeSubscriptionUpdate(index, sub, nodes, meta, false); err != nil {
+		return nil, err
+	}
+	return &SubscriptionFetchResult{
+		Route:         "snapshot",
+		NodeCount:     len(nodes),
+		PrevNodeCount: prevCount,
+	}, nil
 }
 
 func subscriptionCoreApplyError(err error) error {
@@ -501,6 +578,17 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 	}
 	if raw.Address != subscription.Address {
 		raw.ProfileTitle = ""
+		configure.ClearSubscriptionRuntimeError(raw.DatabaseID)
+	}
+	if subscription.UserAgent != nil {
+		ua := strings.TrimSpace(*subscription.UserAgent)
+		if err := configure.ValidateSubscriptionUserAgent(ua); err != nil {
+			return err
+		}
+		raw.UserAgent = ua
+	}
+	if subscription.Temporary != nil {
+		raw.Temporary = *subscription.Temporary
 	}
 	raw.Remarks, raw.Address = subscription.Remarks, subscription.Address
 	raw.AutoSelect = subscription.AutoSelect

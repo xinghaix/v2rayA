@@ -42,9 +42,18 @@ const (
 	SubscriptionUpdateAtInterval       = SubscriptionUpdateMode("at_interval")
 	SubscriptionUpdateIntervalFailsafe = SubscriptionUpdateMode("interval_failsafe")
 
-	ProxyModeDirect = ProxyMode("direct")
-	ProxyModePac    = ProxyMode("pac")
-	ProxyModeProxy  = ProxyMode("proxy")
+	ProxyModeDirect     = ProxyMode("direct")
+	ProxyModePac        = ProxyMode("pac")
+	ProxyModeProxy      = ProxyMode("proxy")
+	ProxyModeAutoProxy  = ProxyMode("auto_proxy")
+	ProxyModeAutoDirect = ProxyMode("auto_direct")
+
+	SubscriptionUADefault    = "default"
+	SubscriptionUAClashMeta  = "clash_meta"
+	SubscriptionUAClashVerge = "clash_verge"
+	SubscriptionUAChrome     = "chrome"
+
+	LocalSubscriptionScheme = "local"
 
 	WhitelistMode = RulePortMode("whitelist")
 	GfwlistMode   = RulePortMode("gfwlist")

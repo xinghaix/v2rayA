@@ -1,12 +1,14 @@
 package configure
 
 import (
+	"fmt"
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/kernel/ipforward"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Setting struct {
@@ -19,6 +21,8 @@ type Setting struct {
 	GFWListAutoUpdateIntervalHour      int             `json:"pacAutoUpdateIntervalHour"`
 	SubscriptionAutoUpdateMode         AutoUpdateMode  `json:"subscriptionAutoUpdateMode"`
 	SubscriptionAutoUpdateIntervalHour int             `json:"subscriptionAutoUpdateIntervalHour"`
+	SubscriptionUserAgent              string          `json:"subscriptionUserAgent"`
+	SubscriptionAutoRetryUA            bool            `json:"subscriptionAutoRetryUA"`
 	TcpFastOpen                        DefaultYesNo    `json:"tcpFastOpen"`
 	MuxOn                              DefaultYesNo    `json:"muxOn"`
 	Mux                                int             `json:"mux"`
@@ -68,6 +72,8 @@ func NewSetting() (setting *Setting) {
 		GFWListAutoUpdateIntervalHour:      0,
 		SubscriptionAutoUpdateMode:         NotAutoUpdate,
 		SubscriptionAutoUpdateIntervalHour: 0,
+		SubscriptionUserAgent:              "",
+		SubscriptionAutoRetryUA:            true,
 		TcpFastOpen:                        Default,
 		MuxOn:                              No,
 		Mux:                                8,
@@ -144,6 +150,21 @@ func IntervalHours(hours int) time.Duration {
 		hours = 1
 	}
 	return time.Duration(hours) * time.Hour
+}
+
+// ValidateSubscriptionUserAgent ensures a configured User-Agent header value
+// contains no control characters (preventing header injection) and is bounded.
+func ValidateSubscriptionUserAgent(ua string) error {
+	ua = strings.TrimSpace(ua)
+	if len(ua) > 256 {
+		return fmt.Errorf("subscription User-Agent exceeds 256 characters")
+	}
+	for _, r := range ua {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("subscription User-Agent must not contain control characters")
+		}
+	}
+	return nil
 }
 
 // DnsModulePort is the port of DnsListenAddr, 52353 when unset or unparsable.

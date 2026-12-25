@@ -6,16 +6,20 @@ import { copyText } from "@/lib/clipboard";
 import { exportName, saveText } from "@/lib/download";
 import type { Touch, TouchSubscription, Which } from "@/api/types";
 import {
+  formatSubscriptionFetchMessage,
   useConfirm,
   useDialog,
   useNotify,
   useSubscriptionBypass,
+  useSubscriptionUpdate,
 } from "@/composables";
 import ImportDialog from "@/dialogs/Import.vue";
 import ServerDialog from "@/dialogs/Server/index.vue";
 import SharingDialog from "@/dialogs/Sharing.vue";
 import SubscriptionDialog from "@/dialogs/Subscription.vue";
 import SubscriptionSettings from "@/dialogs/SubscriptionSettings.vue";
+import SubscriptionSnapshotsDialog from "@/dialogs/SubscriptionSnapshots.vue";
+import SubscriptionUpdateSourceDialog from "@/dialogs/SubscriptionUpdateSource.vue";
 import { useAppStore } from "@/stores/app";
 import {
   compareLatency,
@@ -33,7 +37,8 @@ import { subscriptionName, useSubscriptions } from "../subscriptions/model";
 
 export type NodeAction =
   "test" | "addToGroup" | "removeFromGroup" | "edit" | "share" | "delete";
-export type SubscriptionAction = "update" | "edit" | "share" | "delete";
+export type SubscriptionAction =
+  "update" | "replace" | "rollback" | "edit" | "share" | "delete";
 /** the order of the listed nodes: as the backend lists them, or by latency */
 export type NodeSort = "none" | "asc" | "desc";
 
@@ -56,6 +61,7 @@ export function useProxies() {
   const notify = useNotify();
   const confirm = useConfirm();
   const subscriptionBypass = useSubscriptionBypass();
+  const { updateWithGuard } = useSubscriptionUpdate();
   const { open } = useDialog();
   const query = ref("");
   const source = ref(localStorage.getItem("proxiesSource") ?? "all");
@@ -451,9 +457,32 @@ export function useProxies() {
       if (action === "update") {
         const bypassProxy = await subscriptionBypass();
         if (bypassProxy === null) return;
-        await subscriptionsModel.update(subscription, bypassProxy);
-        notify.success(t("subscription.updated"));
+        const res = await updateWithGuard(whichOf(subscription), {
+          bypassProxy,
+        });
+        if (!res) return;
+        notify.success(
+          formatSubscriptionFetchMessage(t, res.fetchMeta, "update"),
+        );
       }
+      if (
+        action === "replace" &&
+        !(await open<boolean>(
+          SubscriptionUpdateSourceDialog,
+          { subscription },
+          { width: 520 },
+        ).result)
+      )
+        return;
+      if (
+        action === "rollback" &&
+        !(await open<boolean>(
+          SubscriptionSnapshotsDialog,
+          { subscription },
+          { width: 520 },
+        ).result)
+      )
+        return;
       if (
         action === "edit" &&
         !(await open<boolean>(

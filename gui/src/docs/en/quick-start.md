@@ -80,3 +80,14 @@ An enabled schedule restarts immediately when the subscription address, update m
 Manual imports, manual updates and scheduled updates follow **Mode when updating subscriptions**. The saved proxy/PAC route never changes silently. If proxy/PAC is selected while the main core is stopped, a manual import or update asks whether to bypass the proxy and download directly for that request only; declining cancels the request. Scheduled updates keep the configured route. Only a fail-safe recovery attempt after an all-server outage can retry directly if the configured download route fails. Every such bypass is logged; the network can see the subscription service address. This requires the separate **Ignore subscription download routing during recovery** switch, which defaults to off for new and upgraded subscriptions. With it off, recovery keeps retrying through the configured proxy/PAC. With it on, the exception applies only to the subscription download, not to other traffic.
 
 Plugin-managed candidates cannot be checked safely by the isolated probe worker. If any saved candidate cannot be probed, its health is unknown: fail-safe recovery is suspended for that subscription and a warning is logged once until the catalog becomes probeable again. Regular updates continue. Cancelling a health check or recovery request leaves a future deadline, so a dashboard latency test does not disable recovery.
+
+## Subscription resilience, User-Agent compatibility & temporary links
+
+In **Subscriptions → Auto-update**, you can choose **Auto (Proxy first, fallback Direct)** or **Auto (Direct first, fallback Proxy)** so imports and updates automatically fall back to the other route on failure (skipping proxy attempts when the core is stopped). You can also configure a default or per-subscription **User-Agent** (`clash.meta`, `clash-verge`, `Chrome`, or custom) and keep **Retry with compatible User-Agent on HTTP 403** enabled so providers or Cloudflare WAF rules blocking the default `v2rayA` User-Agent succeed automatically.
+
+For providers whose subscription links expire after a short window (e.g. 1 hour):
+
+- Mark the subscription as **Temporary / expiring link** so **Update all** and background schedules skip it while keeping manual updates available.
+- Suspicious updates that drop abruptly to 1–2 nodes or return expired-link placeholder notices are blocked automatically in the background and require confirmation during manual updates.
+- Before each update, v2rayA automatically saves up to 3 local **Snapshots** per subscription for one-click rollback.
+- You can import a local `.yaml` / `.txt` / `.json` file or pasted content directly as a subscription, or use **Replace link / Offline update** on an existing subscription to swap in a rotated URL or local file in place without losing proxy group assignments.

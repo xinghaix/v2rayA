@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { flushPromises, type VueWrapper } from "@vue/test-utils";
-import { VSelect } from "vuetify/components";
+import { VSelect, VSwitch } from "vuetify/components";
 import type * as Api from "@/api";
 import { getSetting, putSetting } from "@/api";
 import { mountWithApp } from "@/test/mount";
@@ -24,6 +24,8 @@ const loaded = {
   subscriptionAutoUpdateMode: "auto_update",
   subscriptionAutoUpdateIntervalHour: 6,
   proxyModeWhenSubscribe: "pac",
+  subscriptionUserAgent: "",
+  subscriptionAutoRetryUA: true,
 };
 let wrapper: VueWrapper;
 beforeEach(async () => {
@@ -38,19 +40,30 @@ beforeEach(async () => {
   await flushPromises();
 });
 afterEach(() => wrapper.unmount());
-test("only configures download transport; schedules belong to individual subscriptions", async () => {
+test("configures download route, User-Agent preset, and 403 compatibility retry", async () => {
   const selects = wrapper.findAllComponents(VSelect);
-  expect(selects).toHaveLength(1);
+  expect(selects).toHaveLength(2);
   expect(selects[0].props("modelValue")).toBe("pac");
+  expect(selects[0].props("items")).toHaveLength(5);
   expect(wrapper.findAll('input[type="number"]')).toHaveLength(0);
-  selects[0].vm.$emit("update:modelValue", "proxy");
+  selects[0].vm.$emit("update:modelValue", "auto_proxy");
+  selects[1].vm.$emit("update:modelValue", "clash_meta");
+  const retrySwitch = wrapper.findComponent(VSwitch);
+  expect(retrySwitch.props("modelValue")).toBe(true);
+  retrySwitch.vm.$emit("update:modelValue", false);
+  await flushPromises();
   await wrapper
     .findAll("button")
     .find((b) => b.text() === "Save")!
     .trigger("click");
   await flushPromises();
   expect(putSetting).toHaveBeenCalledWith(
-    { ...loaded, proxyModeWhenSubscribe: "proxy" },
+    {
+      ...loaded,
+      proxyModeWhenSubscribe: "auto_proxy",
+      subscriptionUserAgent: "clash_meta",
+      subscriptionAutoRetryUA: false,
+    },
     expect.objectContaining({ signal: expect.any(AbortSignal) }),
   );
 });

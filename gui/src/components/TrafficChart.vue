@@ -12,33 +12,42 @@ const width = 100;
 const height = 40;
 const plot = height * 0.7;
 
-const max = computed(() => Math.max(1, ...props.down, ...props.up));
-
-/** points maps the samples to plot coordinates, oldest at the left */
-function points(series: number[]): [number, number][] {
-  const step = width / Math.max(1, series.length - 1);
-  return series.map((v, i) => [i * step, height - (v / max.value) * plot]);
-}
-
-/** curve joins the points with quadratic curves through their midpoints, as a speed graph reads best */
-function curve(series: number[]): string {
-  const p = points(series);
-  if (p.length < 2) return "";
-  let d = `M${p[0][0]},${p[0][1]}`;
-  for (let i = 1; i < p.length - 1; i++) {
-    const [cx, cy] = p[i];
-    const mx = (cx + p[i + 1][0]) / 2;
-    const my = (cy + p[i + 1][1]) / 2;
-    d += ` Q${cx},${cy} ${mx},${my}`;
+const max = computed(() => {
+  let m = 1;
+  for (let i = 0; i < props.down.length; i++) {
+    if (props.down[i] > m) m = props.down[i];
   }
-  const [lx, ly] = p[p.length - 1];
-  return `${d} L${lx},${ly}`;
+  for (let i = 0; i < props.up.length; i++) {
+    if (props.up[i] > m) m = props.up[i];
+  }
+  return m;
+});
+
+/** curve joins the samples with quadratic curves through their midpoints without intermediate tuple arrays */
+function curve(series: number[], scaleMax: number): string {
+  const n = series.length;
+  if (n < 2) return "";
+  const step = width / (n - 1);
+  const yAt = (i: number) => height - (series[i] / scaleMax) * plot;
+  let d = `M0,${yAt(0)}`;
+  let cx = step;
+  let cy = yAt(1);
+  for (let i = 1; i < n - 1; i++) {
+    const nx = (i + 1) * step;
+    const ny = yAt(i + 1);
+    const mx = (cx + nx) / 2;
+    const my = (cy + ny) / 2;
+    d += ` Q${cx},${cy} ${mx},${my}`;
+    cx = nx;
+    cy = ny;
+  }
+  return `${d} L${(n - 1) * step},${yAt(n - 1)}`;
 }
-const downLine = computed(() => curve(props.down));
+const downLine = computed(() => curve(props.down, max.value));
 const downArea = computed(() =>
   downLine.value ? `${downLine.value} L${width},${height} L0,${height} Z` : "",
 );
-const upLine = computed(() => curve(props.up));
+const upLine = computed(() => curve(props.up, max.value));
 </script>
 
 <template>

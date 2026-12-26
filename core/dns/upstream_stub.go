@@ -2,7 +2,6 @@ package dns
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"log"
@@ -66,6 +65,105 @@ func shouldAttachECS(clientIP net.IP) bool {
 //  9. If UDP response is truncated, automatically falls back to TCP.
 //  10. On failure, retries once after a short delay.
 //  11. Wraps the response into DnsResponse.
+func (m *UpstreamManager) getDispatcher() RouteDispatcher {
+	m.mu.RLock()
+	d := m.dispatcher
+	m.mu.RUnlock()
+	return d
+}
+
+// writeReadStreamDNS writes a length-prefixed DNS message over conn and reads
+// back the matching response. If the response ID does not match msgID, the
+// stream is considered desynchronized and an error is returned so the caller
+// closes the connection rather than returning it to the idle pool.
+func writeReadStreamDNS(conn net.Conn, packed []byte, msgID uint16) (*dns.Msg, error) {
+	tcpMsg := make([]byte, 2+len(packed))
+	tcpMsg[0] = byte(len(packed) >> 8)
+	tcpMsg[1] = byte(len(packed))
+	copy(tcpMsg[2:], packed)
+
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write(tcpMsg); err != nil {
+		return nil, err
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	respLen := int(lenBuf[0])<<8 | int(lenBuf[1])
+	if respLen <= 0 || respLen > dns.MaxMsgSize {
+		return nil, fmt.Errorf("dns invalid response length: %d", respLen)
+	}
+
+	respData := make([]byte, respLen)
+	if _, err := io.ReadFull(conn, respData); err != nil {
+		return nil, err
+	}
+
+	dnsResp := new(dns.Msg)
+	if err := dnsResp.Unpack(respData); err != nil {
+		return nil, fmt.Errorf("dns unpack: %w", err)
+	}
+	if dnsResp.Id != msgID {
+		return nil, fmt.Errorf("dns transaction id mismatch: got %d, want %d", dnsResp.Id, msgID)
+	}
+	return dnsResp, nil
+}
+
+func (m *UpstreamManager) exchangePooledStream(
+	ctx context.Context,
+	upstream *UpstreamInstance,
+	target string,
+	isTLS bool,
+	msg *dns.Msg,
+	dial dialFunc,
+) (*dns.Msg, time.Duration, error) {
+	if msg.Id == 0 {
+		msg.Id = dns.Id()
+	}
+	packed, err := msg.Pack()
+	if err != nil {
+		return nil, 0, fmt.Errorf("dns pack: %w", err)
+	}
+
+	if pooled := upstream.popIdleConn(target); pooled != nil {
+		start := time.Now()
+		resp, err := writeReadStreamDNS(pooled, packed, msg.Id)
+		if err == nil {
+			upstream.putIdleConn(target, pooled)
+			return resp, time.Since(start), nil
+		}
+		_ = pooled.Close()
+	}
+
+	start := time.Now()
+	conn, err := dial(ctx, target)
+	if err != nil {
+		return nil, 0, err
+	}
+	if isTLS {
+		serverName := upstream.ServerName
+		if serverName == "" {
+			serverName, _, _ = net.SplitHostPort(upstream.Addr)
+		}
+		conn, err = tlsOverWithSession(ctx, conn, serverName, upstream.getTLSSessionCache())
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+
+	resp, err := writeReadStreamDNS(conn, packed, msg.Id)
+	if err != nil {
+		_ = conn.Close()
+		return nil, 0, err
+	}
+	rtt := time.Since(start)
+	upstream.putIdleConn(target, conn)
+	return resp, rtt, nil
+}
+
 func (m *UpstreamManager) Exchange(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
 	if upstream == nil {
 		return nil, nil
@@ -73,36 +171,27 @@ func (m *UpstreamManager) Exchange(upstream *UpstreamInstance, query *DnsQuery) 
 
 	// Route through proxy if a proxy channel is specified — use dispatcher or SOCKS5.
 	if upstream.ProxyTag != "" && upstream.ProxyTag != "direct" {
-		if m.dispatcher != nil {
-			return m.exchangeViaDispatcher(upstream, query)
+		if d := m.getDispatcher(); d != nil {
+			return m.exchangeViaDispatcher(upstream, query, d)
 		}
 		return m.exchangeViaProxy(upstream, query)
 	}
 
-	// Direct upstream: use direct UDP/TCP with SO_MARK=0x80 on the socket.
-	// This prevents the iptables DNS redirect loop:
-	//   - DNS_MARK chain checks 0x80/0x80 → RETURN (skip)
-	//   - No 0x40 mark set, so ip rule fwmark 0x40/0xc0 doesn't match
-	//   - Packet goes out normally, no redirect to :52353
 	return m.exchangeDirect(upstream, query)
 }
 
-// exchangeDirect sends a DNS query directly via UDP/TCP with SO_MARK=0x80 set
-// on the socket. The 0x80 mark tells iptables to skip redirect (loop protection).
+// exchangeDirect sends a DNS query directly via UDP/TCP/DoT/DoH with SO_MARK=0x80
+// (or egress interface binding on macOS/Windows) set on the socket.
 func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
 	if upstream == nil {
 		return nil, nil
 	}
 
-	// Build the DNS query message.
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(query.Name), uint16(query.QType))
 	msg.RecursionDesired = true
 
 	// IMPORTANT: SetEdns0 MUST be called BEFORE AddECSSubnet.
-	// SetEdns0 in miekg/dns v1.1.72 always appends a new OPT record without
-	// checking if one already exists. Calling AddECSSubnet first then SetEdns0
-	// would create TWO OPT records in the query, causing FORMERR.
 	msg.SetEdns0(4096, true)
 	markOutgoing(msg)
 	if shouldAttachECS(query.ClientIP) {
@@ -115,24 +204,16 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 		protocol = "udp"
 	}
 
-	dnsLogf("[dns upstream] exchange direct: %s %s → %s (%s)",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, protocol)
-
-	// Create DNS client with SO_MARK=0x80 on all sockets.
-	// The Control function sets the socket mark to 0x80, which iptables
-	// DNS_MARK/TP_OUT chains check and RETURN (skip), preventing the loop.
-	client := newMarkedDnsClient(protocol)
-	if protocol == "tcp-tls" {
-		serverName := upstream.ServerName
-		if serverName == "" {
-			serverName, _, _ = net.SplitHostPort(upstream.Addr)
-		}
-		if serverName != "" {
-			client.TLSConfig = &tls.Config{ServerName: serverName, RootCAs: dohRootCAs}
-		}
+	if dnsDebugEnabled {
+		dnsLogf("[dns upstream] exchange direct: %s %s → %s (%s)",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, protocol)
 	}
 
-	// Attempt the exchange with retry logic.
+	var client *dns.Client
+	if protocol == "udp" {
+		client = m.getClientForProtocol(upstream, "udp")
+	}
+
 	var resp *dns.Msg
 	var rtt time.Duration
 	var err error
@@ -157,16 +238,24 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		target, resolveErr := m.resolveDirectTarget(ctx, upstream.Addr)
-		if resolveErr != nil {
-			cancel()
-			err = resolveErr
-			log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
-				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
-			continue
+		target := upstream.Addr
+		if !upstream.isIPLiteral {
+			resolved, resolveErr := m.resolveDirectTarget(ctx, upstream.Addr)
+			if resolveErr != nil {
+				cancel()
+				err = resolveErr
+				log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
+					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				continue
+			}
+			target = resolved
 		}
 
-		resp, rtt, err = client.ExchangeContext(ctx, msg, target)
+		if protocol == "tcp" || protocol == "tcp-tls" || protocol == "tls" {
+			resp, rtt, err = m.exchangePooledStream(ctx, upstream, target, protocol != "tcp", msg, directDial)
+		} else {
+			resp, rtt, err = client.ExchangeContext(ctx, msg, target)
+		}
 		cancel()
 
 		if err != nil {
@@ -179,13 +268,14 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 			continue
 		}
 
-		// Handle UDP truncation → TCP fallback.
+		// Handle UDP truncation → pooled TCP fallback.
 		if resp != nil && resp.Truncated && protocol == "udp" {
 			log.Printf("[dns upstream] truncated response, falling back to TCP: %s %s → %s",
 				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
 
-			tcpClient := newMarkedDnsClient("tcp")
-			resp, rtt, err = tcpClient.Exchange(msg, target)
+			tcpCtx, tcpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			resp, rtt, err = m.exchangePooledStream(tcpCtx, upstream, target, false, msg, directDial)
+			tcpCancel()
 			if err != nil {
 				log.Printf("[dns upstream] TCP fallback error (attempt %d): %s %s → %s: %v", attempt+1,
 					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
@@ -235,9 +325,11 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 		Cached:     false,
 	}
 
-	dnsLogf("[dns upstream] direct response: %s %s → %s (rcode=%d, rtt=%v, answers=%d)",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr,
-		resp.Rcode, rtt, len(resp.Answer))
+	if dnsDebugEnabled {
+		dnsLogf("[dns upstream] direct response: %s %s → %s (rcode=%d, rtt=%v, answers=%d)",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr,
+			resp.Rcode, rtt, len(resp.Answer))
+	}
 
 	return dnsResp, nil
 }
@@ -596,23 +688,21 @@ func (m *UpstreamManager) ExchangeRaw(upstream *UpstreamInstance, msg *dns.Msg) 
 //
 // This replaces the external SOCKS5 proxy approach with v2raya-core's built-in
 // routing logic, supporting any outbound type (VMESS, VLESS, Trojan, etc.).
-func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
-	if upstream == nil || m.dispatcher == nil {
+func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, query *DnsQuery, dispatcher RouteDispatcher) (*DnsResponse, error) {
+	if upstream == nil || dispatcher == nil {
 		return nil, nil
 	}
 
-	dnsLogf("[dns upstream] exchange via xray routing: %s %s → %s (proxyTag=%s)",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, upstream.ProxyTag)
+	if dnsDebugEnabled {
+		dnsLogf("[dns upstream] exchange via xray routing: %s %s → %s (proxyTag=%s)",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, upstream.ProxyTag)
+	}
 
-	// Build DNS query message.
 	msg := new(dns.Msg)
 	msg.SetQuestion(dns.Fqdn(query.Name), uint16(query.QType))
 	msg.RecursionDesired = true
 
 	// IMPORTANT: SetEdns0 MUST be called BEFORE AddECSSubnet.
-	// SetEdns0 in miekg/dns v1.1.72 always appends a new OPT record without
-	// checking if one already exists. Calling AddECSSubnet first then SetEdns0
-	// would create TWO OPT records in the query, causing FORMERR.
 	msg.SetEdns0(4096, true)
 	markOutgoing(msg)
 	if shouldAttachECS(query.ClientIP) {
@@ -620,18 +710,10 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 		builder.AddECSSubnet(msg, query.ClientIP)
 	}
 
-	// The proxyTag is passed to the dispatcher, which sets session.ContextWithInbound
-	// internally (like xray-core's DNS module), so xray's routing engine
-	// determines the outbound based on routing rules.
-	dial := func(ctx context.Context, addr string) (net.Conn, error) {
-		conn, err := m.dispatcher.Dispatch(ctx, "tcp", addr, upstream.ProxyTag)
-		if err != nil {
-			time.Sleep(100 * time.Millisecond)
-			conn, err = m.dispatcher.Dispatch(ctx, "tcp", addr, upstream.ProxyTag)
-		}
-		return conn, err
-	}
 	if upstream.Protocol == "https" {
+		dialOnce := func(ctx context.Context, addr string) (net.Conn, error) {
+			return dispatcher.Dispatch(ctx, "tcp", addr, upstream.ProxyTag)
+		}
 		var (
 			resp *dns.Msg
 			rtt  time.Duration
@@ -641,7 +723,7 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 			if attempt > 0 {
 				time.Sleep(100 * time.Millisecond)
 			}
-			resp, rtt, err = m.exchangeDoH(upstream, msg, dial)
+			resp, rtt, err = m.exchangeDoH(upstream, msg, dialOnce)
 			if err == nil {
 				return m.finishDispatched(upstream, query, resp, rtt)
 			}
@@ -649,67 +731,28 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 		return nil, fmt.Errorf("dns upstream: doh via dispatcher: %w", err)
 	}
 
-	// Pack DNS query for TCP transport.
-	packed, err := msg.Pack()
-	if err != nil {
-		return nil, fmt.Errorf("dns pack: %w", err)
+	dial := func(ctx context.Context, addr string) (net.Conn, error) {
+		return dispatcher.Dispatch(ctx, "tcp", addr, upstream.ProxyTag)
 	}
+	isTLS := upstream.Protocol == "tcp-tls" || upstream.Protocol == "tls"
 
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, err := dial(ctx, upstream.Addr)
-	if err != nil {
-		return nil, fmt.Errorf("dns upstream: dispatcher retry failed: %w", err)
-	}
-	if upstream.Protocol == "tcp-tls" {
-		serverName := upstream.ServerName
-		if serverName == "" {
-			serverName, _, _ = net.SplitHostPort(upstream.Addr)
+	var (
+		dnsResp *dns.Msg
+		rtt     time.Duration
+		err     error
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
 		}
-		if conn, err = tlsOver(ctx, conn, serverName); err != nil {
-			return nil, fmt.Errorf("dns upstream: tls via dispatcher: %w", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		dnsResp, rtt, err = m.exchangePooledStream(ctx, upstream, upstream.Addr, isTLS, msg, dial)
+		cancel()
+		if err == nil {
+			return m.finishDispatched(upstream, query, dnsResp, rtt)
 		}
 	}
-	defer conn.Close()
-
-	// DNS over TCP: prepend 2-byte length prefix.
-	tcpMsg := make([]byte, 2+len(packed))
-	tcpMsg[0] = byte(len(packed) >> 8)
-	tcpMsg[1] = byte(len(packed))
-	copy(tcpMsg[2:], packed)
-
-	// Send DNS query.
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := conn.Write(tcpMsg); err != nil {
-		return nil, fmt.Errorf("dns write via dispatcher: %w", err)
-	}
-
-	// Read 2-byte length prefix.
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.ReadFull(conn, tcpMsg[:2]); err != nil {
-		return nil, fmt.Errorf("dns read length via dispatcher: %w", err)
-	}
-	respLen := int(tcpMsg[0])<<8 | int(tcpMsg[1])
-	if respLen < 0 || respLen > 65535 {
-		return nil, fmt.Errorf("dns invalid response length: %d", respLen)
-	}
-
-	// Read full DNS response.
-	respData := make([]byte, respLen)
-	if _, err := io.ReadFull(conn, respData); err != nil {
-		return nil, fmt.Errorf("dns read data via dispatcher: %w", err)
-	}
-
-	rtt := time.Since(start)
-
-	// Unpack DNS response.
-	dnsResp := new(dns.Msg)
-	if err := dnsResp.Unpack(respData); err != nil {
-		return nil, fmt.Errorf("dns unpack: %w", err)
-	}
-
-	return m.finishDispatched(upstream, query, dnsResp, rtt)
+	return nil, fmt.Errorf("dns upstream: dispatcher retry failed: %w", err)
 }
 
 // finishDispatched validates an answer that came back through the
@@ -722,7 +765,6 @@ func (m *UpstreamManager) finishDispatched(upstream *UpstreamInstance, query *Dn
 		return nil, fmt.Errorf("dns upstream: dispatcher question mismatch: %w", err)
 	}
 
-	// Calculate TTL.
 	var ttl uint32
 	if len(dnsResp.Answer) > 0 {
 		ttl = dnsResp.Answer[0].Header().Ttl
@@ -747,9 +789,11 @@ func (m *UpstreamManager) finishDispatched(upstream *UpstreamInstance, query *Dn
 		Cached:     false,
 	}
 
-	dnsLogf("[dns upstream] dispatcher response: %s %s → %s (rcode=%d, rtt=%v, answers=%d)",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr,
-		dnsResp.Rcode, rtt, len(dnsResp.Answer))
+	if dnsDebugEnabled {
+		dnsLogf("[dns upstream] dispatcher response: %s %s → %s (rcode=%d, rtt=%v, answers=%d)",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr,
+			dnsResp.Rcode, rtt, len(dnsResp.Answer))
+	}
 
 	return resp, nil
 }

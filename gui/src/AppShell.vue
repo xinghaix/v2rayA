@@ -61,10 +61,7 @@ import { destinations } from "@/components/destinations";
 import { isSection } from "@/docs";
 import { getRepoLinks } from "@/lib/repo";
 import { languages } from "@/components/languages";
-import LoginDialog from "@/dialogs/Login.vue";
-import OnboardingDialog, {
-  shouldShowOnboarding,
-} from "@/dialogs/Onboarding.vue";
+import { shouldShowOnboarding } from "@/dialogs/onboardingState";
 import { onSessionTeardown, setSessionStarter } from "@/session";
 import { setRefresher } from "@/session/refresh";
 import { useAppStore, type Running } from "@/stores/app";
@@ -72,13 +69,26 @@ import { runningOf } from "@/views/nodes/model";
 import { vuetifyLocales } from "@/theme";
 import { schemeColors } from "@/theme/scheme";
 import logo from "@/assets/img/v2raya-icon.svg";
-import PortsDialog from "@/dialogs/settings/Ports.vue";
-import AboutView from "@/views/AboutView.vue";
 import DashboardView from "@/views/DashboardView.vue";
-import LogsView from "@/views/LogsView.vue";
-import ProxiesView from "@/views/ProxiesView.vue";
-import SettingsView from "@/views/SettingsView.vue";
-import SubscriptionsView from "@/views/SubscriptionsView.vue";
+
+const LoginDialog = defineAsyncComponent(() => import("@/dialogs/Login.vue"));
+const OnboardingDialog = defineAsyncComponent(
+  () => import("@/dialogs/Onboarding.vue"),
+);
+const PortsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/Ports.vue"),
+);
+const ProxiesView = defineAsyncComponent(
+  () => import("@/views/ProxiesView.vue"),
+);
+const SubscriptionsView = defineAsyncComponent(
+  () => import("@/views/SubscriptionsView.vue"),
+);
+const SettingsView = defineAsyncComponent(
+  () => import("@/views/SettingsView.vue"),
+);
+const LogsView = defineAsyncComponent(() => import("@/views/LogsView.vue"));
+const AboutView = defineAsyncComponent(() => import("@/views/AboutView.vue"));
 // the docs and their Markdown load only when the page is opened
 const DocsView = defineAsyncComponent(() => import("@/views/DocsView.vue"));
 
@@ -259,11 +269,34 @@ function scheduleCatalogSync() {
   }, 300);
 }
 
+function sameObservatoryFrame(
+  prev: ObservatoryMessage["body"]["outboundStatus"] | undefined,
+  next: ObservatoryMessage["body"]["outboundStatus"],
+): boolean {
+  if (!prev || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.outbound_tag !== b.outbound_tag ||
+      a.alive !== b.alive ||
+      a.delay !== b.delay
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function onMessage(msg: WsMessage) {
   if (msg.type === "observatory") {
     const { body } = msg as ObservatoryMessage;
-    if (body?.outboundName)
-      store.observatory[body.outboundName] = body.outboundStatus ?? [];
+    if (body?.outboundName) {
+      const next = body.outboundStatus ?? [];
+      if (!sameObservatoryFrame(store.observatory[body.outboundName], next)) {
+        store.observatory[body.outboundName] = next;
+      }
+    }
   } else if (msg.type === "traffic") {
     traffic.feed(msg as TrafficMessage);
   } else if (msg.type === "running_state") {

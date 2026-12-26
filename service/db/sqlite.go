@@ -26,9 +26,9 @@ var ErrNeedMigration = errors.New("bolt.db exists, migration required")
 
 func sqliteDSN(path string) string {
 	if sqliteDriverName == "sqlite" {
-		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)"
 	}
-	return path + "?_busy_timeout=5000&_foreign_keys=1"
+	return path + "?_busy_timeout=5000&_foreign_keys=1&_synchronous=NORMAL&_cache_size=-8000&_temp_store=MEMORY"
 }
 
 func validateSQLiteDriver() error {
@@ -85,6 +85,7 @@ func initDB() {
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA cache_size=-8000",
+		"PRAGMA temp_store=MEMORY",
 	}
 	for _, p := range pragmas {
 		if _, err := sqlDB.Exec(p); err != nil {

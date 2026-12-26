@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/common/cmds"
@@ -43,6 +44,13 @@ func IsNft() bool {
 	return false
 }
 
+var (
+	ipv6KernelOnce      sync.Once
+	ipv6KernelSupported bool
+	ip6tablesCmdOnce    sync.Once
+	ip6tablesCmdValid   bool
+)
+
 func IsIPv6Supported() bool {
 	switch conf.GetEnvironmentConfig().IPV6Support {
 	case "on":
@@ -54,7 +62,10 @@ func IsIPv6Supported() bool {
 	if common.IsDocker() {
 		return false
 	}
-	if !nettest.SupportsIPv6() {
+	ipv6KernelOnce.Do(func() {
+		ipv6KernelSupported = nettest.SupportsIPv6()
+	})
+	if !ipv6KernelSupported {
 		return false
 	} else if runtime.GOOS != "linux" {
 		return true
@@ -62,7 +73,10 @@ func IsIPv6Supported() bool {
 	if IsNft() {
 		return true
 	}
-	return cmds.IsCommandValid("ip6tables") || cmds.IsCommandValid("ip6tables-nft")
+	ip6tablesCmdOnce.Do(func() {
+		ip6tablesCmdValid = cmds.IsCommandValid("ip6tables") || cmds.IsCommandValid("ip6tables-nft")
+	})
+	return ip6tablesCmdValid
 }
 
 var (

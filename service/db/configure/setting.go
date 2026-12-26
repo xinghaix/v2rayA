@@ -65,6 +65,14 @@ type Setting struct {
 }
 
 func NewSetting() (setting *Setting) {
+	return newSettingDefaults(true)
+}
+
+func newSettingDefaults(queryKernelIpForward bool) *Setting {
+	ipFwd := false
+	if queryKernelIpForward {
+		ipFwd = ipforward.IsIpForwardOn()
+	}
 	return &Setting{
 		LogLevel:                           "info",
 		RulePortMode:                       WhitelistMode,
@@ -82,7 +90,7 @@ func NewSetting() (setting *Setting) {
 		InboundSniffing:                    "http,tls,quic",
 		Transparent:                        TransparentClose,
 		DnsHijack:                          Yes,
-		IpForward:                          ipforward.IsIpForwardOn(),
+		IpForward:                          ipFwd,
 		PortSharing:                        false,
 		TransparentType:                    TransparentRedirect,
 		TproxyExcludedInterfaces:           defaultTproxyExcludedInterfaces(common.IsOpenWrt()),

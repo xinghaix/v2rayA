@@ -2,6 +2,7 @@ package where
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,19 +31,14 @@ var ServiceNameList = []string{"v2raya_core"}
 var v2rayVersion struct {
 	version    string
 	binPath    string
+	modTime    int64
+	size       int64
 	lastUpdate time.Time
 	mu         sync.Mutex
 }
 
 // GetV2rayServiceVersion returns the version string of the v2raya_core binary.
 func GetV2rayServiceVersion() (variant Variant, ver string, err error) {
-	// cache for 10 seconds
-	v2rayVersion.mu.Lock()
-	defer v2rayVersion.mu.Unlock()
-	if time.Since(v2rayVersion.lastUpdate) < 10*time.Second {
-		return V2rayaCore, v2rayVersion.version, nil
-	}
-
 	v2rayPath, err := GetV2rayBinPath()
 	if err != nil {
 		return V2rayaCore, "", err
@@ -51,22 +47,37 @@ func GetV2rayServiceVersion() (variant Variant, ver string, err error) {
 		return V2rayaCore, "", common.Coded("CORE_NOT_FOUND", fmt.Errorf("%w: v2raya_core executable not found next to v2rayA or in PATH; set --v2ray-bin", NotFoundErr), nil)
 	}
 
+	v2rayVersion.mu.Lock()
+	defer v2rayVersion.mu.Unlock()
+	if v2rayVersion.binPath == v2rayPath && v2rayVersion.version != "" {
+		if time.Since(v2rayVersion.lastUpdate) < 10*time.Second {
+			return V2rayaCore, v2rayVersion.version, nil
+		}
+		if fi, statErr := os.Stat(v2rayPath); statErr == nil &&
+			fi.ModTime().UnixNano() == v2rayVersion.modTime &&
+			fi.Size() == v2rayVersion.size {
+			v2rayVersion.lastUpdate = time.Now()
+			return V2rayaCore, v2rayVersion.version, nil
+		}
+	}
+
+	var modTime, size int64
+	if fi, statErr := os.Stat(v2rayPath); statErr == nil {
+		modTime = fi.ModTime().UnixNano()
+		size = fi.Size()
+	}
+
 	// Get version from binary
-	cmd := exec.Command(v2rayPath, "version")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, v2rayPath, "version")
 	output := bytes.NewBuffer(nil)
 	cmd.Stdout = output
 	cmd.Stderr = output
-	go func() {
-		time.Sleep(5 * time.Second)
-		p := cmd.Process
-		if p != nil {
-			_ = p.Kill()
-		}
-	}()
 	if err := cmd.Start(); err != nil {
 		return V2rayaCore, "", err
 	}
-	cmd.Wait()
+	_ = cmd.Wait()
 
 	fields := strings.Fields(strings.TrimSpace(output.String()))
 	if len(fields) < 2 {
@@ -76,6 +87,8 @@ func GetV2rayServiceVersion() (variant Variant, ver string, err error) {
 
 	v2rayVersion.version = ver
 	v2rayVersion.binPath = v2rayPath
+	v2rayVersion.modTime = modTime
+	v2rayVersion.size = size
 	v2rayVersion.lastUpdate = time.Now()
 	return V2rayaCore, ver, nil
 }

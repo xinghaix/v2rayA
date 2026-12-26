@@ -1,4 +1,11 @@
-import { computed, onMounted, onScopeDispose, ref, shallowRef } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  onMounted,
+  onScopeDispose,
+  ref,
+  shallowRef,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import dayjs from "dayjs";
 import "@/plugins/dayjs";
@@ -14,6 +21,7 @@ import {
 import { watchConnected } from "@/api/connect";
 import { errorText } from "@/api/errors";
 import type {
+  OutboundStatus,
   TouchSubscription,
   Touch,
   TouchResponse,
@@ -29,16 +37,9 @@ import {
   useSubscriptionBypass,
   useSubscriptionUpdate,
 } from "@/composables";
-import ImportDialog from "@/dialogs/Import.vue";
-import SharingDialog from "@/dialogs/Sharing.vue";
-import SubscriptionDialog from "@/dialogs/Subscription.vue";
-import SubscriptionSnapshotsDialog from "@/dialogs/SubscriptionSnapshots.vue";
-import SubscriptionUpdateSourceDialog from "@/dialogs/SubscriptionUpdateSource.vue";
-import PortsDialog from "@/dialogs/settings/Ports.vue";
-import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
 import GroupMembersDialog from "./GroupMembers.vue";
 import { useAppStore } from "@/stores/app";
-import { locate, runningOf, sameWhich } from "@/views/nodes/model";
+import { locate, runningOf, sameWhich, whichKey } from "@/views/nodes/model";
 import { parseQuota } from "@/lib/quota";
 import { useSettings, type SettingForm } from "@/views/settings/model";
 import type { SubscriptionAction } from "@/views/proxies/model";
@@ -46,6 +47,26 @@ import {
   subscriptionName,
   useSubscriptions,
 } from "@/views/subscriptions/model";
+
+const ImportDialog = defineAsyncComponent(() => import("@/dialogs/Import.vue"));
+const SharingDialog = defineAsyncComponent(
+  () => import("@/dialogs/Sharing.vue"),
+);
+const SubscriptionDialog = defineAsyncComponent(
+  () => import("@/dialogs/Subscription.vue"),
+);
+const SubscriptionSnapshotsDialog = defineAsyncComponent(
+  () => import("@/dialogs/SubscriptionSnapshots.vue"),
+);
+const SubscriptionUpdateSourceDialog = defineAsyncComponent(
+  () => import("@/dialogs/SubscriptionUpdateSource.vue"),
+);
+const PortsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/Ports.vue"),
+);
+const RoutingADialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/RoutingA.vue"),
+);
 
 export interface DashboardMember {
   key: string;
@@ -93,79 +114,80 @@ export function useDashboard() {
   const updating = ref<number>();
   const updatingIds = ref<number[]>([]);
   const updatingAll = ref(false);
-  const members = computed<DashboardMember[]>(() =>
-    store.connectedServer
-      .filter((which) => (which.outbound ?? "proxy") === store.outboundName)
-      .flatMap((which) => {
-        const row = touch.value && locate(touch.value, which);
-        if (!row) return [];
-        const isolatedReason = row.isolatedReason ?? "";
-        const status = store.observatory[store.outboundName]?.find((entry) =>
-          sameWhich(entry.which, which),
+  const observatoryByWhich = computed(() => {
+    const map = new Map<string, OutboundStatus>();
+    for (const entry of store.observatory[store.outboundName] ?? []) {
+      if (entry.which) map.set(whichKey(entry.which), entry);
+    }
+    return map;
+  });
+  const members = computed<DashboardMember[]>(() => {
+    const currentTouch = touch.value;
+    if (!currentTouch) return [];
+    const obsMap = observatoryByWhich.value;
+    const outName = store.outboundName;
+    const result: DashboardMember[] = [];
+    for (const which of store.connectedServer) {
+      if ((which.outbound ?? "proxy") !== outName) continue;
+      const row = locate(currentTouch, which);
+      if (!row) continue;
+      const isolatedReason = row.isolatedReason ?? "";
+      const status = obsMap.get(whichKey(which));
+      const alive = !isolatedReason && (status?.alive ?? false);
+      const observatoryDead =
+        !isolatedReason && status !== undefined && !status.alive;
+      // Dead burst-observatory entries report delay 0; never treat that as a valid latency.
+      const delay =
+        !isolatedReason &&
+        status &&
+        status.alive &&
+        Number.isFinite(status.delay) &&
+        status.delay >= 0
+          ? status.delay
+          : undefined;
+      const key = `${outName}|${which._type}|${which.sub ?? ""}|${which.id}|${row.address}|${row.name}`;
+      const measuredLatency = measured.value.get(key);
+      let latency: string;
+      let ms: number | undefined;
+      let failed: boolean;
+      if (isolatedReason) {
+        latency = t("proxies.isolated");
+        ms = undefined;
+        failed = true;
+      } else if (measuredLatency !== undefined) {
+        latency = measuredLatency;
+        ms = parseMs(measuredLatency);
+        failed = ms === undefined || observatoryDead;
+      } else if (delay !== undefined) {
+        latency = `${delay} ms`;
+        ms = delay;
+        failed = false;
+      } else if (observatoryDead) {
+        latency = t("common.fail");
+        ms = undefined;
+        failed = true;
+      } else {
+        latency = row.pingLatency || "—";
+        ms = parseMs(row.pingLatency ?? "");
+        failed = Boolean(
+          row.pingLatency && row.pingLatency !== "—" && ms === undefined,
         );
-        const alive = !isolatedReason && (status?.alive ?? false);
-        const observatoryDead =
-          !isolatedReason && status !== undefined && !status.alive;
-        // Dead burst-observatory entries report delay 0; never treat that as a valid latency.
-        const delay =
-          !isolatedReason &&
-          status &&
-          status.alive &&
-          Number.isFinite(status.delay) &&
-          status.delay >= 0
-            ? status.delay
-            : undefined;
-        const key = JSON.stringify([
-          store.outboundName,
-          which._type,
-          which.sub,
-          which.id,
-          row.address,
-          row.name,
-        ]);
-        const measuredLatency = measured.value.get(key);
-        let latency: string;
-        let ms: number | undefined;
-        let failed: boolean;
-        if (isolatedReason) {
-          latency = t("proxies.isolated");
-          ms = undefined;
-          failed = true;
-        } else if (measuredLatency !== undefined) {
-          latency = measuredLatency;
-          ms = parseMs(measuredLatency);
-          failed = ms === undefined || observatoryDead;
-        } else if (delay !== undefined) {
-          latency = `${delay} ms`;
-          ms = delay;
-          failed = false;
-        } else if (observatoryDead) {
-          latency = t("common.fail");
-          ms = undefined;
-          failed = true;
-        } else {
-          latency = row.pingLatency || "—";
-          ms = parseMs(row.pingLatency ?? "");
-          failed = Boolean(
-            row.pingLatency && row.pingLatency !== "—" && ms === undefined,
-          );
-        }
-        return [
-          {
-            key,
-            which,
-            row,
-            delay,
-            alive,
-            observatoryDead,
-            failed,
-            isolatedReason,
-            latency,
-            ms,
-          },
-        ];
-      }),
-  );
+      }
+      result.push({
+        key,
+        which,
+        row,
+        delay,
+        alive,
+        observatoryDead,
+        failed,
+        isolatedReason,
+        latency,
+        ms,
+      });
+    }
+    return result;
+  });
   const nodeInUse = computed(() => {
     const pinned = members.value.find((member) => member.which.selected);
     if (pinned) return pinned;
@@ -341,9 +363,18 @@ export function useDashboard() {
     openDialog(PortsDialog, {}, { width: 520 });
   }
 
+  let syncInFlight: Promise<void> | null = null;
   /** sync reloads the touch; the shell calls it when the socket reopens. */
   async function sync() {
-    await getTouch().then(apply).catch(report);
+    if (!syncInFlight) {
+      syncInFlight = getTouch()
+        .then(apply)
+        .catch(report)
+        .finally(() => {
+          syncInFlight = null;
+        });
+    }
+    await syncInFlight;
   }
 
   onMounted(async () => {

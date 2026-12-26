@@ -10,10 +10,17 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
 )
+
+var dohBodyBufPool = sync.Pool{
+	New: func() interface{} {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
 
 const (
 	minBootstrapTTL          = 60 * time.Second
@@ -127,14 +134,30 @@ func (m *UpstreamManager) resolveDirectTarget(ctx context.Context, addr string) 
 		return net.JoinHostPort("127.0.0.1", port), nil
 	}
 
-	m.mu.Lock()
+	// Fast path under RLock for cached bootstrap entries.
+	m.mu.RLock()
 	entry, hasEntry := m.bootstrapEntries[key]
+	resolver := m.bootstrapResolver
+	m.mu.RUnlock()
 	now := time.Now()
+	if hasEntry && entry.ip != "" && (entry.expiresAt.IsZero() || now.Before(entry.expiresAt)) {
+		return net.JoinHostPort(entry.ip, port), nil
+	}
+	if resolver == nil {
+		if hasEntry && entry.ip != "" {
+			return net.JoinHostPort(entry.ip, port), nil
+		}
+		return addr, nil
+	}
+
+	m.mu.Lock()
+	entry, hasEntry = m.bootstrapEntries[key]
+	now = time.Now()
 	if hasEntry && entry.ip != "" && (entry.expiresAt.IsZero() || now.Before(entry.expiresAt)) {
 		m.mu.Unlock()
 		return net.JoinHostPort(entry.ip, port), nil
 	}
-	resolver := m.bootstrapResolver
+	resolver = m.bootstrapResolver
 	if resolver == nil {
 		m.mu.Unlock()
 		if hasEntry && entry.ip != "" {
@@ -229,9 +252,12 @@ func (m *UpstreamManager) invalidateBootstrap(addr, failedIP string) {
 func (m *UpstreamManager) dohClient(upstream *UpstreamInstance, dial dialFunc) *http.Client {
 	upstream.dohOnce.Do(func() {
 		direct := isDirectProxyTag(upstream.ProxyTag)
+		sessionCache := upstream.getTLSSessionCache()
 		transport := &http.Transport{
-			ForceAttemptHTTP2: true,
-			IdleConnTimeout:   90 * time.Second,
+			ForceAttemptHTTP2:   true,
+			MaxIdleConns:        32,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     90 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				dialAddr := addr
 				if direct {
@@ -249,8 +275,16 @@ func (m *UpstreamManager) dohClient(upstream *UpstreamInstance, dial dialFunc) *
 					}
 					return nil, err
 				}
-				host, _, _ := net.SplitHostPort(addr)
-				conn := tls.Client(raw, &tls.Config{ServerName: host, RootCAs: dohRootCAs, NextProtos: []string{"h2", "http/1.1"}})
+				serverName := upstream.ServerName
+				if serverName == "" {
+					serverName, _, _ = net.SplitHostPort(addr)
+				}
+				conn := tls.Client(raw, &tls.Config{
+					ServerName:         serverName,
+					RootCAs:            dohRootCAs,
+					NextProtos:         []string{"h2", "http/1.1"},
+					ClientSessionCache: sessionCache,
+				})
 				if err := conn.HandshakeContext(ctx); err != nil {
 					raw.Close()
 					if direct && dialAddr != addr {
@@ -262,9 +296,9 @@ func (m *UpstreamManager) dohClient(upstream *UpstreamInstance, dial dialFunc) *
 				return conn, nil
 			},
 		}
-		upstream.doh = &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		upstream.doh.Store(&http.Client{Transport: transport, Timeout: 5 * time.Second})
 	})
-	return upstream.doh
+	return upstream.doh.Load()
 }
 
 // exchangeDoH sends msg to an https upstream as RFC 8484 POST and returns
@@ -280,8 +314,8 @@ func (m *UpstreamManager) exchangeDoH(upstream *UpstreamInstance, msg *dns.Msg, 
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
+	req.Header["Content-Type"] = []string{"application/dns-message"}
+	req.Header["Accept"] = []string{"application/dns-message"}
 	start := time.Now()
 	resp, err := m.dohClient(upstream, dial).Do(req)
 	if err != nil {
@@ -291,10 +325,14 @@ func (m *UpstreamManager) exchangeDoH(upstream *UpstreamInstance, msg *dns.Msg, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, 0, fmt.Errorf("doh %s: HTTP %d", upstream.Addr, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, dns.MaxMsgSize+1))
-	if err != nil {
+	buf := dohBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer dohBodyBufPool.Put(buf)
+
+	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, dns.MaxMsgSize+1)); err != nil {
 		return nil, 0, err
 	}
+	body := buf.Bytes()
 	if len(body) > dns.MaxMsgSize {
 		return nil, 0, fmt.Errorf("doh %s: response over %d bytes", upstream.Addr, dns.MaxMsgSize)
 	}
@@ -314,7 +352,15 @@ func directDial(ctx context.Context, addr string) (net.Conn, error) {
 // tlsOver wraps a connection to a tls upstream and verifies the upstream's
 // name; used where miekg/dns does not own the connection.
 func tlsOver(ctx context.Context, raw net.Conn, serverName string) (net.Conn, error) {
-	conn := tls.Client(raw, &tls.Config{ServerName: serverName, RootCAs: dohRootCAs})
+	return tlsOverWithSession(ctx, raw, serverName, nil)
+}
+
+func tlsOverWithSession(ctx context.Context, raw net.Conn, serverName string, sessionCache tls.ClientSessionCache) (net.Conn, error) {
+	conn := tls.Client(raw, &tls.Config{
+		ServerName:         serverName,
+		RootCAs:            dohRootCAs,
+		ClientSessionCache: sessionCache,
+	})
 	if err := conn.HandshakeContext(ctx); err != nil {
 		raw.Close()
 		return nil, err

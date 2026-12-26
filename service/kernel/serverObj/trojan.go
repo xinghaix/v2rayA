@@ -53,45 +53,44 @@ func ParseTrojanURL(u string) (data *Trojan, err error) {
 	if t.User == nil || t.User.Username() == "" {
 		return nil, fmt.Errorf("%w: trojan link is missing a password; expected trojan://password@host:port", ErrInvalidParameter)
 	}
-	sni := t.Query().Get("peer")
+	host := t.Hostname()
+	q := t.Query()
+	sni := q.Get("peer")
 	if sni == "" {
-		sni = t.Query().Get("sni")
+		sni = q.Get("sni")
 	}
 	if sni == "" {
-		sni = t.Hostname()
+		sni = host
 	}
 
 	port, err := strconv.Atoi(t.Port())
 	if err != nil {
-		return nil, fmt.Errorf("%w: trojan link for %q has a missing or invalid port; expected trojan://password@host:port", ErrInvalidParameter, t.Hostname())
+		return nil, fmt.Errorf("%w: trojan link for %q has a missing or invalid port; expected trojan://password@host:port", ErrInvalidParameter, host)
 	}
 	data = &Trojan{
 		Name:                 t.Fragment,
-		Server:               t.Hostname(),
+		Server:               host,
 		Port:                 port,
 		Password:             t.User.Username(),
 		Sni:                  sni,
-		Alpn:                 t.Query().Get("alpn"),
-		Type:                 t.Query().Get("type"),
-		Path:                 t.Query().Get("path"),
-		ServiceName:          t.Query().Get("serviceName"),
-		PinnedPeerCertSha256: t.Query().Get("pinnedPeerCertSha256"),
-		VerifyPeerCertByName: t.Query().Get("verifyPeerCertByName"),
-		AllowInsecure:        parseAllowInsecure(t.Query()),
+		Alpn:                 q.Get("alpn"),
+		Type:                 q.Get("type"),
+		Path:                 q.Get("path"),
+		ServiceName:          q.Get("serviceName"),
+		PinnedPeerCertSha256: q.Get("pinnedPeerCertSha256"),
+		VerifyPeerCertByName: q.Get("verifyPeerCertByName"),
+		AllowInsecure:        parseAllowInsecure(q),
 		Protocol:             "trojan",
-		Backend:              t.Query().Get("v2raya-backend"),
+		Backend:              q.Get("v2raya-backend"),
 	}
 	if t.Scheme == "trojan-go" {
 		data.Protocol = "trojan-go"
-		data.Encryption = t.Query().Get("encryption")
-		data.Host = t.Query().Get("host")
-		data.Path = t.Query().Get("path")
-		data.ServiceName = t.Query().Get("serviceName")
-		data.Type = t.Query().Get("type")
+		data.Encryption = q.Get("encryption")
+		data.Host = q.Get("host")
 	} else if data.Host == "" {
 		// plain trojan over ws/h2 carries the Host header the same way;
 		// ConfigurationMC and ExportToURL both use it
-		data.Host = t.Query().Get("host")
+		data.Host = q.Get("host")
 	}
 	return data, nil
 }

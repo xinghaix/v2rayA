@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/xtls/xray-core/common/geodata"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -49,8 +50,8 @@ func geositeResolver(tag string) (domains, suffixes []string) {
 			// Full match: exact domain only.
 			domains = append(domains, domain.Value)
 		case geodata.Domain_Regex:
-			// Regex: include as-is.
-			domains = append(domains, domain.Value)
+			// Regex: prefix with regexp: so BuildMatchers compiles it as a regex.
+			domains = append(domains, "regexp:"+domain.Value)
 		case geodata.Domain_Substr:
 			// Substring: cannot be directly used as domain matcher; skip.
 		}
@@ -62,49 +63,59 @@ func geositeResolver(tag string) (domains, suffixes []string) {
 	return domains, suffixes
 }
 
-// geositeCache caches parsed GeoSite entries so we don't re-read the file
-// on every rule expansion. The cache is keyed by (filePath, tag).
+// geositeCache caches parsed GeoSite entries during startup rule compilation so
+// repeated references to the same tag do not re-read geosite.dat.
 var geositeCache struct {
 	mu   sync.RWMutex
-	data map[string][]*geodata.Domain // key: "filePath:tag"
+	data map[string][]*geodata.Domain // key: "filePath:UPPER_TAG"
 }
 
 func init() {
 	geositeCache.data = make(map[string][]*geodata.Domain)
 }
 
+func clearGeositeCache() {
+	geositeCache.mu.Lock()
+	geositeCache.data = make(map[string][]*geodata.Domain)
+	geositeCache.mu.Unlock()
+}
+
+// matchGeoSiteCode inspects GeoSite field 1 (country_code) using protowire
+// without unmarshaling the repeated Domain entries of non-matching tags.
+func matchGeoSiteCode(body []byte, want string) bool {
+	rem := body
+	for len(rem) > 0 {
+		num, typ, n := protowire.ConsumeTag(rem)
+		if n < 0 {
+			return false
+		}
+		rem = rem[n:]
+		if num == 1 && typ == protowire.BytesType {
+			code, m := protowire.ConsumeBytes(rem)
+			if m < 0 {
+				return false
+			}
+			return strings.EqualFold(string(code), want)
+		}
+		m := protowire.ConsumeFieldValue(num, typ, rem)
+		if m < 0 {
+			return false
+		}
+		rem = rem[m:]
+	}
+	return false
+}
+
 // loadGeositeTag reads geosite.dat and extracts the domains for a specific tag.
-//
-// The geosite.dat file uses a custom format where each entry is a
-// varint-length-delimited GeoSite protobuf message. This is NOT a single
-// GeoSiteList message — attempting proto.Unmarshal of the entire file as
-// GeoSiteList would only parse the first entry.
-//
-// This function correctly reads the stream by:
-//  1. Reading the outer varint: frame tag (0x0a = field 1, wire type 2) + length
-//  2. Extracting the message body
-//  3. Unmarshalling it as GeoSite
-//  4. Checking if the code matches
 func loadGeositeTag(filePath, tag string) ([]*geodata.Domain, error) {
-	// Check cache first (try original tag and uppercase).
-	cacheKey := filePath + ":" + tag
+	tagUpper := strings.ToUpper(tag)
+	cacheKey := filePath + ":" + tagUpper
 	geositeCache.mu.RLock()
 	if cached, ok := geositeCache.data[cacheKey]; ok {
 		geositeCache.mu.RUnlock()
 		return cached, nil
 	}
 	geositeCache.mu.RUnlock()
-
-	tagUpper := strings.ToUpper(tag)
-	if tagUpper != tag {
-		upperKey := filePath + ":" + tagUpper
-		geositeCache.mu.RLock()
-		if cached, ok := geositeCache.data[upperKey]; ok {
-			geositeCache.mu.RUnlock()
-			return cached, nil
-		}
-		geositeCache.mu.RUnlock()
-	}
 
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -113,10 +124,9 @@ func loadGeositeTag(filePath, tag string) ([]*geodata.Domain, error) {
 	defer f.Close()
 
 	br := bufio.NewReaderSize(f, 64*1024)
+	var scratch []byte
 
 	for {
-		// Read the outer frame tag byte.
-		// Each entry starts with field 1 wire type 2 (length-delimited) = 0x0a.
 		tagByte, err := br.ReadByte()
 		if err == io.EOF {
 			break
@@ -125,11 +135,9 @@ func loadGeositeTag(filePath, tag string) ([]*geodata.Domain, error) {
 			return nil, fmt.Errorf("read frame tag: %w", err)
 		}
 		if tagByte != 0x0a {
-			// Not the expected frame format — skip.
 			continue
 		}
 
-		// Read the varint length of the message body.
 		bodyLen, err := binary.ReadUvarint(br)
 		if err != nil {
 			if err == io.EOF {
@@ -138,24 +146,24 @@ func loadGeositeTag(filePath, tag string) ([]*geodata.Domain, error) {
 			return nil, fmt.Errorf("read frame length: %w", err)
 		}
 
-		// Read the message body.
-		body := make([]byte, bodyLen)
-		if _, err := io.ReadFull(br, body); err != nil {
+		if uint64(cap(scratch)) < bodyLen {
+			scratch = make([]byte, bodyLen)
+		} else {
+			scratch = scratch[:bodyLen]
+		}
+		if _, err := io.ReadFull(br, scratch); err != nil {
 			return nil, fmt.Errorf("read frame body: %w", err)
 		}
 
-		// Unmarshal as GeoSite and check code.
+		if !matchGeoSiteCode(scratch, tagUpper) {
+			continue
+		}
+
 		var site geodata.GeoSite
-		if err := proto.Unmarshal(body, &site); err != nil {
-			// Skip entries we can't parse.
+		if err := proto.Unmarshal(scratch, &site); err != nil {
 			continue
 		}
 
-		if site.Code != tag && site.Code != tagUpper {
-			continue
-		}
-
-		// Found matching entry — cache and return.
 		domains := site.Domain
 		geositeCache.mu.Lock()
 		geositeCache.data[cacheKey] = domains
@@ -163,7 +171,6 @@ func loadGeositeTag(filePath, tag string) ([]*geodata.Domain, error) {
 		return domains, nil
 	}
 
-	// Tag not found — cache empty result to avoid re-scanning.
 	geositeCache.mu.Lock()
 	geositeCache.data[cacheKey] = nil
 	geositeCache.mu.Unlock()

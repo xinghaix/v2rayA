@@ -37,7 +37,7 @@ type exclusion struct {
 }
 
 func newExclusion(names []string, selfPids []uint32) *exclusion {
-	e := &exclusion{names: make(map[string]struct{}), selfPids: make(map[uint32]struct{}), lookup: ownerOf}
+	e := &exclusion{names: make(map[string]struct{}), selfPids: make(map[uint32]struct{})}
 	for _, n := range names {
 		if n = normalizeName(n); n != "" {
 			e.names[n] = struct{}{}
@@ -60,6 +60,9 @@ func (e *exclusion) empty() bool {
 func (e *exclusion) excluded(proto string, src netip.AddrPort) bool {
 	if e == nil || e.empty() {
 		return false
+	}
+	if e.lookup == nil {
+		return platformExcluded(proto, src, e.selfPids, e.names)
 	}
 	owners, err := e.lookup(proto, src)
 	if err != nil {

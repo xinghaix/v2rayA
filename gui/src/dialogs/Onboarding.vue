@@ -1,7 +1,5 @@
 <script lang="ts">
-export function shouldShowOnboarding(): boolean {
-  return localStorage.getItem("onboardingSeen") === null;
-}
+export { shouldShowOnboarding } from "./onboardingState";
 </script>
 
 <script setup lang="ts">

@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS servers (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_servers_type_sub_sort ON servers(type, sub_id, sort);
+CREATE INDEX IF NOT EXISTS idx_servers_type_sort ON servers(type, sort);
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,6 +58,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_subscriptions_sort ON subscriptions(sort);
 
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,6 +183,19 @@ CREATE TABLE IF NOT EXISTS cert_pins (
 );
 `); err != nil {
 		return err
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('servers') WHERE name = 'sort'").Scan(&count); err == nil && count > 0 {
+		if _, err := db.Exec(`
+CREATE INDEX IF NOT EXISTS idx_servers_type_sub_sort ON servers(type, sub_id, sort);
+CREATE INDEX IF NOT EXISTS idx_servers_type_sort ON servers(type, sort);
+`); err != nil {
+			return err
+		}
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('subscriptions') WHERE name = 'sort'").Scan(&count); err == nil && count > 0 {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_subscriptions_sort ON subscriptions(sort);`); err != nil {
+			return err
+		}
 	}
 	if err := migrateLegacyOutboundTables(db); err != nil {
 		return err

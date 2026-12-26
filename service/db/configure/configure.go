@@ -252,59 +252,77 @@ func GetServers() []ServerRaw {
 }
 
 func GetSubscriptions() []SubscriptionRaw {
-	r := make([]SubscriptionRaw, 0)
-	raw, err := db.SubscriptionsGetAll()
-	if err == nil {
-		for _, b := range raw {
-			t, e := Bytes2SubscriptionRaw(b)
-			if e != nil {
-				log.Warn("%v", e)
-				continue
-			}
-			r = append(r, *t)
-		}
+	rows, err := db.SubscriptionsLoadAll()
+	if err != nil {
+		return make([]SubscriptionRaw, 0)
+	}
+	r := make([]SubscriptionRaw, 0, len(rows))
+	for i := range rows {
+		r = append(r, *subscriptionRowToRaw(&rows[i]))
 	}
 	return r
 }
 func GetSubscription(index int) *SubscriptionRaw {
-	b, err := db.SubscriptionsGet(index)
+	row, err := db.SubscriptionLoad(index)
 	if err != nil {
 		return nil
 	}
-	s, err := Bytes2SubscriptionRaw(b)
-	if err != nil {
-		log.Warn("%v", err)
-		return nil
-	}
-	return s
+	return subscriptionRowToRaw(row)
 }
 
 func GetSettingNotNil() *Setting {
 	r := new(Setting)
 	b, e := db.GetRaw("system", "setting")
-	if e == nil {
-		_ = jsoniter.Unmarshal(b, r)
+	var unmarshalErr error
+	var (
+		rawExcludedInterfaces string
+		rawDelay              int
+		rawMaxRetries         int
+		rawMaxDuration        int
+		rawSubUA              string
+		present               []gjson.Result
+	)
+	if e == nil && b != nil {
+		unmarshalErr = jsoniter.Unmarshal(b, r)
+		if unmarshalErr == nil {
+			rawExcludedInterfaces = r.TproxyExcludedInterfaces
+			rawDelay = r.AutoStartDelay
+			rawMaxRetries = r.AutoStartMaxRetries
+			rawMaxDuration = r.AutoStartMaxDuration
+			rawSubUA = r.SubscriptionUserAgent
+		}
+		present = gjson.GetManyBytes(
+			b,
+			"autoStartDelay",
+			"autoStartMaxRetries",
+			"autoStartMaxDuration",
+			"subscriptionUserAgent",
+			"dnsListenAddr",
+			"dnsCacheEnabled",
+			"dnsPrefetch",
+			"dnsNegativeCache",
+			"autoStartRetryBackoff",
+			"subscriptionAutoRetryUA",
+			"autoPinSkipCertVerify",
+		)
 	}
-	_ = common.FillEmpty(r, NewSetting())
+	_ = common.FillEmpty(r, newSettingDefaults(false))
 	// Restore fields whose explicit zero/empty values must not be replaced by
 	// FillEmpty defaults.
-	if e == nil && b != nil {
-		var raw Setting
-		if err := jsoniter.Unmarshal(b, &raw); err == nil {
-			// If user explicitly saved an empty string, keep it empty
-			r.TproxyExcludedInterfaces = raw.TproxyExcludedInterfaces
-			if isJSONFieldExists(b, "autoStartDelay") {
-				r.AutoStartDelay = raw.AutoStartDelay
-			}
-			if isJSONFieldExists(b, "autoStartMaxRetries") {
-				r.AutoStartMaxRetries = raw.AutoStartMaxRetries
-			}
-			if isJSONFieldExists(b, "autoStartMaxDuration") {
-				r.AutoStartMaxDuration = raw.AutoStartMaxDuration
-			}
-			if isJSONFieldExists(b, "subscriptionUserAgent") {
-				r.SubscriptionUserAgent = raw.SubscriptionUserAgent
-			}
+	if e == nil && b != nil && unmarshalErr == nil {
+		// If user explicitly saved an empty string, keep it empty
+		r.TproxyExcludedInterfaces = rawExcludedInterfaces
+		if present[0].Exists() {
+			r.AutoStartDelay = rawDelay
+		}
+		if present[1].Exists() {
+			r.AutoStartMaxRetries = rawMaxRetries
+		}
+		if present[2].Exists() {
+			r.AutoStartMaxDuration = rawMaxDuration
+		}
+		if present[3].Exists() {
+			r.SubscriptionUserAgent = rawSubUA
 		}
 	}
 	if r.TransparentType == "" {
@@ -315,23 +333,18 @@ func GetSettingNotNil() *Setting {
 	// 处理布尔字段默认值：common.FillEmpty 跳过布尔字段，
 	// 因此如果旧配置中缺少这些字段，它们会保持 false。
 	if e == nil && b != nil {
-		hasDNSListenAddr := isJSONFieldExists(b, "dnsListenAddr")
-		hasDNSCacheEnabled := isJSONFieldExists(b, "dnsCacheEnabled")
-		hasDNSPrefetch := isJSONFieldExists(b, "dnsPrefetch")
-		hasDNSNegativeCache := isJSONFieldExists(b, "dnsNegativeCache")
-
-		if !hasDNSListenAddr && !hasDNSCacheEnabled && !hasDNSPrefetch && !hasDNSNegativeCache {
+		if !present[4].Exists() && !present[5].Exists() && !present[6].Exists() && !present[7].Exists() {
 			r.DnsCacheEnabled = true
 			r.DnsPrefetch = true
 			r.DnsNegativeCache = true
 		}
-		if !isJSONFieldExists(b, "autoStartRetryBackoff") {
+		if !present[8].Exists() {
 			r.AutoStartRetryBackoff = true
 		}
-		if !isJSONFieldExists(b, "subscriptionAutoRetryUA") {
+		if !present[9].Exists() {
 			r.SubscriptionAutoRetryUA = true
 		}
-		if !isJSONFieldExists(b, "autoPinSkipCertVerify") {
+		if !present[10].Exists() {
 			r.AutoPinSkipCertVerify = true
 		}
 	} else if e != nil || b == nil {
@@ -429,11 +442,11 @@ func GetLenSubscriptions() int {
 	return l
 }
 func GetLenSubscriptionServers(index int) int {
-	b, err := db.SubscriptionsGet(index)
+	l, err := db.SubscriptionServersLen(index)
 	if err != nil {
 		panic(err)
 	}
-	return len(gjson.GetBytes(b, "servers").Array())
+	return l
 }
 func GetLenServers() int {
 	l, err := db.ServersLen()
@@ -653,14 +666,19 @@ func GetAccounts() (accounts [][2]string, err error) {
 }
 
 func HasAnyAccounts() bool {
-	accounts, err := GetAccounts()
-	return err == nil && len(accounts) > 0
+	ok, err := db.HasAccountMatch(isAccountPasswordHash)
+	return err == nil && ok
 }
 
 func isAccountPasswordHash(passwordHash string) bool {
 	if len(passwordHash) == 32 {
-		_, err := hex.DecodeString(passwordHash)
-		return err == nil
+		for i := 0; i < 32; i++ {
+			c := passwordHash[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+		return true
 	}
 	return strings.HasPrefix(passwordHash, "$2a$") ||
 		strings.HasPrefix(passwordHash, "$2b$") ||

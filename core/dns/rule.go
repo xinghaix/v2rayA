@@ -23,6 +23,47 @@ type RuleMatcher interface {
 	Value() string
 }
 
+// normalizeDomainForMatch strips a trailing dot and ASCII-lowercases s.
+// When s is already lowercase ASCII, it returns a sub-slice of s with zero allocations.
+func normalizeDomainForMatch(s string) string {
+	if len(s) > 0 && s[len(s)-1] == '.' {
+		s = s[:len(s)-1]
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			for j := i; j < len(s); j++ {
+				c := s[j]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b[j] = c
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+func asciiLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			b := make([]byte, len(s))
+			copy(b, s[:i])
+			for j := i; j < len(s); j++ {
+				c := s[j]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				b[j] = c
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 // DomainRule matches DNS queries by domain name.
 // It supports exact match, suffix match (wildcard), and regex match.
 type DomainRule struct {
@@ -34,29 +75,27 @@ type DomainRule struct {
 
 // Match checks if the query domain matches this domain rule.
 func (r *DomainRule) Match(query *DnsQuery) bool {
-	name := strings.TrimSuffix(query.Name, ".")
+	name := normalizeDomainForMatch(query.Name)
 
 	if r.IsRegex {
 		return r.Re.MatchString(name)
 	}
 
+	domain := normalizeDomainForMatch(r.Domain)
 	if r.IsSuffix {
-		// Suffix match: domain ".example.com" matches "sub.example.com" or "example.com"
-		// If the rule domain starts with ".", treat it as a suffix match for subdomains.
-		domain := strings.TrimSuffix(r.Domain, ".")
+		// Suffix match: domain ".example.com" matches "sub.example.com",
+		// whereas "example.com" matches "example.com" and "sub.example.com".
 		if strings.HasPrefix(domain, ".") {
-			// ".example.com" matches anything ending with ".example.com"
 			return strings.HasSuffix(name, domain)
 		}
-		// "example.com" matches "example.com" itself and "sub.example.com"
 		if name == domain {
 			return true
 		}
-		return strings.HasSuffix(name, "."+domain)
+		return len(name) > len(domain) &&
+			name[len(name)-len(domain)-1] == '.' &&
+			strings.HasSuffix(name, domain)
 	}
 
-	// Exact match
-	domain := strings.TrimSuffix(r.Domain, ".")
 	return name == domain
 }
 
@@ -74,6 +113,111 @@ func (r *DomainRule) Type() string {
 // Value returns the matcher value.
 func (r *DomainRule) Value() string {
 	return r.Domain
+}
+
+// DomainGroupMatcher compiles exact, suffix, subdomain-only, and regex patterns
+// from a single rule into hash tables so geosite lists with tens of thousands
+// of domains match in O(labels) time with zero allocations.
+type DomainGroupMatcher struct {
+	exact   map[string]struct{}
+	suffix  map[string]struct{}
+	subOnly map[string]struct{}
+	regexes []*regexp.Regexp
+	count   int
+}
+
+func (m *DomainGroupMatcher) addExact(d string) {
+	norm := normalizeDomainForMatch(d)
+	if norm == "" {
+		return
+	}
+	if m.exact == nil {
+		m.exact = make(map[string]struct{})
+	}
+	m.exact[norm] = struct{}{}
+	m.count++
+}
+
+func (m *DomainGroupMatcher) addSuffix(d string) {
+	norm := normalizeDomainForMatch(d)
+	if norm == "" {
+		return
+	}
+	if strings.HasPrefix(norm, ".") {
+		trimmed := strings.TrimPrefix(norm, ".")
+		if trimmed == "" {
+			return
+		}
+		if m.subOnly == nil {
+			m.subOnly = make(map[string]struct{})
+		}
+		m.subOnly[trimmed] = struct{}{}
+		m.count++
+		return
+	}
+	if m.suffix == nil {
+		m.suffix = make(map[string]struct{})
+	}
+	m.suffix[norm] = struct{}{}
+	m.count++
+}
+
+func (m *DomainGroupMatcher) addRegex(re *regexp.Regexp) {
+	if re == nil {
+		return
+	}
+	m.regexes = append(m.regexes, re)
+	m.count++
+}
+
+func (m *DomainGroupMatcher) Match(query *DnsQuery) bool {
+	name := normalizeDomainForMatch(query.Name)
+	if len(m.exact) > 0 {
+		if _, ok := m.exact[name]; ok {
+			return true
+		}
+	}
+	if len(m.suffix) > 0 {
+		if _, ok := m.suffix[name]; ok {
+			return true
+		}
+		for rem := name; ; {
+			dot := strings.IndexByte(rem, '.')
+			if dot < 0 {
+				break
+			}
+			rem = rem[dot+1:]
+			if _, ok := m.suffix[rem]; ok {
+				return true
+			}
+		}
+	}
+	if len(m.subOnly) > 0 {
+		for rem := name; ; {
+			dot := strings.IndexByte(rem, '.')
+			if dot < 0 {
+				break
+			}
+			rem = rem[dot+1:]
+			if _, ok := m.subOnly[rem]; ok {
+				return true
+			}
+		}
+	}
+	for _, re := range m.regexes {
+		if re.MatchString(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *DomainGroupMatcher) Type() string {
+	return "domain_group"
+}
+
+func (m *DomainGroupMatcher) Value() string {
+	return fmt.Sprintf("%d domain patterns", m.count)
 }
 
 // IPRule matches DNS queries by response IP CIDR range.
@@ -220,44 +364,93 @@ func parseCIDR(s string) (*net.IPNet, error) {
 // individual domain matchers, all grouped into a single OR group.
 func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, error) {
 	// Collect matchers by field group. Each group uses OR logic internally.
-	var domainMatchers []RuleMatcher
+	var domainGroup DomainGroupMatcher
+	var singleDomain *DomainRule
 	var ipMatchers []RuleMatcher
 	var qtypeMatchers []RuleMatcher
 	var clientIPMatchers []RuleMatcher
 
-	// ── Domain group (OR): exact + suffix + regex + geosite expansion ──
+	addGeositeEntry := func(dom string) {
+		if strings.HasPrefix(dom, "regexp:") {
+			if re, err := regexp.Compile(strings.TrimPrefix(dom, "regexp:")); err == nil {
+				domainGroup.addRegex(re)
+			}
+			return
+		}
+		domainGroup.addExact(dom)
+	}
 
+	// ── Domain group (OR): exact + suffix + regex + geosite expansion ──
 	for _, d := range rule.Domain {
 		if strings.HasPrefix(d, "geosite:") {
 			if resolver != nil {
 				doms, suffs := resolver(strings.TrimPrefix(d, "geosite:"))
+				if len(doms) > 0 && domainGroup.exact == nil {
+					domainGroup.exact = make(map[string]struct{}, len(doms))
+				}
+				if len(suffs) > 0 && domainGroup.suffix == nil {
+					domainGroup.suffix = make(map[string]struct{}, len(suffs))
+				}
 				for _, dom := range doms {
-					domainMatchers = append(domainMatchers, &DomainRule{Domain: dom, IsSuffix: false, IsRegex: false})
+					addGeositeEntry(dom)
 				}
 				for _, suf := range suffs {
-					domainMatchers = append(domainMatchers, &DomainRule{Domain: suf, IsSuffix: true, IsRegex: false})
+					domainGroup.addSuffix(suf)
 				}
 			}
-			// Without resolver, geosite tags are silently skipped (no matcher created).
 			continue
 		}
-		domainMatchers = append(domainMatchers, &DomainRule{Domain: d, IsSuffix: false, IsRegex: false})
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: normalizeDomainForMatch(d), IsSuffix: false, IsRegex: false}
+		} else {
+			if singleDomain != nil {
+				domainGroup.addExact(singleDomain.Domain)
+				singleDomain = nil
+			}
+			domainGroup.addExact(d)
+		}
 	}
 
 	for _, d := range rule.DomainSuffix {
 		if strings.HasPrefix(d, "geosite:") {
 			if resolver != nil {
+				if singleDomain != nil {
+					if singleDomain.IsSuffix {
+						domainGroup.addSuffix(singleDomain.Domain)
+					} else {
+						domainGroup.addExact(singleDomain.Domain)
+					}
+					singleDomain = nil
+				}
 				doms, suffs := resolver(strings.TrimPrefix(d, "geosite:"))
+				if len(doms) > 0 && domainGroup.exact == nil {
+					domainGroup.exact = make(map[string]struct{}, len(doms))
+				}
+				if len(suffs) > 0 && domainGroup.suffix == nil {
+					domainGroup.suffix = make(map[string]struct{}, len(suffs))
+				}
 				for _, dom := range doms {
-					domainMatchers = append(domainMatchers, &DomainRule{Domain: dom, IsSuffix: false, IsRegex: false})
+					addGeositeEntry(dom)
 				}
 				for _, suf := range suffs {
-					domainMatchers = append(domainMatchers, &DomainRule{Domain: suf, IsSuffix: true, IsRegex: false})
+					domainGroup.addSuffix(suf)
 				}
 			}
 			continue
 		}
-		domainMatchers = append(domainMatchers, &DomainRule{Domain: d, IsSuffix: true, IsRegex: false})
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: normalizeDomainForMatch(d), IsSuffix: true, IsRegex: false}
+		} else {
+			if singleDomain != nil {
+				if singleDomain.IsSuffix {
+					domainGroup.addSuffix(singleDomain.Domain)
+				} else {
+					domainGroup.addExact(singleDomain.Domain)
+				}
+				singleDomain = nil
+			}
+			domainGroup.addSuffix(d)
+		}
 	}
 
 	for _, d := range rule.DomainRegex {
@@ -265,7 +458,32 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 		if err != nil {
 			return nil, fmt.Errorf("invalid domain regex %q: %w", d, err)
 		}
-		domainMatchers = append(domainMatchers, &DomainRule{Domain: d, IsRegex: true, Re: re})
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: d, IsRegex: true, Re: re}
+		} else {
+			if singleDomain != nil {
+				if singleDomain.IsRegex {
+					domainGroup.addRegex(singleDomain.Re)
+				} else if singleDomain.IsSuffix {
+					domainGroup.addSuffix(singleDomain.Domain)
+				} else {
+					domainGroup.addExact(singleDomain.Domain)
+				}
+				singleDomain = nil
+			}
+			domainGroup.addRegex(re)
+		}
+	}
+
+	if singleDomain != nil && domainGroup.count > 0 {
+		if singleDomain.IsRegex {
+			domainGroup.addRegex(singleDomain.Re)
+		} else if singleDomain.IsSuffix {
+			domainGroup.addSuffix(singleDomain.Domain)
+		} else {
+			domainGroup.addExact(singleDomain.Domain)
+		}
+		singleDomain = nil
 	}
 
 	// ── IP group (OR) ──
@@ -294,12 +512,11 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 	// ── Build final list: each group is OR internally, AND across groups ──
 	var matchers []RuleMatcher
 
-	if len(domainMatchers) > 0 {
-		if len(domainMatchers) == 1 {
-			matchers = append(matchers, domainMatchers[0])
-		} else {
-			matchers = append(matchers, &OrMatcher{Matchers: domainMatchers})
-		}
+	if singleDomain != nil {
+		matchers = append(matchers, singleDomain)
+	} else if domainGroup.count > 0 {
+		groupCopy := domainGroup
+		matchers = append(matchers, &groupCopy)
 	}
 	if len(ipMatchers) > 0 {
 		if len(ipMatchers) == 1 {

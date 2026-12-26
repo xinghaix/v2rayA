@@ -70,7 +70,7 @@ export default defineConfig(({ mode }) => ({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff,woff2,ttf}"],
-        globIgnores: ["**/api/**"],
+        globIgnores: ["**/api/**", "img/icons/**"],
         navigateFallback: "index.html",
         navigateFallbackDenylist: [/\/api(?:\/|$)/],
         runtimeCaching: [

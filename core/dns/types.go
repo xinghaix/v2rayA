@@ -87,7 +87,8 @@ type DnsResponse struct {
 	// RTT is the round-trip time of the query.
 	RTT time.Duration
 	// Cached indicates whether the response was served from cache.
-	Cached bool
+	Cached      bool
+	ownedRawMsg bool
 }
 
 // DnsListenerConfig holds configuration for the DNS listener.

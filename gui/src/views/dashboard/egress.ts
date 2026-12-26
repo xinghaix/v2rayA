@@ -100,6 +100,8 @@ export function useEgress(nodeInUseKey: Ref<string>) {
 
   let seq = 0;
   let controller: AbortController | undefined;
+  let inFlight: Promise<void> | undefined;
+  let inFlightOutbound = "";
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let mounted = false;
 
@@ -113,6 +115,8 @@ export function useEgress(nodeInUseKey: Ref<string>) {
   function abortInFlight() {
     controller?.abort();
     controller = undefined;
+    inFlight = undefined;
+    inFlightOutbound = "";
   }
 
   onScopeDispose(() => {
@@ -127,25 +131,38 @@ export function useEgress(nodeInUseKey: Ref<string>) {
 
   async function refresh(force = false) {
     clearTimer();
+    const targetOutbound = store.outboundName;
+    if (!force && inFlight && inFlightOutbound === targetOutbound) {
+      return inFlight;
+    }
     abortInFlight();
     const requestId = ++seq;
     const nextController = new AbortController();
     controller = nextController;
+    inFlightOutbound = targetOutbound;
     loading.value = true;
-    try {
-      const result = await getEgress(
-        { outbound: store.outboundName, refresh: force },
-        { signal: nextController.signal },
-      );
-      if (requestId === seq) data.value = result;
-    } catch {
-      // Egress probe is supplemental; keep prior data and avoid noisy alerts on transient abort/network errors.
-    } finally {
-      if (requestId === seq) {
-        loading.value = false;
-        if (controller === nextController) controller = undefined;
+    const promise = (async () => {
+      try {
+        const result = await getEgress(
+          { outbound: targetOutbound, refresh: force },
+          { signal: nextController.signal },
+        );
+        if (requestId === seq) data.value = result;
+      } catch {
+        // Egress probe is supplemental; keep prior data and avoid noisy alerts on transient abort/network errors.
+      } finally {
+        if (requestId === seq) {
+          loading.value = false;
+          if (controller === nextController) {
+            controller = undefined;
+            inFlight = undefined;
+            inFlightOutbound = "";
+          }
+        }
       }
-    }
+    })();
+    inFlight = promise;
+    return promise;
   }
 
   function scheduleRefresh(delayMs: number) {

@@ -40,10 +40,12 @@ type Template struct {
 	EffectiveOutbound string                 `json:"-"`
 	IsolatedByLink    map[string]string      `json:"-"`
 	Tag2Link          map[string]string      `json:"-"`
-	ApiCloses         []func()               `json:"-"`
-	ApiPort           int                    `json:"-"`
-	Setting           *configure.Setting     `json:"-"`
-	serverInfoMap     map[string]*serverInfo `json:"-"` // outbound tag -> server info
+	ApiCloses         []func()                           `json:"-"`
+	ApiPort           int                                `json:"-"`
+	Setting           *configure.Setting                 `json:"-"`
+	serverInfoMap     map[string]*serverInfo             `json:"-"` // outbound tag -> server info
+	certPinsLoaded    bool                               `json:"-"`
+	certPins          map[string]configure.CertPinRecord `json:"-"`
 }
 
 func (t *Template) Close() error {

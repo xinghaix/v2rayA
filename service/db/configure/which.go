@@ -2,6 +2,7 @@ package configure
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/common/resolv"
+	"github.com/v2rayA/v2rayA/db"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
@@ -169,33 +171,68 @@ func NewWhiches(wt []*Which) *Whiches {
 
 /*去重，并做下标范围检测，只保留符合下标范围的项*/
 func (ws *Whiches) GetNonDuplicated() (w []*Which) {
-	ts := make(map[NodeRef]Which)
-	//下标范围检测，并利用map的key值无重复特性去重
+	if ws == nil || len(ws.Touches) == 0 {
+		return make([]*Which, 0)
+	}
+	var (
+		serversLenLoaded bool
+		serversLen       int
+		subCountsLoaded  bool
+		subCounts        []int
+	)
+	getServersLen := func() int {
+		if !serversLenLoaded {
+			serversLen = GetLenServers()
+			serversLenLoaded = true
+		}
+		return serversLen
+	}
+	getSubCounts := func() []int {
+		if !subCountsLoaded {
+			counts, err := db.SubscriptionServerCounts()
+			if err != nil {
+				panic(err)
+			}
+			subCounts = counts
+			subCountsLoaded = true
+		}
+		return subCounts
+	}
+
+	w = make([]*Which, 0, len(ws.Touches))
+	copies := make([]Which, len(ws.Touches))
+	idxByRef := make(map[NodeRef]int, len(ws.Touches))
+	copyIdx := 0
 	for i := range ws.Touches {
+		if ws.Touches[i] == nil {
+			continue
+		}
 		ind := ws.Touches[i].ID - 1
 		v := *ws.Touches[i]
+		valid := false
 		switch v.TYPE {
 		case SubscriptionType:
-			if ind >= 0 && ind < GetLenSubscriptions() {
-				ts[v.NodeRef] = v
-			}
+			counts := getSubCounts()
+			valid = ind >= 0 && ind < len(counts)
 		case ServerType:
-			if ind >= 0 && ind < GetLenServers() {
-				ts[v.NodeRef] = v
-			}
+			valid = ind >= 0 && ind < getServersLen()
 		case SubscriptionServerType:
-			if v.Sub >= 0 && v.Sub < GetLenSubscriptions() && ind >= 0 && ind < GetLenSubscriptionServers(v.Sub) {
-				ts[v.NodeRef] = v
-			}
+			counts := getSubCounts()
+			valid = v.Sub >= 0 && v.Sub < len(counts) && ind >= 0 && ind < counts[v.Sub]
+		}
+		if !valid {
+			continue
+		}
+		if pos, exists := idxByRef[v.NodeRef]; exists {
+			*w[pos] = v
+		} else {
+			copies[copyIdx] = v
+			idxByRef[v.NodeRef] = len(w)
+			w = append(w, &copies[copyIdx])
+			copyIdx++
 		}
 	}
-	//还原回slice
-	w = make([]*Which, 0)
-	for _, v := range ts {
-		t := v
-		w = append(w, &t)
-	}
-	return
+	return w
 }
 
 type Which struct {
@@ -347,8 +384,29 @@ func (l *Locator) Locate(w *NodeRef) (sr *ServerRaw, err error) {
 	}
 }
 
-// LocateServerRaw reads the lists for this one lookup; loops use a Locator.
+// LocateServerRaw reads only the requested server row on the fast path; loops use a Locator.
 func (w *NodeRef) LocateServerRaw() (sr *ServerRaw, err error) {
+	ind := w.ID - 1
+	switch w.TYPE {
+	case ServerType:
+		if ind >= 0 {
+			if raw, qErr := db.ServerGetRawAt("server", 0, ind); qErr == nil {
+				if parsed, pErr := Bytes2ServerRaw(raw); pErr == nil {
+					return parsed, nil
+				}
+			}
+		}
+	case SubscriptionServerType:
+		if w.Sub >= 0 && ind >= 0 {
+			if raw, qErr := db.ServerGetRawAt("subscription_server", w.Sub, ind); qErr == nil {
+				if parsed, pErr := Bytes2ServerRaw(raw); pErr == nil {
+					return parsed, nil
+				}
+			}
+		}
+	default:
+		return nil, common.Coded("UNKNOWN_ITEM_TYPE", fmt.Errorf("unknown item type %q; expected %q or %q", w.TYPE, ServerType, SubscriptionServerType), map[string]interface{}{"type": string(w.TYPE)})
+	}
 	return NewLocator().Locate(w)
 }
 
@@ -366,9 +424,14 @@ func (ws *Whiches) FillLinks() (err error) {
 
 func (ws *Whiches) SaveLatencies() (err error) {
 	whiches := ws.GetNonDuplicated()
+	if len(whiches) == 0 {
+		return nil
+	}
 	var (
 		serverIndexes       = make(map[int]*Which)
 		subscriptionIndexes = make(map[int]map[int]*Which)
+		serverLatencies     = make(map[int]string)
+		subLatencies        = make(map[int]map[int]string)
 	)
 	// deduplicate
 	for _, which := range whiches {
@@ -376,15 +439,25 @@ func (ws *Whiches) SaveLatencies() (err error) {
 		switch which.TYPE {
 		case ServerType:
 			serverIndexes[ind] = which
+			serverLatencies[ind] = which.Latency
 		case SubscriptionServerType:
 			if _, ok := subscriptionIndexes[which.Sub]; !ok {
 				subscriptionIndexes[which.Sub] = make(map[int]*Which)
+				subLatencies[which.Sub] = make(map[int]string)
 			}
 			subscriptionIndexes[which.Sub][ind] = which
+			subLatencies[which.Sub][ind] = which.Latency
 		default:
 		}
 	}
-	// set servers
+
+	if err := db.UpdateServerLatenciesTx(serverLatencies, subLatencies); err == nil {
+		return nil
+	} else if !errors.Is(err, db.ErrLatencyFastPathFallback) {
+		return err
+	}
+
+	// Fallback if stored rows have corrupt entries shifting indexes
 	loc := NewLocator()
 	for index, which := range serverIndexes {
 		sRaw, err := loc.Locate(&which.NodeRef)
@@ -396,7 +469,6 @@ func (ws *Whiches) SaveLatencies() (err error) {
 			return err
 		}
 	}
-	// set subscriptions
 	for subIndex, serverIndexes := range subscriptionIndexes {
 		subRaw := GetSubscription(subIndex)
 		for index, which := range serverIndexes {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -17,21 +18,27 @@ import (
 // DnsModule is the top-level lifecycle manager for the DNS module.
 // It coordinates the listener, router, upstream manager, cache, and statistics.
 type DnsModule struct {
-	config      *DnsModuleConfig
-	listener    *DnsListener
-	handler     *DnsHandler
-	router      *Router
-	upstreamMgr *UpstreamManager
-	cache       *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
-	stats       DnsStats
-	metrics     *DnsMetrics     // 指标收集器（新增）
-	diagnostics *Diagnostics    // 诊断模块（新增）
-	dispatcher  RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
-	mu          sync.RWMutex
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
-	healthy     bool
+	config              *DnsModuleConfig
+	listener            *DnsListener
+	handler             *DnsHandler
+	router              *Router
+	upstreamMgr         *UpstreamManager
+	cache               *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
+	stats               DnsStats
+	statTotalQueries    atomic.Int64
+	statRejectedQueries atomic.Int64
+	statBypassedQueries atomic.Int64
+	statCacheHits       atomic.Int64
+	statCacheMisses     atomic.Int64
+	metrics             *DnsMetrics     // 指标收集器（新增）
+	diagnostics         *Diagnostics    // 诊断模块（新增）
+	dispatcher          RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
+	geositeResolver     GeositeResolver // geosite 标签解析器（Start 前设置，避免重复编译规则）
+	mu                  sync.RWMutex
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	wg                  sync.WaitGroup
+	healthy             bool
 }
 
 // NewDnsModule creates a new DnsModule with the given configuration.
@@ -141,6 +148,11 @@ func (m *DnsModule) Start() error {
 	m.diagnostics = NewDiagnostics(m)
 
 	// Initialize statistics.
+	m.statTotalQueries.Store(0)
+	m.statRejectedQueries.Store(0)
+	m.statBypassedQueries.Store(0)
+	m.statCacheHits.Store(0)
+	m.statCacheMisses.Store(0)
 	m.stats = DnsStats{
 		RoutedQueries: make(map[string]int64),
 		StartedAt:     time.Now(),
@@ -207,14 +219,9 @@ func (m *DnsModule) Start() error {
 			default:
 			}
 			derived, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(moduleCtx, cancel)
+			defer stop()
 			defer cancel()
-			go func() {
-				select {
-				case <-moduleCtx.Done():
-					cancel()
-				case <-derived.Done():
-				}
-			}()
 			ctx = derived
 		}
 		return m.resolveBootstrapDomain(ctx, host)
@@ -266,7 +273,7 @@ func (m *DnsModule) Start() error {
 	defaultUpstream := selectDefaultUpstream(m.config)
 
 	// Create the Router.
-	router, err := NewRouter(rules, m.config.Upstreams, defaultUpstream)
+	router, err := NewRouterWithResolver(rules, m.config.Upstreams, defaultUpstream, m.geositeResolver)
 	if err != nil {
 		m.cancel()
 		return fmt.Errorf("dns module: failed to create router: %w", err)
@@ -607,6 +614,9 @@ func (m *DnsModule) Stop() error {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	if m.upstreamMgr != nil {
+		m.upstreamMgr.Close()
+	}
 
 	m.wg.Wait()
 	m.healthy = false
@@ -635,12 +645,13 @@ func (m *DnsModule) Stats() map[string]interface{} {
 	defer m.mu.RUnlock()
 
 	// Collect DnsStats (backward compatibility).
+	totalQueries := m.statTotalQueries.Load()
+	rejected := m.statRejectedQueries.Load()
+	bypassed := m.statBypassedQueries.Load()
+	cacheHits := m.statCacheHits.Load()
+	cacheMisses := m.statCacheMisses.Load()
+
 	m.stats.mu.Lock()
-	totalQueries := m.stats.TotalQueries
-	rejected := m.stats.RejectedQueries
-	bypassed := m.stats.BypassedQueries
-	cacheHits := m.stats.CacheHits
-	cacheMisses := m.stats.CacheMisses
 	avgRTT := m.stats.AvgRTT
 
 	// Copy routed queries map.
@@ -743,6 +754,22 @@ func (m *DnsModule) SetDispatcher(d RouteDispatcher) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dispatcher = d
+}
+
+// SetGeositeResolver sets the geosite tag resolver used when compiling rules.
+// Calling this before Start() avoids compiling rules twice or serving early
+// queries without geosite expansion.
+func (m *DnsModule) SetGeositeResolver(r GeositeResolver) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.geositeResolver = r
+}
+
+func (m *DnsModule) getComponents() (*Router, *UpstreamManager) {
+	m.mu.RLock()
+	r, u := m.router, m.upstreamMgr
+	m.mu.RUnlock()
+	return r, u
 }
 
 // Config returns the module configuration.

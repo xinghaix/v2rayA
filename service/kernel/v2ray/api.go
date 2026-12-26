@@ -8,9 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devfeel/mapper"
 	"github.com/gin-gonic/gin"
-	"github.com/v2fly/v2ray-core/v5/app/observatory"
 	pb "github.com/v2fly/v2ray-core/v5/app/observatory/command"
 	statscommand "github.com/v2fly/v2ray-core/v5/app/stats/command"
 	"github.com/v2rayA/v2rayA/db/configure"
@@ -25,6 +23,7 @@ var (
 		"observatory",
 		"running_state",
 		"traffic",
+		"catalog_changed",
 	}
 	ApiFeed *Feed
 )
@@ -49,8 +48,6 @@ type OutboundStatus struct {
 }
 
 func init() {
-	mapper.Register(&observatory.OutboundStatus{})
-
 	ApiFeed = NewSubscriptions(ApiFeedBoxSize)
 	for _, product := range ApiProducts {
 		ApiFeed.RegisterProduct(product)
@@ -90,6 +87,8 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 	go func() {
 		const product = "observatory"
 		var conn *grpc.ClientConn
+		var cachedProc *Process
+		var cachedRefs []*configure.NodeRef
 		defer func() {
 			if conn != nil {
 				_ = conn.Close()
@@ -132,19 +131,26 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 				}
 				log.Warn("ObservatoryProducer: %v", err)
 			} else {
-				css := configure.GetConnectedServers()
+				if p != cachedProc {
+					cachedProc = p
+					cachedRefs = configure.GetConnectedServers().Get()
+				}
 				for _, r := range resps {
 					outboundStatus := r.Resp.GetStatus().GetStatus()
 					os := make([]OutboundStatus, 0, len(outboundStatus))
 					for _, observed := range outboundStatus {
 						index, ok := p.tag2WhichIndex[observed.OutboundTag]
-						if !ok || index < 0 || index >= css.Len() {
+						if !ok || index < 0 || index >= len(cachedRefs) {
 							continue
 						}
-						var s OutboundStatus
-						_ = mapper.AutoMapper(observed, &s)
-						s.Which = &configure.Which{NodeRef: *css.Get()[index]}
-						os = append(os, s)
+						os = append(os, OutboundStatus{
+							Alive:        observed.Alive,
+							Delay:        observed.Delay,
+							OutboundTag:  observed.OutboundTag,
+							Which:        &configure.Which{NodeRef: *cachedRefs[index]},
+							LastSeenTime: observed.LastSeenTime,
+							LastTryTime:  observed.LastTryTime,
+						})
 					}
 					msg := gin.H{
 						"outboundName":   r.OutboundName,

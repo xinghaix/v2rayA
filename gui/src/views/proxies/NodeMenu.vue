@@ -38,15 +38,13 @@ function pick(action: NodeAction, group?: string) {
         variant="text"
         size="40"
         class="node-menu"
+        :title="t('operations.name')"
         :aria-label="t('operations.name')"
         :disabled="disabled"
         @click.stop
         @keydown.stop
       >
         <v-icon :icon="mdiDotsVertical" size="18" />
-        <v-tooltip activator="parent" location="top">{{
-          t("operations.name")
-        }}</v-tooltip>
       </v-btn>
     </template>
     <v-list>

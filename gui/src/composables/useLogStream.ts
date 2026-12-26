@@ -2,18 +2,20 @@
 // offset every few seconds, a half line kept until its rest arrives,
 // the level and source of each line read off its text. Scope-bound:
 // the timer stops with the component.
-import { computed, onScopeDispose, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { getLogger } from "@/api";
 
 export interface LogLine {
   id: number;
   text: string;
+  lower: string;
   level: string;
   source: string;
 }
 
-export function detectLevel(text: string): string {
-  const lower = text.toLowerCase();
+const utf8Encoder = new TextEncoder();
+
+function detectLevelFromLower(lower: string): string {
   if (lower.includes("[e]") || lower.includes(" error ")) return "error";
   if (lower.includes("[w]") || lower.includes(" warn")) return "warn";
   if (lower.includes("[d]") || lower.includes(" debug")) return "debug";
@@ -22,27 +24,36 @@ export function detectLevel(text: string): string {
   return "other";
 }
 
+export function detectLevel(text: string): string {
+  return detectLevelFromLower(text.toLowerCase());
+}
+
+const sourcePattern =
+  /\[([^\]]+\.go|[A-Za-z]+Service|[A-Za-z]+\.[A-Za-z]+)(?::\d+)?\]/;
+
 /** detectSource reads the [file.go:123] or [SomeService] tag. */
 export function detectSource(text: string): string {
-  const m =
-    /\[([^\]]+\.go|[A-Za-z]+Service|[A-Za-z]+\.[A-Za-z]+)(?::\d+)?\]/.exec(
-      text,
-    );
+  const m = sourcePattern.exec(text);
   return m ? m[1] : "other";
 }
 
 export function useLogStream(intervalSeconds = 5) {
   const maxLines = 20000;
-  const lines = ref<LogLine[]>([]);
+  const lines = shallowRef<LogLine[]>([]);
   const sources = ref<string[]>([]);
+  const sourceSet = new Set<string>();
   const interval = ref(intervalSeconds);
   let skip = 0;
+  let nextId = 0;
   let endOfLine = true;
   let fetching = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
   function noteSource(source: string) {
-    if (source && !sources.value.includes(source)) sources.value.push(source);
+    if (source && !sourceSet.has(source)) {
+      sourceSet.add(source);
+      sources.value.push(source);
+    }
   }
 
   /** append folds a chunk into the lines; the chunk may end mid-line. */
@@ -51,31 +62,42 @@ export function useLogStream(intervalSeconds = 5) {
     const parts = chunk.split("\n");
     const complete = chunk.endsWith("\n");
     if (complete) parts.pop();
-    if (!endOfLine && lines.value.length) {
-      const last = lines.value[lines.value.length - 1];
-      last.text += parts.shift() ?? "";
-      last.level = detectLevel(last.text);
-      last.source = detectSource(last.text);
-      noteSource(last.source);
-    }
-    const base = lines.value.length;
-    for (const [i, text] of parts.entries()) {
+    const list = lines.value.slice();
+    if (!endOfLine && list.length) {
+      const prev = list[list.length - 1];
+      const text = prev.text + (parts.shift() ?? "");
+      const lower = text.toLowerCase();
       const source = detectSource(text);
       noteSource(source);
-      lines.value.push({
-        id: base + i,
+      list[list.length - 1] = {
+        id: prev.id,
         text,
-        level: detectLevel(text),
+        lower,
+        level: detectLevelFromLower(lower),
+        source,
+      };
+    }
+    for (let i = 0; i < parts.length; i++) {
+      const text = parts[i];
+      const lower = text.toLowerCase();
+      const source = detectSource(text);
+      noteSource(source);
+      list.push({
+        id: nextId++,
+        text,
+        lower,
+        level: detectLevelFromLower(lower),
         source,
       });
     }
     // a page left open for days must not keep every line ever streamed
-    if (lines.value.length > maxLines) {
-      lines.value.splice(0, lines.value.length - maxLines);
+    if (list.length > maxLines) {
+      list.splice(0, list.length - maxLines);
     }
+    lines.value = list;
     endOfLine = complete;
     // the offset is in bytes, the text in characters
-    skip += new Blob([chunk]).size;
+    skip += utf8Encoder.encode(chunk).byteLength;
   }
 
   async function fetch(): Promise<void> {

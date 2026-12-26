@@ -1,18 +1,25 @@
 import { createI18n } from "vue-i18n";
-import messages from "../locales";
+import en from "../locales/en";
 
-// Ready translated locale messages
+const localeLoaders = {
+  zh: () => import("../locales/zh"),
+  fa: () => import("../locales/fa-ir"),
+  ru: () => import("../locales/ru"),
+  pt: () => import("../locales/pt-br"),
+  ko: () => import("../locales/ko"),
+};
 
-// Create i18n instance with options
-let locale = "en";
+const supportedLocales = new Set(["en", ...Object.keys(localeLoaders)]);
+
+let initialLocale = "en";
 const _lang = typeof localStorage === "undefined" ? "" : localStorage["_lang"];
-if (_lang && _lang in messages) {
-  locale = _lang;
-} else {
+if (_lang && supportedLocales.has(_lang)) {
+  initialLocale = _lang;
+} else if (typeof window !== "undefined" && window.navigator?.languages) {
   for (let l of window.navigator.languages) {
     l = l.split("-")[0];
-    if (l in messages) {
-      locale = l;
+    if (supportedLocales.has(l)) {
+      initialLocale = l;
       break;
     }
   }
@@ -32,12 +39,40 @@ const russian = (choice, choicesLength) => {
 };
 
 const i18n = createI18n({
-  locale,
-  messages,
+  locale: initialLocale,
+  messages: { en },
   fallbackLocale: "en",
   legacy: false,
   pluralRules: { ru: russian },
 });
-document.documentElement.lang = locale;
+if (typeof document !== "undefined") {
+  document.documentElement.lang = initialLocale;
+}
+
+const loadedLocales = new Set(["en"]);
+const inFlightLocales = new Map();
+
+export async function ensureLocaleLoaded(flag) {
+  if (!flag || loadedLocales.has(flag)) return;
+  const loader = localeLoaders[flag];
+  if (!loader) return;
+  let pending = inFlightLocales.get(flag);
+  if (!pending) {
+    pending = loader()
+      .then((mod) => {
+        i18n.global.setLocaleMessage(flag, mod.default ?? mod);
+        loadedLocales.add(flag);
+      })
+      .finally(() => {
+        inFlightLocales.delete(flag);
+      });
+    inFlightLocales.set(flag, pending);
+  }
+  await pending;
+}
+
+export function ensureInitialLocale() {
+  return ensureLocaleLoaded(initialLocale);
+}
 
 export default i18n;

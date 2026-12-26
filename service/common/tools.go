@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 func RandInt(max int) int {
@@ -184,14 +185,21 @@ func FillEmpty(toFill interface{}, defaultVal interface{}) error {
 	return nil
 }
 
+var (
+	isOpenWrtOnce   sync.Once
+	isOpenWrtResult bool
+)
+
 // IsOpenWrt return true only if the operating system SHOULD be openwrt
 func IsOpenWrt() bool {
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat("/etc/openwrt_release"); err == nil {
-			return true
-		}
+	if runtime.GOOS != "linux" {
+		return false
 	}
-	return false
+	isOpenWrtOnce.Do(func() {
+		_, err := os.Stat("/etc/openwrt_release")
+		isOpenWrtResult = err == nil
+	})
+	return isOpenWrtResult
 }
 
 func SliceSub(slice []string, toSub []string) []string {

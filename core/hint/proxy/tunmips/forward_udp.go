@@ -22,8 +22,23 @@ const udpQueue = 1024
 type replyFunc = func(payload []byte, from netip.AddrPort) error
 
 type udpPacket struct {
+	buf  *buf.Buffer
 	data []byte
 	dest netip.AddrPort
+}
+
+func (p *udpPacket) payloadLen() int {
+	if p.buf != nil {
+		return int(p.buf.Len())
+	}
+	return len(p.data)
+}
+
+func (p *udpPacket) release() {
+	if p.buf != nil {
+		p.buf.Release()
+		p.buf = nil
+	}
 }
 
 // udpSessions keys sessions by the application's source address only, so
@@ -40,13 +55,20 @@ func newUDPSessions(f *forwarder) *udpSessions {
 }
 
 // handlePacket is the stack's UDP callback; it must not block. payload is
-// only valid during the call, so it is copied.
+// only valid during the call, so it is copied directly into a pooled buffer.
 func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 	if u.f.dns != nil && u.f.dns.matches(flow.Destination) {
 		u.f.dns.handleUDP(flow, payload, reply)
 		return
 	}
-	pkt := &udpPacket{data: append([]byte(nil), payload...), dest: flow.Destination}
+	pkt := udpPacket{dest: flow.Destination}
+	if len(payload) <= buf.Size {
+		b := buf.New()
+		_, _ = b.Write(payload)
+		pkt.buf = b
+	} else {
+		pkt.data = append([]byte(nil), payload...)
+	}
 
 	// The send happens under the lock because finished closes egress under
 	// the write lock; a send after that close would panic.
@@ -61,7 +83,7 @@ func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 	u.mu.Lock()
 	conn, ok := u.m[flow.Source]
 	if !ok {
-		conn = &udpConn{sessions: u, src: flow.Source, first: flow.Destination, reply: reply, egress: make(chan *udpPacket, udpQueue)}
+		conn = &udpConn{sessions: u, src: flow.Source, first: flow.Destination, reply: reply, egress: make(chan udpPacket, udpQueue)}
 		u.m[flow.Source] = conn
 		go u.run(conn)
 	}
@@ -69,11 +91,13 @@ func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 	u.mu.Unlock()
 }
 
-func (c *udpConn) enqueue(pkt *udpPacket) {
+func (c *udpConn) enqueue(pkt udpPacket) {
 	select {
 	case c.egress <- pkt:
 	default:
-		errors.LogDebug(context.Background(), "tun-mips: drop udp ", len(pkt.data), " bytes to ", pkt.dest, ": queue full")
+		n := pkt.payloadLen()
+		pkt.release()
+		errors.LogDebug(context.Background(), "tun-mips: drop udp ", n, " bytes to ", pkt.dest, ": queue full")
 	}
 }
 
@@ -83,12 +107,19 @@ func (u *udpSessions) run(conn *udpConn) {
 }
 
 func (u *udpSessions) finished(src netip.AddrPort) {
+	var closed chan udpPacket
 	u.mu.Lock()
 	if conn, ok := u.m[src]; ok {
 		delete(u.m, src)
 		close(conn.egress)
+		closed = conn.egress
 	}
 	u.mu.Unlock()
+	if closed != nil {
+		for pkt := range closed {
+			pkt.release()
+		}
+	}
 }
 
 // udpConn presents one application socket's datagrams to the dispatcher as
@@ -100,10 +131,23 @@ type udpConn struct {
 	src      netip.AddrPort
 	first    netip.AddrPort
 	reply    replyFunc
-	egress   chan *udpPacket
+	egress   chan udpPacket
 	// uplink and downlink, when set, receive the byte counts the inbound
 	// statistics want; see forwarder.dispatch.
 	uplink, downlink stats.Counter
+
+	lastDestAP  netip.AddrPort
+	lastDestPtr *net.Destination
+}
+
+func (c *udpConn) cachedDestination(ap netip.AddrPort) *net.Destination {
+	if c.lastDestPtr != nil && c.lastDestAP == ap {
+		return c.lastDestPtr
+	}
+	d := toDestination(net.Network_UDP, ap)
+	c.lastDestAP = ap
+	c.lastDestPtr = &d
+	return &d
 }
 
 func (c *udpConn) count(counter stats.Counter, n int) {
@@ -117,21 +161,48 @@ func (c *udpConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
 	if !ok {
 		return nil, io.EOF
 	}
-	b := buf.New()
-	if _, err := b.Write(p.data); err != nil {
-		b.Release()
-		return nil, err
+	destPtr := c.cachedDestination(p.dest)
+	if p.buf != nil {
+		b := p.buf
+		n := int(b.Len())
+		b.UDP = destPtr
+		c.count(c.uplink, n)
+		return buf.MultiBuffer{b}, nil
 	}
-	dest := toDestination(net.Network_UDP, p.dest)
-	b.UDP = &dest
+	var mb buf.MultiBuffer
+	rem := p.data
+	if len(rem) == 0 {
+		b := buf.New()
+		b.UDP = destPtr
+		return buf.MultiBuffer{b}, nil
+	}
+	for len(rem) > 0 {
+		b := buf.New()
+		chunk := rem
+		if len(chunk) > buf.Size {
+			chunk = chunk[:buf.Size]
+		}
+		_, _ = b.Write(chunk)
+		b.UDP = destPtr
+		mb = append(mb, b)
+		rem = rem[len(chunk):]
+	}
 	c.count(c.uplink, len(p.data))
-	return buf.MultiBuffer{b}, nil
+	return mb, nil
 }
 
 func (c *udpConn) Read(p []byte) (int, error) {
 	pkt, ok := <-c.egress
 	if !ok {
 		return 0, io.EOF
+	}
+	if pkt.buf != nil {
+		defer pkt.buf.Release()
+		if len(p) < int(pkt.buf.Len()) {
+			return 0, io.ErrShortBuffer
+		}
+		c.count(c.uplink, int(pkt.buf.Len()))
+		return copy(p, pkt.buf.Bytes()), nil
 	}
 	if len(p) < len(pkt.data) {
 		return 0, io.ErrShortBuffer

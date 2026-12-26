@@ -8,6 +8,8 @@ import (
 // LocalIPWatcher invokes functions when interface IPs change
 type LocalIPWatcher struct {
 	ticker      *time.Ticker
+	done        chan struct{}
+	closeOnce   sync.Once
 	cidrPool    map[string]struct{}
 	mu          sync.Mutex
 	AddedFunc   func(cidr string)
@@ -18,20 +20,31 @@ type LocalIPWatcher struct {
 func NewLocalIPWatcher(interval time.Duration, AddedFunc func(cidr string), RemovedFunc func(cidr string)) *LocalIPWatcher {
 	w := LocalIPWatcher{
 		ticker:      time.NewTicker(interval),
+		done:        make(chan struct{}),
 		cidrPool:    make(map[string]struct{}),
 		AddedFunc:   AddedFunc,
 		RemovedFunc: RemovedFunc,
 	}
 	w.SyncIP()
 	go func() {
-		for range w.ticker.C {
-			w.SyncIP()
+		for {
+			select {
+			case <-w.done:
+				return
+			case <-w.ticker.C:
+				w.SyncIP()
+			}
 		}
 	}()
 	return &w
 }
 
 func (w *LocalIPWatcher) Close() error {
+	w.closeOnce.Do(func() {
+		if w.done != nil {
+			close(w.done)
+		}
+	})
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.AddedFunc = func(cidr string) {}

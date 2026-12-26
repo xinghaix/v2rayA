@@ -4,7 +4,6 @@
 // a QR code image can supply the link. Resolves true after an import.
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Decoder } from "@nuintun/qrcode";
 import {
   mdiChevronDown,
   mdiChevronUp,
@@ -189,6 +188,7 @@ function onImage(event: Event) {
   const reader = new FileReader();
   reader.onload = async () => {
     try {
+      const { Decoder } = await import("@nuintun/qrcode");
       const result = await new Decoder().scan(reader.result as string);
       text.value = result.data;
       await submit(result.data);

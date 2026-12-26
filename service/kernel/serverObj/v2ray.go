@@ -97,9 +97,11 @@ type V2Ray struct {
 	Protocol               string `json:"protocol"`
 }
 
-// queryInt parses an integer query parameter; returns 0 if missing or invalid.
-func queryInt(u *url.URL, key string) int {
-	v := u.Query().Get(key)
+var legacyVmessRegexp = regexp.MustCompile(`.*:(.+)@(.+):(\d+)`)
+
+// queryValueInt parses an integer query parameter from pre-parsed url.Values; returns 0 if missing or invalid.
+func queryValueInt(q url.Values, key string) int {
+	v := q.Get(key)
 	if v == "" {
 		return 0
 	}
@@ -271,34 +273,37 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: vless link is not a valid URL; expected vless://uuid@host:port: %v", ErrInvalidParameter, err)
 	}
-	if _, err := strconv.Atoi(u.Port()); err != nil {
-		return nil, fmt.Errorf("%w: vless link for %q has a missing or invalid port; expected vless://uuid@host:port", ErrInvalidParameter, u.Hostname())
+	host := u.Hostname()
+	port := u.Port()
+	if _, err := strconv.Atoi(port); err != nil {
+		return nil, fmt.Errorf("%w: vless link for %q has a missing or invalid port; expected vless://uuid@host:port", ErrInvalidParameter, host)
 	}
+	q := u.Query()
 	data = &V2Ray{
 		Ps:                   u.Fragment,
-		Add:                  u.Hostname(),
-		Port:                 u.Port(),
+		Add:                  host,
+		Port:                 port,
 		ID:                   u.User.Username(),
-		Aid:                  u.Query().Get("aid"),
-		Net:                  u.Query().Get("type"),
-		Type:                 u.Query().Get("headerType"),
-		Host:                 u.Query().Get("host"),
-		SNI:                  u.Query().Get("sni"),
-		Path:                 u.Query().Get("path"),
-		TLS:                  u.Query().Get("security"),
-		Fingerprint:          u.Query().Get("fp"),
-		PublicKey:            u.Query().Get("pbk"),
-		ShortId:              u.Query().Get("sid"),
-		SpiderX:              u.Query().Get("spx"),
-		Mldsa65Verify:        u.Query().Get("pqv"),
-		Encryption:           u.Query().Get("encryption"),
-		Flow:                  u.Query().Get("flow"),
-		Alpn:                 u.Query().Get("alpn"),
+		Aid:                  q.Get("aid"),
+		Net:                  q.Get("type"),
+		Type:                 q.Get("headerType"),
+		Host:                 q.Get("host"),
+		SNI:                  q.Get("sni"),
+		Path:                 q.Get("path"),
+		TLS:                  q.Get("security"),
+		Fingerprint:          q.Get("fp"),
+		PublicKey:            q.Get("pbk"),
+		ShortId:              q.Get("sid"),
+		SpiderX:              q.Get("spx"),
+		Mldsa65Verify:        q.Get("pqv"),
+		Encryption:           q.Get("encryption"),
+		Flow:                 q.Get("flow"),
+		Alpn:                 q.Get("alpn"),
 		ECHConfigList:        rawQueryValue(u.RawQuery, "ech"),
-		PinnedPeerCertSha256: u.Query().Get("pinnedPeerCertSha256"),
-		VerifyPeerCertByName: u.Query().Get("verifyPeerCertByName"),
-		AllowInsecure:        parseAllowInsecure(u.Query()),
-		Key:                  u.Query().Get("key"),
+		PinnedPeerCertSha256: q.Get("pinnedPeerCertSha256"),
+		VerifyPeerCertByName: q.Get("verifyPeerCertByName"),
+		AllowInsecure:        parseAllowInsecure(q),
+		Key:                  q.Get("key"),
 		V:                    vless,
 		Protocol:             "vless",
 	}
@@ -306,66 +311,63 @@ func ParseVlessURL(vless string) (data *V2Ray, err error) {
 		data.Net = "tcp"
 	}
 	if data.Net == "grpc" {
-		data.Path = u.Query().Get("serviceName")
+		data.Path = q.Get("serviceName")
 	}
 	if data.Type == "" {
 		data.Type = "none"
-	}
-	if data.Host == "" {
-		data.Host = u.Query().Get("host")
 	}
 	if data.TLS == "" {
 		data.TLS = "none"
 	}
 	if data.Net == "mkcp" || data.Net == "kcp" {
-		data.Path = u.Query().Get("seed")
+		data.Path = q.Get("seed")
 	}
 	if data.Net == "quic" {
-		data.QuicSecurity = u.Query().Get("quicSecurity")
+		data.QuicSecurity = q.Get("quicSecurity")
 	}
 	if data.Net == "xhttp" {
-		data.XHTTPMode = u.Query().Get("xhttpMode")
+		data.XHTTPMode = q.Get("xhttpMode")
 		if data.XHTTPMode == "" {
 			data.XHTTPMode = "auto"
 		}
-		data.XHTTPHeaders = u.Query().Get("xhttpHeaders")
-		data.NoGRPCHeader = u.Query().Get("noGRPCHeader") == "true"
-		data.NoSSEHeader = u.Query().Get("noSSEHeader") == "true"
-		data.UplinkHTTPMethod = u.Query().Get("uplinkHTTPMethod")
-		data.ScMaxEachPostBytesFrom = queryInt(u, "scMaxEachPostBytesFrom")
-		data.ScMaxEachPostBytesTo = queryInt(u, "scMaxEachPostBytesTo")
-		data.ScMinPostsIntervalFrom = queryInt(u, "scMinPostsIntervalFrom")
-		data.ScMinPostsIntervalTo = queryInt(u, "scMinPostsIntervalTo")
-		data.ScMaxBufferedPosts = queryInt(u, "scMaxBufferedPosts")
-		data.ScStreamUpServerFrom = queryInt(u, "scStreamUpServerFrom")
-		data.ScStreamUpServerTo = queryInt(u, "scStreamUpServerTo")
-		data.XPaddingBytesFrom = queryInt(u, "xPaddingBytesFrom")
-		data.XPaddingBytesTo = queryInt(u, "xPaddingBytesTo")
-		data.XPaddingObfsMode = u.Query().Get("xPaddingObfsMode") == "true"
-		data.XPaddingKey = u.Query().Get("xPaddingKey")
-		data.XPaddingHeader = u.Query().Get("xPaddingHeader")
-		data.XPaddingPlacement = u.Query().Get("xPaddingPlacement")
-		data.XPaddingMethod = u.Query().Get("xPaddingMethod")
-		data.XmuxMaxConcurFrom = queryInt(u, "xmuxMaxConcurFrom")
-		data.XmuxMaxConcurTo = queryInt(u, "xmuxMaxConcurTo")
-		data.XmuxMaxConnFrom = queryInt(u, "xmuxMaxConnFrom")
-		data.XmuxMaxConnTo = queryInt(u, "xmuxMaxConnTo")
-		data.XmuxCMaxReuseFrom = queryInt(u, "xmuxCMaxReuseFrom")
-		data.XmuxCMaxReuseTo = queryInt(u, "xmuxCMaxReuseTo")
-		data.XmuxHMaxReqFrom = queryInt(u, "xmuxHMaxReqFrom")
-		data.XmuxHMaxReqTo = queryInt(u, "xmuxHMaxReqTo")
-		data.XmuxHMaxReusableFrom = queryInt(u, "xmuxHMaxReusableFrom")
-		data.XmuxHMaxReusableTo = queryInt(u, "xmuxHMaxReusableTo")
-		data.XmuxHKeepAlive = int64(queryInt(u, "xmuxHKeepAlive"))
-		apply3XuiXHTTPParams(data, u.Query())
+		data.XHTTPHeaders = q.Get("xhttpHeaders")
+		data.NoGRPCHeader = q.Get("noGRPCHeader") == "true"
+		data.NoSSEHeader = q.Get("noSSEHeader") == "true"
+		data.UplinkHTTPMethod = q.Get("uplinkHTTPMethod")
+		data.ScMaxEachPostBytesFrom = queryValueInt(q, "scMaxEachPostBytesFrom")
+		data.ScMaxEachPostBytesTo = queryValueInt(q, "scMaxEachPostBytesTo")
+		data.ScMinPostsIntervalFrom = queryValueInt(q, "scMinPostsIntervalFrom")
+		data.ScMinPostsIntervalTo = queryValueInt(q, "scMinPostsIntervalTo")
+		data.ScMaxBufferedPosts = queryValueInt(q, "scMaxBufferedPosts")
+		data.ScStreamUpServerFrom = queryValueInt(q, "scStreamUpServerFrom")
+		data.ScStreamUpServerTo = queryValueInt(q, "scStreamUpServerTo")
+		data.XPaddingBytesFrom = queryValueInt(q, "xPaddingBytesFrom")
+		data.XPaddingBytesTo = queryValueInt(q, "xPaddingBytesTo")
+		data.XPaddingObfsMode = q.Get("xPaddingObfsMode") == "true"
+		data.XPaddingKey = q.Get("xPaddingKey")
+		data.XPaddingHeader = q.Get("xPaddingHeader")
+		data.XPaddingPlacement = q.Get("xPaddingPlacement")
+		data.XPaddingMethod = q.Get("xPaddingMethod")
+		data.XmuxMaxConcurFrom = queryValueInt(q, "xmuxMaxConcurFrom")
+		data.XmuxMaxConcurTo = queryValueInt(q, "xmuxMaxConcurTo")
+		data.XmuxMaxConnFrom = queryValueInt(q, "xmuxMaxConnFrom")
+		data.XmuxMaxConnTo = queryValueInt(q, "xmuxMaxConnTo")
+		data.XmuxCMaxReuseFrom = queryValueInt(q, "xmuxCMaxReuseFrom")
+		data.XmuxCMaxReuseTo = queryValueInt(q, "xmuxCMaxReuseTo")
+		data.XmuxHMaxReqFrom = queryValueInt(q, "xmuxHMaxReqFrom")
+		data.XmuxHMaxReqTo = queryValueInt(q, "xmuxHMaxReqTo")
+		data.XmuxHMaxReusableFrom = queryValueInt(q, "xmuxHMaxReusableFrom")
+		data.XmuxHMaxReusableTo = queryValueInt(q, "xmuxHMaxReusableTo")
+		data.XmuxHKeepAlive = int64(queryValueInt(q, "xmuxHKeepAlive"))
+		apply3XuiXHTTPParams(data, q)
 	}
-	data.MaxEarlyData = u.Query().Get("maxEarlyData")
-	data.EarlyDataHeaderName = u.Query().Get("earlyDataHeaderName")
-	data.MultiMode = u.Query().Get("multiMode")
-	data.IdleTimeout = u.Query().Get("idleTimeout")
-	data.HealthCheckTimeout = u.Query().Get("healthCheckTimeout")
-	data.PermitWithoutStream = u.Query().Get("permitWithoutStream")
-	data.InitialWindowsSize = u.Query().Get("initialWindowsSize")
+	data.MaxEarlyData = q.Get("maxEarlyData")
+	data.EarlyDataHeaderName = q.Get("earlyDataHeaderName")
+	data.MultiMode = q.Get("multiMode")
+	data.IdleTimeout = q.Get("idleTimeout")
+	data.HealthCheckTimeout = q.Get("healthCheckTimeout")
+	data.PermitWithoutStream = q.Get("permitWithoutStream")
+	data.InitialWindowsSize = q.Get("initialWindowsSize")
 	return data, nil
 }
 
@@ -387,13 +389,12 @@ func ParseVmessURL(vmess string) (data *V2Ray, err error) {
 			err = fmt.Errorf("%w: vmess link is not a valid URL; expected vmess://BASE64(JSON) or vmess://BASE64(security:id@host:port)", ErrInvalidParameter)
 			return
 		}
-		re := regexp.MustCompile(`.*:(.+)@(.+):(\d+)`)
 		s := strings.Split(vmess[8:], "?")[0]
 		s, err = common.Base64StdDecode(s)
 		if err != nil {
 			s, _ = common.Base64URLDecode(s)
 		}
-		subMatch := re.FindStringSubmatch(s)
+		subMatch := legacyVmessRegexp.FindStringSubmatch(s)
 		if subMatch == nil {
 			err = fmt.Errorf("%w: vmess link is neither base64 JSON nor vmess://BASE64(security:id@host:port); check that the whole link was copied", ErrInvalidParameter)
 			return

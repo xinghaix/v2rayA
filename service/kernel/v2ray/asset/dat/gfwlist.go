@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
-	"github.com/v2fly/v2ray-core/v5/app/router/routercommon"
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/common/files"
 	"github.com/v2rayA/v2rayA/common/httpClient"
@@ -22,7 +21,6 @@ import (
 	"github.com/v2rayA/v2rayA/kernel/v2ray"
 	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
-	"google.golang.org/protobuf/proto"
 )
 
 type GFWList struct {
@@ -152,12 +150,8 @@ func installGeoSiteFile(downloadedPath, targetPath string) error {
 	if err != nil {
 		return err
 	}
-	var sites routercommon.GeoSiteList
-	if err := proto.Unmarshal(data, &sites); err != nil {
-		return fmt.Errorf("downloaded GFWList is not a valid geosite database: %w", err)
-	}
-	if len(sites.Entry) == 0 {
-		return fmt.Errorf("downloaded GFWList contains no geosite entries")
+	if err := validateGeoSiteBytes(data, "GFWList", false); err != nil {
+		return err
 	}
 	return os.Rename(downloadedPath, targetPath)
 }

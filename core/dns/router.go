@@ -30,6 +30,8 @@ type RouteResult struct {
 type Router struct {
 	rules            []*DnsRule        // Ordered list of routing rules.
 	matchers         [][]RuleMatcher   // Pre-built matchers for each rule.
+	ruleResults      []RouteResult     // Pre-computed result per rule (read-only after UpdateRules).
+	defaultResult    RouteResult       // Pre-computed fallback result.
 	upstreamMap      map[string]string // Upstream ID → upstream address mapping.
 	upstreamProxyTag map[string]string // Upstream ID → proxy tag mapping.
 	defaultUpstream  string            // Default upstream ID used when no rule matches.
@@ -39,12 +41,19 @@ type Router struct {
 
 // NewRouter creates a new Router with the given rules and default upstream.
 func NewRouter(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstream string) (*Router, error) {
+	return NewRouterWithResolver(rules, upstreams, defaultUpstream, nil)
+}
+
+// NewRouterWithResolver creates a new Router with a GeositeResolver wired before
+// initial rule compilation so geosite rules compile once before serving traffic.
+func NewRouterWithResolver(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstream string, resolver GeositeResolver) (*Router, error) {
 	r := &Router{
 		rules:            make([]*DnsRule, 0),
 		matchers:         make([][]RuleMatcher, 0),
 		upstreamMap:      make(map[string]string),
 		upstreamProxyTag: make(map[string]string),
 		defaultUpstream:  defaultUpstream,
+		geositeResolver:  resolver,
 	}
 
 	// Build upstream address and proxy tag mapping.
@@ -70,60 +79,27 @@ func NewRouter(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstream str
 // If no rule matches, the default upstream is used.
 func (r *Router) Route(query *DnsQuery) *RouteResult {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	matchersList := r.matchers
+	resultsList := r.ruleResults
+	defaultRes := &r.defaultResult
+	r.mu.RUnlock()
 
-	// Iterate rules in order.
-	for i, rule := range r.rules {
-		if i >= len(r.matchers) {
-			continue
-		}
-		matchers := r.matchers[i]
-
-		// Check if all matcher groups match (AND across groups, OR within each group).
+	for i, matchers := range matchersList {
 		if MatchAll(matchers, query) {
-			// Rule matched — determine upstream address.
-			upstreamAddr := r.upstreamMap[rule.Upstream]
-
-			dnsLogf("[dns router] rule %q matched query %s %s → upstream=%s action=%s",
-				rule.ID, query.Name, rule.Upstream, upstreamAddr, rule.Action)
-
-			action := rule.Action
-			if action == "" {
-				action = "route"
+			res := &resultsList[i]
+			if dnsDebugEnabled {
+				dnsLogf("[dns router] rule %q matched query %s %s → upstream=%s action=%s",
+					res.RuleID, query.Name, res.UpstreamID, res.UpstreamAddr, res.Action)
 			}
-			policy := rule.Policy
-			if policy == "" {
-				policy = "single"
-			}
-
-			// Get proxy tag for the matched upstream.
-			proxyTag := r.upstreamProxyTag[rule.Upstream]
-
-			return &RouteResult{
-				UpstreamID:   rule.Upstream,
-				UpstreamAddr: upstreamAddr,
-				Action:       action,
-				RuleID:       rule.ID,
-				Policy:       policy,
-				ProxyTag:     proxyTag,
-			}
+			return res
 		}
 	}
 
-	// No rule matched — use default upstream.
-	dnsLogf("[dns router] no rule matched for %s %d → using default upstream %s",
-		query.Name, query.QType, r.defaultUpstream)
-
-	defaultAddr := r.upstreamMap[r.defaultUpstream]
-	defaultProxyTag := r.upstreamProxyTag[r.defaultUpstream]
-	return &RouteResult{
-		UpstreamID:   r.defaultUpstream,
-		UpstreamAddr: defaultAddr,
-		Action:       "route",
-		RuleID:       "",
-		Policy:       "single",
-		ProxyTag:     defaultProxyTag,
+	if dnsDebugEnabled {
+		dnsLogf("[dns router] no rule matched for %s %d → using default upstream %s",
+			query.Name, query.QType, defaultRes.UpstreamID)
 	}
+	return defaultRes
 }
 
 // UpdateRules replaces the current rule set with new rules.
@@ -135,6 +111,7 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 
 	newRules := make([]*DnsRule, len(rules))
 	newMatchers := make([][]RuleMatcher, len(rules))
+	newResults := make([]RouteResult, len(rules))
 
 	for i, rule := range rules {
 		// Validate and build matchers, passing the geosite resolver.
@@ -144,13 +121,39 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 		}
 
 		// Copy the rule.
-		r := *rule
-		newRules[i] = &r
+		cp := *rule
+		newRules[i] = &cp
 		newMatchers[i] = matchers
+
+		action := rule.Action
+		if action == "" {
+			action = "route"
+		}
+		policy := rule.Policy
+		if policy == "" {
+			policy = "single"
+		}
+		newResults[i] = RouteResult{
+			UpstreamID:   rule.Upstream,
+			UpstreamAddr: r.upstreamMap[rule.Upstream],
+			Action:       action,
+			RuleID:       rule.ID,
+			Policy:       policy,
+			ProxyTag:     r.upstreamProxyTag[rule.Upstream],
+		}
 	}
 
 	r.rules = newRules
 	r.matchers = newMatchers
+	r.ruleResults = newResults
+	r.defaultResult = RouteResult{
+		UpstreamID:   r.defaultUpstream,
+		UpstreamAddr: r.upstreamMap[r.defaultUpstream],
+		Action:       "route",
+		RuleID:       "",
+		Policy:       "single",
+		ProxyTag:     r.upstreamProxyTag[r.defaultUpstream],
+	}
 
 	log.Printf("[dns router] updated rules: %d rules loaded", len(rules))
 	return nil

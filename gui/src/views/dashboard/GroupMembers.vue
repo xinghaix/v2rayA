@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // The group's members chosen from every node: a searchable list with a
 // checkbox per node; Save replaces the group's member list at once.
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef, triggerRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { mdiMagnify } from "@mdi/js";
 import type { Touch, TouchServer, Which } from "@/api/types";
-import { filterRows, rowKey, whichOf } from "@/views/nodes/model";
+import { rowKey, whichOf } from "@/views/nodes/model";
 import { subscriptionName } from "@/views/subscriptions/model";
 
 defineOptions({ name: "GroupMembersDialog" });
@@ -20,39 +20,70 @@ const query = ref("");
 /** one key per node, the same for a row and for a connected Which */
 const keyOfWhich = (w: Which) =>
   `${w._type}|${w.id}|${w._type === "subscriptionServer" ? (w.sub ?? 0) : ""}`;
-const chosen = ref(new Set(props.members.map(keyOfWhich)));
+const chosen = shallowRef(new Set(props.members.map(keyOfWhich)));
+
+interface IndexedMemberRow {
+  row: TouchServer;
+  idKey: string;
+  domKey: string;
+  title: string;
+  subtitle: string;
+  searchLower: string;
+}
 
 // The touch does not carry a subscription server's index; without it every
 // subscription row would key and save as subscription 0. Disabled
 // subscriptions are omitted so their nodes cannot join proxy groups.
-const allRows = computed<TouchServer[]>(() => [
-  ...props.touch.servers,
-  ...props.touch.subscriptions.flatMap((s, sub) =>
-    s.disabled ? [] : s.servers.map((row) => ({ ...row, sub })),
-  ),
-]);
-const rows = computed<TouchServer[]>(() =>
-  filterRows(allRows.value, query.value),
-);
-const sourceOf = (row: TouchServer) =>
-  row._type === "server"
-    ? t("proxies.sources.local")
-    : subscriptionName(props.touch.subscriptions[row.sub ?? -1]);
-const keyOf = (row: TouchServer) => keyOfWhich(whichOf(row));
-const isChosen = (row: TouchServer) => chosen.value.has(keyOf(row));
-function toggle(row: TouchServer) {
-  const key = keyOf(row);
-  if (chosen.value.has(key)) chosen.value.delete(key);
-  else chosen.value.add(key);
+const allRows = computed<IndexedMemberRow[]>(() => {
+  const localLabel = t("proxies.sources.local");
+  const subLabels = props.touch.subscriptions.map((s) => subscriptionName(s));
+  const raw: TouchServer[] = [
+    ...props.touch.servers,
+    ...props.touch.subscriptions.flatMap((s, sub) =>
+      s.disabled ? [] : s.servers.map((row) => ({ ...row, sub })),
+    ),
+  ];
+  return raw.map((row) => {
+    const source =
+      row._type === "server" ? localLabel : (subLabels[row.sub ?? -1] ?? "");
+    const title = row.name || row.address;
+    const subtitle = [row.net, source].filter(Boolean).join("  ");
+    return {
+      row,
+      idKey: keyOfWhich(whichOf(row)),
+      domKey: rowKey(row),
+      title,
+      subtitle,
+      searchLower: `${row.name}\n${row.address}\n${row.net}`.toLowerCase(),
+    };
+  });
+});
+
+const rows = computed<IndexedMemberRow[]>(() => {
+  const search = (query.value ?? "").trim().toLowerCase();
+  if (!search) return allRows.value;
+  return allRows.value.filter((item) => item.searchLower.includes(search));
+});
+
+const VIRTUAL_THRESHOLD = 80;
+
+function toggle(item: IndexedMemberRow) {
+  if (chosen.value.has(item.idKey)) chosen.value.delete(item.idKey);
+  else chosen.value.add(item.idKey);
+  triggerRef(chosen);
 }
+
 function save() {
+  const selected = chosen.value;
   emit(
     "close",
-    allRows.value.filter(isChosen).map((row) => ({
-      ...whichOf(row),
-      sub: row.sub ?? 0,
-      outbound: props.outbound,
-    })),
+    allRows.value
+      .filter((item) => selected.has(item.idKey))
+      .map(({ row }) => ({
+        ...whichOf(row),
+        sub: row.sub ?? 0,
+        outbound: props.outbound,
+      })),
   );
 }
 </script>
@@ -85,25 +116,53 @@ function save() {
       <p class="md3-body-small text-on-surface-variant mb-2">
         {{ t("common.selectedCount", chosen.size) }}
       </p>
-      <v-list class="group-members__list pa-0" bg-color="transparent">
+      <v-virtual-scroll
+        v-if="rows.length > VIRTUAL_THRESHOLD"
+        :items="rows"
+        :item-height="56"
+        class="group-members__virtual"
+      >
+        <template #default="{ item }">
+          <v-list-item
+            :key="item.domKey"
+            :title="item.title"
+            :subtitle="item.subtitle"
+            rounded="lg"
+            @click="toggle(item)"
+          >
+            <template #prepend>
+              <v-checkbox-btn
+                :model-value="chosen.has(item.idKey)"
+                :aria-label="item.title"
+                @click.stop="toggle(item)"
+              />
+            </template>
+          </v-list-item>
+        </template>
+      </v-virtual-scroll>
+      <v-list
+        v-else-if="rows.length"
+        class="group-members__list pa-0"
+        bg-color="transparent"
+      >
         <v-list-item
-          v-for="row in rows"
-          :key="rowKey(row)"
-          :title="row.name || row.address"
-          :subtitle="[row.net, sourceOf(row)].filter((x) => x).join('  ')"
+          v-for="item in rows"
+          :key="item.domKey"
+          :title="item.title"
+          :subtitle="item.subtitle"
           rounded="lg"
-          @click="toggle(row)"
+          @click="toggle(item)"
         >
           <template #prepend>
             <v-checkbox-btn
-              :model-value="isChosen(row)"
-              :aria-label="row.name || row.address"
-              @click.stop="toggle(row)"
+              :model-value="chosen.has(item.idKey)"
+              :aria-label="item.title"
+              @click.stop="toggle(item)"
             />
           </template>
         </v-list-item>
       </v-list>
-      <v-empty-state v-if="!rows.length" :title="t('proxyGroup.noMatch')" />
+      <v-empty-state v-else :title="t('proxyGroup.noMatch')" />
     </v-card-text>
     <v-card-actions class="px-6 pb-4">
       <v-spacer />
@@ -121,5 +180,8 @@ function save() {
 .group-members__list {
   max-height: 50vh;
   overflow-y: auto;
+}
+.group-members__virtual {
+  height: min(50vh, 420px);
 }
 </style>

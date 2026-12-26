@@ -156,3 +156,34 @@ func BucketClear(bucket string) error {
 	_, err := db.Exec("DELETE FROM system_config WHERE key LIKE ? ESCAPE '\\'", bucketLikePattern(bucket))
 	return err
 }
+
+// HasAccountMatch checks whether any account entry in system_config satisfies
+// match(passwordValue), scanning the PRIMARY KEY range ['accounts:', 'accounts;')
+// first and falling back to legacy unprefixed keys only if none matched.
+func HasAccountMatch(match func(passwd string) bool) (bool, error) {
+	db := GetDB()
+	scanQuery := func(query string) (bool, error) {
+		rows, err := db.Query(query)
+		if err != nil {
+			return false, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err != nil {
+				return false, err
+			}
+			var passwd string
+			if err := jsoniter.Unmarshal([]byte(raw), &passwd); err == nil && match(passwd) {
+				return true, nil
+			}
+		}
+		return false, rows.Err()
+	}
+
+	ok, err := scanQuery("SELECT value FROM system_config WHERE key >= 'accounts:' AND key < 'accounts;'")
+	if err != nil || ok {
+		return ok, err
+	}
+	return scanQuery("SELECT value FROM system_config WHERE key NOT LIKE '%:%'")
+}

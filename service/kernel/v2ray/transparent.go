@@ -431,6 +431,7 @@ func waitForDnsPort(addr string, timeout time.Duration) error {
 		Net:     "udp",
 		Timeout: 500 * time.Millisecond,
 	}
+	pollSleep := 5 * time.Millisecond
 	for time.Now().Before(deadline) {
 		if remaining := time.Until(deadline); remaining < client.Timeout {
 			client.Timeout = remaining
@@ -438,7 +439,10 @@ func waitForDnsPort(addr string, timeout time.Duration) error {
 		if _, _, err := client.Exchange(request, addr); err == nil {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(pollSleep)
+		if pollSleep < 100*time.Millisecond {
+			pollSleep = min(pollSleep*2, 100*time.Millisecond)
+		}
 	}
 	return fmt.Errorf("dns port %s not reachable within %v", addr, timeout)
 }

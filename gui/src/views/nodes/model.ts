@@ -1,11 +1,7 @@
 // Shared node state and backend operations for the dashboard and proxies page.
 import { computed, getCurrentScope, onScopeDispose, ref, watch } from "vue";
 import dayjs from "dayjs";
-import {
-  getNodeLatency,
-  getTouch,
-  putOutboundConnections,
-} from "@/api";
+import { getNodeLatency, getTouch, putOutboundConnections } from "@/api";
 import type {
   Touch,
   TouchResponse,
@@ -122,10 +118,9 @@ export function useNodes() {
     if (probes.signal.aborted) return;
     store.syncOutboundState(res);
     const next = res.touch;
+    const tz = next.subscriptions.length ? dayjs.tz.guess() : "";
     next.subscriptions.forEach((s, i) => {
-      s.status = dayjs(s.status)
-        .tz(dayjs.tz.guess())
-        .format("YYYY-MM-DD HH:mm:ss");
+      s.status = dayjs(s.status).tz(tz).format("YYYY-MM-DD HH:mm:ss");
       s.servers.forEach((v) => {
         v.sub = i;
         v.connected = false;
@@ -163,10 +158,18 @@ export function useNodes() {
     ];
   }
 
+  let syncInFlight: Promise<void> | null = null;
   /** sync reloads the touch; the socket's open and every mutation call it. */
   async function sync(): Promise<void> {
-    apply(await getTouch());
-    ready.value = true;
+    if (!syncInFlight) {
+      syncInFlight = (async () => {
+        apply(await getTouch());
+        ready.value = true;
+      })().finally(() => {
+        syncInFlight = null;
+      });
+    }
+    await syncInFlight;
   }
 
   function inGroup(row: Row, group: string): boolean {
@@ -197,10 +200,7 @@ export function useNodes() {
     }
   }
 
-  async function testAll(
-    rows: Row[],
-    testingText: string,
-  ): Promise<void> {
+  async function testAll(rows: Row[], testingText: string): Promise<void> {
     const whiches = rows.map(
       (r) => ({ ...whichOf(r), sub: r.sub ?? null }) as Which,
     );

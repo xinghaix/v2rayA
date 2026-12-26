@@ -4,7 +4,6 @@
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Base64 } from "js-base64";
-import QRCode from "qrcode";
 import { mdiContentCopy } from "@mdi/js";
 import type { TouchType } from "@/api/types";
 import { useNotify } from "@/composables/useNotify";
@@ -23,11 +22,13 @@ const { t } = useI18n();
 const notify = useNotify();
 const canvas = ref<HTMLCanvasElement | null>(null);
 
-onMounted(() => {
+onMounted(async () => {
   const data =
     props.type === "subscription"
       ? "sub://" + Base64.encode(props.link)
       : props.link;
+  if (!canvas.value) return;
+  const { default: QRCode } = await import("qrcode");
   if (canvas.value)
     QRCode.toCanvas(
       canvas.value,

@@ -184,11 +184,13 @@ func NewProcess(tmpl *Template,
 	log.Trace("portList for connectivity test: %+v", portList)
 	startTime := time.Now()
 	startTimeOut := time.Duration(conf.GetEnvironmentConfig().CoreStartupTimeout) * time.Second
+	pollSleep := 5 * time.Millisecond
 	for i := 0; i < len(portList); {
 		conn, dialErr := net.Dial("tcp", net.JoinHostPort("127.0.0.1", portList[i]))
 		if dialErr == nil {
 			conn.Close()
 			i++
+			pollSleep = 5 * time.Millisecond
 			continue
 		}
 		if unexpectedExiting.Load() {
@@ -201,7 +203,10 @@ func NewProcess(tmpl *Template,
 			timeoutErr := fmt.Errorf("v2raya_core did not open its API port within %d s (--core-startup-timeout); the reason is in the v2rayA log", int(startTimeOut/time.Second))
 			return nil, common.Coded("CORE_START_FAILED", timeoutErr, map[string]interface{}{"detail": timeoutErr.Error()})
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(pollSleep)
+		if pollSleep < 100*time.Millisecond {
+			pollSleep = min(pollSleep*2, 100*time.Millisecond)
+		}
 	}
 	log.Trace("Cost of waiting for v2ray-core: %v", time.Since(startTime).String())
 	return process, nil

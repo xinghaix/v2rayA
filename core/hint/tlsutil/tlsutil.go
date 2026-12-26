@@ -46,20 +46,32 @@ func ParsePinnedChain(pin string) ([]byte, error) {
 	return nil, fmt.Errorf("unrecognized certificate chain pin: %q", pin)
 }
 
+func computeChainAndLeafHashes(rawCerts [][]byte) (chainSum, leafSum [32]byte) {
+	if len(rawCerts) == 0 {
+		return chainSum, leafSum
+	}
+	leafSum = sha256.Sum256(rawCerts[0])
+	chainSum = leafSum
+	var combined [64]byte
+	for _, certValue := range rawCerts[1:] {
+		next := sha256.Sum256(certValue)
+		copy(combined[:32], chainSum[:])
+		copy(combined[32:], next[:])
+		chainSum = sha256.Sum256(combined[:])
+	}
+	return chainSum, leafSum
+}
+
 // GenerateChainHash mirrors xray-core's tls.GenerateCertChainHash so that pin
 // values computed for v2rayA / xray are interchangeable across protocols.
 func GenerateChainHash(rawCerts [][]byte) []byte {
-	var hashValue []byte
-	for _, certValue := range rawCerts {
-		out := sha256.Sum256(certValue)
-		if hashValue == nil {
-			hashValue = out[:]
-		} else {
-			newHash := sha256.Sum256(append(hashValue, out[:]...))
-			hashValue = newHash[:]
-		}
+	if len(rawCerts) == 0 {
+		return nil
 	}
-	return hashValue
+	chainSum, _ := computeChainAndLeafHashes(rawCerts)
+	out := make([]byte, 32)
+	copy(out, chainSum[:])
+	return out
 }
 
 // VerifyPeerChain verifies that the peer certificate chain matches one of the
@@ -71,23 +83,22 @@ func VerifyPeerChain(rawCerts [][]byte, expected [][]byte) error {
 	if len(rawCerts) == 0 {
 		return fmt.Errorf("peer presented no certificates")
 	}
-	chainHash := GenerateChainHash(rawCerts)
-	leafSum := sha256.Sum256(rawCerts[0])
-	leafHash := leafSum[:]
+	chainSum, leafSum := computeChainAndLeafHashes(rawCerts)
 	for _, h := range expected {
-		if hmac.Equal(chainHash, h) || hmac.Equal(leafHash, h) {
+		if hmac.Equal(chainSum[:], h) || hmac.Equal(leafSum[:], h) {
 			return nil
 		}
 	}
 	return fmt.Errorf("peer certificate chain is unrecognized (leaf %s, chain %s)",
-		hex.EncodeToString(leafHash),
-		base64.StdEncoding.EncodeToString(chainHash))
+		hex.EncodeToString(leafSum[:]),
+		base64.StdEncoding.EncodeToString(chainSum[:]))
 }
 
 // PinVerifier returns a tls.Config.VerifyPeerCertificate callback that enforces
 // the pinned certificate chain hash against the peer certificate chain.
 func PinVerifier(hash []byte) func([][]byte, [][]*x509.Certificate) error {
+	expected := [][]byte{hash}
 	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-		return VerifyPeerChain(rawCerts, [][]byte{hash})
+		return VerifyPeerChain(rawCerts, expected)
 	}
 }

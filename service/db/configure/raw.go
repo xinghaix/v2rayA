@@ -5,6 +5,7 @@ import (
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/tidwall/gjson"
+	"github.com/v2rayA/v2rayA/db"
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
@@ -41,6 +42,37 @@ func (s *SubscriptionRaw) IsLocal() bool {
 		return false
 	}
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Address)), LocalSubscriptionScheme+"://")
+}
+
+func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
+	s := SubscriptionRaw{
+		NodeDns:                row.NodeDns,
+		DatabaseID:             row.DatabaseID,
+		UpdateMode:             SubscriptionUpdateMode(row.UpdateMode),
+		UpdateIntervalMinutes:  row.UpdateIntervalMinutes,
+		FailureIntervalMinutes: row.FailureIntervalMinutes,
+		AllowDirectRecovery:    row.AllowDirectRecovery,
+		UserAgent:              row.UserAgent,
+		Temporary:              row.Temporary,
+		Disabled:               row.Disabled,
+		AutoPinCert:            row.AutoPinCert,
+		Remarks:                row.Remarks,
+		ProfileTitle:           row.ProfileTitle,
+		Address:                row.Address,
+		Status:                 row.Status,
+		Info:                   row.Info,
+		AutoSelect:             row.AutoSelect,
+		Servers:                make([]ServerRaw, 0, len(row.Servers)),
+	}
+	for i, raw := range row.Servers {
+		sr, err := String2ServerRaw(raw)
+		if err != nil {
+			log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription %q: %v", i+1, s.Address, err)
+			continue
+		}
+		s.Servers = append(s.Servers, *sr)
+	}
+	return &s
 }
 
 func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
@@ -91,13 +123,31 @@ func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
 	if len(rawList) > 0 {
 		s.Servers = make([]ServerRaw, 0, len(rawList))
 		for i, raw := range rawList {
-			sr, err := Bytes2ServerRaw([]byte(raw.Raw))
+			sr, err := String2ServerRaw(raw.Raw)
 			if err != nil {
 				log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription %q: %v", i+1, s.Address, err)
 				continue
 			}
 			s.Servers = append(s.Servers, *sr)
 		}
+	}
+	return &s, nil
+}
+
+func String2ServerRaw(raw string) (*ServerRaw, error) {
+	var s ServerRaw
+	protocol := gjson.Get(raw, "serverObj.protocol").String()
+	if protocol == "" {
+		log.Warn("empty protocol, fallback to vmess: %v", gjson.Get(raw, "serverObj.ps").String())
+		protocol = "vmess"
+	}
+	obj, err := serverObj.New(protocol)
+	if err != nil {
+		return nil, err
+	}
+	s.ServerObj = obj
+	if err := jsoniter.UnmarshalFromString(raw, &s); err != nil {
+		return nil, err
 	}
 	return &s, nil
 }

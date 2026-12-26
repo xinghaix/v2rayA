@@ -10,6 +10,7 @@ import {
   mdiPalette,
   mdiTranslate,
 } from "@mdi/js";
+import { ensureLocaleLoaded } from "@/plugins/i18n";
 import { resetSession } from "@/session";
 import { useAppStore } from "@/stores/app";
 import { languages } from "./languages";
@@ -22,7 +23,8 @@ const store = useAppStore();
 const currentLang = computed(
   () => languages.find((l) => l.flag === locale.value)?.label ?? locale.value,
 );
-function setLanguage(flag: string) {
+async function setLanguage(flag: string) {
+  await ensureLocaleLoaded(flag);
   store.setLanguage(flag);
   locale.value = flag;
 }

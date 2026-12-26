@@ -2,14 +2,35 @@ package dns
 
 import (
 	"context"
-	"fmt"
+	"crypto/tls"
 	"log"
+	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
 )
+
+const (
+	maxUpstreamIdleConns   = 8
+	upstreamIdleConnMaxAge = 45 * time.Second
+)
+
+type pooledStreamConn struct {
+	conn      net.Conn
+	target    string
+	idleSince time.Time
+}
+
+func isIPLiteralHostPort(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return net.ParseIP(host) != nil
+}
 
 func isDirectProxyTag(proxyTag string) bool {
 	return proxyTag == "" || proxyTag == "direct"
@@ -33,16 +54,8 @@ type bootstrapInFlight struct {
 
 // BuildUpstreamKey builds a composite key for an upstream instance,
 // combining the address and proxy channel tag.
-// This ensures that the same DNS server queried through different
-// proxy channels is treated as separate instances.
-//
-// Examples:
-//
-//	BuildUpstreamKey("8.8.8.8:53", "")       → "8.8.8.8:53|"
-//	BuildUpstreamKey("8.8.8.8:53", "direct") → "8.8.8.8:53|direct"
-//	BuildUpstreamKey("8.8.8.8:53", "proxy")  → "8.8.8.8:53|proxy"
 func BuildUpstreamKey(addr, proxyTag string) string {
-	return fmt.Sprintf("%s|%s", addr, proxyTag)
+	return addr + "|" + proxyTag
 }
 
 // UpstreamInstance represents a single DNS upstream server instance.
@@ -64,8 +77,118 @@ type UpstreamInstance struct {
 	// ServerName is the TLS server name of a tls or https upstream.
 	ServerName string
 	// doh is the HTTP client of an https upstream, built on first use.
-	doh     *http.Client
+	doh     atomic.Pointer[http.Client]
 	dohOnce sync.Once
+
+	isIPLiteral     bool
+	tlsSessionOnce  sync.Once
+	tlsSessionCache tls.ClientSessionCache
+	poolMu          sync.Mutex
+	poolClosed      bool
+	idleConns       []pooledStreamConn
+}
+
+func newUpstreamInstance(id, addr, proto, proxyTag, serverName string, bootstrap bool) *UpstreamInstance {
+	inst := &UpstreamInstance{
+		ID:          id,
+		Addr:        addr,
+		Protocol:    proto,
+		ProxyTag:    proxyTag,
+		Healthy:     true,
+		Bootstrap:   bootstrap,
+		ServerName:  serverName,
+		Client:      newMarkedDnsClient(proto),
+		isIPLiteral: isIPLiteralHostPort(addr),
+	}
+	if proto == "tcp-tls" || proto == "tls" || proto == "https" {
+		inst.getTLSSessionCache()
+	}
+	return inst
+}
+
+func (u *UpstreamInstance) getTLSSessionCache() tls.ClientSessionCache {
+	u.tlsSessionOnce.Do(func() {
+		if u.tlsSessionCache == nil {
+			u.tlsSessionCache = tls.NewLRUClientSessionCache(32)
+		}
+	})
+	return u.tlsSessionCache
+}
+
+func (u *UpstreamInstance) popIdleConn(target string) net.Conn {
+	u.poolMu.Lock()
+	n := len(u.idleConns)
+	if n == 0 {
+		u.poolMu.Unlock()
+		return nil
+	}
+	now := time.Now()
+	var picked net.Conn
+	var stale []net.Conn
+	for len(u.idleConns) > 0 {
+		last := len(u.idleConns) - 1
+		item := u.idleConns[last]
+		u.idleConns[last] = pooledStreamConn{}
+		u.idleConns = u.idleConns[:last]
+		if item.target != target || now.Sub(item.idleSince) > upstreamIdleConnMaxAge {
+			stale = append(stale, item.conn)
+			continue
+		}
+		picked = item.conn
+		break
+	}
+	u.poolMu.Unlock()
+	for _, c := range stale {
+		_ = c.Close()
+	}
+	return picked
+}
+
+func (u *UpstreamInstance) putIdleConn(target string, conn net.Conn) {
+	if conn == nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	u.poolMu.Lock()
+	if u.poolClosed {
+		u.poolMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	if len(u.idleConns) >= maxUpstreamIdleConns {
+		evicted := u.idleConns[0].conn
+		copy(u.idleConns, u.idleConns[1:])
+		u.idleConns[len(u.idleConns)-1] = pooledStreamConn{
+			conn:      conn,
+			target:    target,
+			idleSince: time.Now(),
+		}
+		u.poolMu.Unlock()
+		_ = evicted.Close()
+		return
+	}
+	u.idleConns = append(u.idleConns, pooledStreamConn{
+		conn:      conn,
+		target:    target,
+		idleSince: time.Now(),
+	})
+	u.poolMu.Unlock()
+}
+
+func (u *UpstreamInstance) closeIdleConns() {
+	u.poolMu.Lock()
+	u.poolClosed = true
+	conns := u.idleConns
+	u.idleConns = nil
+	u.poolMu.Unlock()
+	for _, item := range conns {
+		if item.conn != nil {
+			_ = item.conn.Close()
+		}
+	}
+	if client := u.doh.Load(); client != nil {
+		client.CloseIdleConnections()
+	}
 }
 
 // CompositeKey returns the composite key for this instance.
@@ -74,10 +197,6 @@ func (u *UpstreamInstance) CompositeKey() string {
 }
 
 // UpstreamManager manages a collection of DNS upstream servers.
-// It provides methods for retrieving upstream instances and sending queries.
-// Each upstream instance is identified by a composite key of (addr, proxyTag),
-// allowing the same DNS server to be used through different proxy channels
-// as independent instances with separate connection pools and health states.
 type UpstreamManager struct {
 	upstreams         map[string]*UpstreamInstance  // Composite key → instance
 	upstreamsByID     map[string]*UpstreamInstance  // ID → instance (backward compatibility)
@@ -89,10 +208,20 @@ type UpstreamManager struct {
 	mu                sync.RWMutex
 }
 
+// Close releases all pooled idle TCP/DoT and DoH connections across upstreams.
+func (m *UpstreamManager) Close() {
+	m.mu.RLock()
+	instances := make([]*UpstreamInstance, 0, len(m.upstreams))
+	for _, u := range m.upstreams {
+		instances = append(instances, u)
+	}
+	m.mu.RUnlock()
+	for _, u := range instances {
+		u.closeIdleConns()
+	}
+}
+
 // NewUpstreamManager creates a new UpstreamManager from a list of upstream configurations.
-// Each upstream configuration produces an instance keyed by (addr, proxyTag).
-// If two configs share the same addr but have different proxy tags, they are
-// stored as separate instances.
 func NewUpstreamManager(configs []UpstreamConfig) *UpstreamManager {
 	m := &UpstreamManager{
 		upstreams:         make(map[string]*UpstreamInstance),
@@ -107,9 +236,9 @@ func NewUpstreamManager(configs []UpstreamConfig) *UpstreamManager {
 			id = cfg.Addr
 		}
 
-		net := cfg.Protocol
-		if net == "" {
-			net = "udp"
+		proto := cfg.Protocol
+		if proto == "" {
+			proto = "udp"
 		}
 
 		proxyTag := cfg.ProxyTag
@@ -117,22 +246,9 @@ func NewUpstreamManager(configs []UpstreamConfig) *UpstreamManager {
 			proxyTag = "direct"
 		}
 
-		instance := &UpstreamInstance{
-			ID:         id,
-			Addr:       cfg.Addr,
-			Protocol:   net,
-			ProxyTag:   proxyTag,
-			Healthy:    true,
-			Bootstrap:  cfg.Bootstrap,
-			ServerName: cfg.ServerName,
-			Client:     newMarkedDnsClient(net),
-		}
-
+		instance := newUpstreamInstance(id, cfg.Addr, proto, proxyTag, cfg.ServerName, cfg.Bootstrap)
 		compositeKey := instance.CompositeKey()
 		m.upstreams[compositeKey] = instance
-
-		// Also index by ID for backward compatibility.
-		// If multiple instances share the same ID, the last one wins.
 		m.upstreamsByID[id] = instance
 	}
 
@@ -141,22 +257,19 @@ func NewUpstreamManager(configs []UpstreamConfig) *UpstreamManager {
 }
 
 // GetUpstream returns the upstream instance with the given ID.
-// Returns false if the upstream is not found.
-// This uses the ID-based index for backward compatibility.
 func (m *UpstreamManager) GetUpstream(id string) (*UpstreamInstance, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	u, ok := m.upstreamsByID[id]
 	if !ok {
-		// Fallback: try direct lookup in upstreams map
 		u, ok = m.upstreams[id]
 	}
 	return u, ok
 }
 
 // GetUpstreamByKey returns the upstream instance with the given composite key
-// (addr|proxyTag). This provides direct access to a specific channel's instance.
+// (addr|proxyTag).
 func (m *UpstreamManager) GetUpstreamByKey(compositeKey string) (*UpstreamInstance, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -167,9 +280,6 @@ func (m *UpstreamManager) GetUpstreamByKey(compositeKey string) (*UpstreamInstan
 
 // GetOrCreateUpstream retrieves an existing upstream instance for the given
 // configuration, or creates a new one if it doesn't exist.
-// The instance is identified by the composite key of (Addr, ProxyTag).
-// This allows the same DNS server address to have separate instances
-// for different proxy channels.
 func (m *UpstreamManager) GetOrCreateUpstream(config UpstreamConfig) *UpstreamInstance {
 	proxyTag := config.ProxyTag
 	if proxyTag == "" {
@@ -178,34 +288,31 @@ func (m *UpstreamManager) GetOrCreateUpstream(config UpstreamConfig) *UpstreamIn
 
 	compositeKey := BuildUpstreamKey(config.Addr, proxyTag)
 
+	m.mu.RLock()
+	if existing, ok := m.upstreams[compositeKey]; ok {
+		m.mu.RUnlock()
+		return existing
+	}
+	m.mu.RUnlock()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Check if an instance already exists for this composite key.
 	if existing, ok := m.upstreams[compositeKey]; ok {
 		return existing
 	}
 
-	// Create a new instance.
 	id := config.ID
 	if id == "" {
 		id = config.Addr
 	}
 
-	net := config.Protocol
-	if net == "" {
-		net = "udp"
+	proto := config.Protocol
+	if proto == "" {
+		proto = "udp"
 	}
 
-	instance := &UpstreamInstance{
-		ID:        id,
-		Addr:      config.Addr,
-		Protocol:  net,
-		ProxyTag:  proxyTag,
-		Healthy:   true,
-		Bootstrap: config.Bootstrap,
-		Client:    newMarkedDnsClient(net),
-	}
+	instance := newUpstreamInstance(id, config.Addr, proto, proxyTag, config.ServerName, config.Bootstrap)
 
 	m.upstreams[compositeKey] = instance
 	m.upstreamsByID[id] = instance

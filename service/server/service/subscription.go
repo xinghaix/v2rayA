@@ -540,6 +540,39 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 	fallbackClaims := map[int]int{}
 	seenRefIDs := map[int]bool{}
 	var refIDs []int
+	type endpointKey struct {
+		protocol string
+		hostname string
+		port     int
+	}
+	oldServerURLs := make([]string, len(old.Servers))
+	oldURLs := make(map[string]struct{}, len(old.Servers))
+	oldEndpointCounts := make(map[endpointKey]int, len(old.Servers))
+	for i, srv := range old.Servers {
+		if srv.ServerObj == nil {
+			continue
+		}
+		u := srv.ServerObj.ExportToURL()
+		oldServerURLs[i] = u
+		oldURLs[u] = struct{}{}
+		oldEndpointCounts[endpointKey{
+			protocol: srv.ServerObj.GetProtocol(),
+			hostname: srv.ServerObj.GetHostname(),
+			port:     srv.ServerObj.GetPort(),
+		}]++
+	}
+	nodeURLs := make([]string, len(nodes))
+	firstNodeIDByURL := make(map[string]int, len(nodes))
+	for i, node := range nodes {
+		if node == nil {
+			continue
+		}
+		u := node.ExportToURL()
+		nodeURLs[i] = u
+		if _, exists := firstNodeIDByURL[u]; !exists {
+			firstNodeIDByURL[u] = i + 1
+		}
+	}
 	for _, ref := range previousRefs {
 		if ref.TYPE != configure.SubscriptionServerType || ref.Sub != index || ref.ID <= 0 || ref.ID > len(old.Servers) {
 			continue
@@ -549,35 +582,19 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 		}
 		seenRefIDs[ref.ID] = true
 		refIDs = append(refIDs, ref.ID)
-		if id := exactMatchSubscriptionNode(old.Servers[ref.ID-1].ServerObj, nodes); id != 0 {
-			mappedIDs[ref.ID] = id
-			exactMatches[ref.ID] = true
-			exactClaimed[id] = true
+		if old.Servers[ref.ID-1].ServerObj != nil {
+			if id := firstNodeIDByURL[oldServerURLs[ref.ID-1]]; id != 0 {
+				mappedIDs[ref.ID] = id
+				exactMatches[ref.ID] = true
+				exactClaimed[id] = true
+			}
 		}
-	}
-	oldURLs := make(map[string]struct{}, len(old.Servers))
-	type endpointKey struct {
-		protocol string
-		hostname string
-		port     int
-	}
-	oldEndpointCounts := make(map[endpointKey]int, len(old.Servers))
-	for _, srv := range old.Servers {
-		if srv.ServerObj == nil {
-			continue
-		}
-		oldURLs[srv.ServerObj.ExportToURL()] = struct{}{}
-		oldEndpointCounts[endpointKey{
-			protocol: srv.ServerObj.GetProtocol(),
-			hostname: srv.ServerObj.GetHostname(),
-			port:     srv.ServerObj.GetPort(),
-		}]++
 	}
 	for i, node := range nodes {
 		if node == nil {
 			continue
 		}
-		if _, unchanged := oldURLs[node.ExportToURL()]; unchanged {
+		if _, unchanged := oldURLs[nodeURLs[i]]; unchanged {
 			exactClaimed[i+1] = true
 		}
 	}

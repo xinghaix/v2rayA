@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	outbound_netproxy "github.com/daeuniverse/outbound/netproxy"
@@ -124,11 +124,17 @@ func (d xrayDialer) DialContext(ctx context.Context, network, addr string) (outb
 	return conn, nil
 }
 
+type cachedUDPTarget struct {
+	raw string
+	udp *net.UDPAddr
+}
+
 // packetConnAdapter adapts xray's UDP conn (net.Conn + net.PacketConn) to
 // outbound's netproxy.PacketConn interface.
 type packetConnAdapter struct {
-	conn net.Conn
-	pc   net.PacketConn
+	conn       net.Conn
+	pc         net.PacketConn
+	lastTarget atomic.Pointer[cachedUDPTarget]
 }
 
 func (a *packetConnAdapter) Read(b []byte) (int, error)  { return a.conn.Read(b) }
@@ -149,6 +155,9 @@ func (a *packetConnAdapter) ReadFrom(p []byte) (int, netip.AddrPort, error) {
 	if err != nil {
 		return n, netip.AddrPort{}, err
 	}
+	if ua, ok := addr.(*net.UDPAddr); ok {
+		return n, ua.AddrPort(), nil
+	}
 	ap, err := netip.ParseAddrPort(addr.String())
 	if err != nil {
 		return n, netip.AddrPort{}, err
@@ -157,10 +166,20 @@ func (a *packetConnAdapter) ReadFrom(p []byte) (int, netip.AddrPort, error) {
 }
 
 func (a *packetConnAdapter) WriteTo(p []byte, addr string) (int, error) {
-	udpAddr, err := net.ResolveUDPAddr("udp", addr)
-	if err != nil {
-		return 0, err
+	if cached := a.lastTarget.Load(); cached != nil && cached.raw == addr {
+		return a.pc.WriteTo(p, cached.udp)
 	}
+	var udpAddr *net.UDPAddr
+	if ap, err := netip.ParseAddrPort(addr); err == nil {
+		udpAddr = net.UDPAddrFromAddrPort(ap)
+	} else {
+		var resolveErr error
+		udpAddr, resolveErr = net.ResolveUDPAddr("udp", addr)
+		if resolveErr != nil {
+			return 0, resolveErr
+		}
+	}
+	a.lastTarget.Store(&cachedUDPTarget{raw: addr, udp: udpAddr})
 	return a.pc.WriteTo(p, udpAddr)
 }
 
@@ -196,8 +215,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	destination := ob.Target
 
-	// Build destination address string
-	destAddr := fmt.Sprintf("%s:%d", destination.Address.String(), destination.Port.Value())
+	destAddr := destination.NetAddr()
 
 	conn, err := c.dialer.DialContext(ctx, "tcp", destAddr)
 	if err != nil {
@@ -205,11 +223,12 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	}
 	defer conn.Close()
 
+	wrapped := &outboundConn{conn}
 	postRequest := func() error {
-		return xray_buf.Copy(link.Reader, xray_buf.NewWriter(outboundConnWriter(conn)))
+		return xray_buf.Copy(link.Reader, xray_buf.NewWriter(wrapped))
 	}
 	getResponse := func() error {
-		return xray_buf.Copy(xray_buf.NewReader(outboundConnReader(conn)), link.Writer)
+		return xray_buf.Copy(xray_buf.NewReader(wrapped), link.Writer)
 	}
 
 	responseDoneAndCloseWriter := task.OnSuccess(getResponse, task.Close(link.Writer))
@@ -225,10 +244,8 @@ type outboundConn struct {
 	c outbound_netproxy.Conn
 }
 
-func outboundConnReader(c outbound_netproxy.Conn) io.Reader { return &outboundConn{c} }
-func outboundConnWriter(c outbound_netproxy.Conn) io.Writer { return &outboundConn{c} }
-func (n *outboundConn) Read(b []byte) (int, error)          { return n.c.Read(b) }
-func (n *outboundConn) Write(b []byte) (int, error)         { return n.c.Write(b) }
+func (n *outboundConn) Read(b []byte) (int, error)  { return n.c.Read(b) }
+func (n *outboundConn) Write(b []byte) (int, error) { return n.c.Write(b) }
 
 func init() {
 	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {

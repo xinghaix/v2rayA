@@ -35,6 +35,7 @@ type DnsMetrics struct {
 
 	// 延迟分布
 	LatencyBuckets []LatencyBucket
+	latencyCounts  [6]atomic.Int64
 
 	// Action 统计
 	RoutedQueries   atomic.Int64
@@ -45,7 +46,7 @@ type DnsMetrics struct {
 	startedAt time.Time
 }
 
-// UpstreamMetrics 上游服务器的详细指标
+// UpstreamMetrics 上游服务器的详细指标（用于快照展示）
 type UpstreamMetrics struct {
 	Queries   int64
 	Successes int64
@@ -54,7 +55,17 @@ type UpstreamMetrics struct {
 	MinRTT    time.Duration
 	MaxRTT    time.Duration
 	LastQuery time.Time
-	mu        sync.Mutex
+}
+
+type upstreamMetricState struct {
+	queries       atomic.Int64
+	successes     atomic.Int64
+	errors        atomic.Int64
+	lastQueryNano atomic.Int64
+	mu            sync.Mutex
+	avgRTT        time.Duration
+	minRTT        time.Duration
+	maxRTT        time.Duration
 }
 
 // LatencyBucket 延迟分布区间
@@ -65,23 +76,23 @@ type LatencyBucket struct {
 
 // MetricsSnapshot 指标快照，用于一次性读取所有指标
 type MetricsSnapshot struct {
-	TotalQueries     int64
-	TotalResponses   int64
-	TotalErrors      int64
-	TotalTimeouts    int64
-	QueriesByType    map[string]int64
+	TotalQueries      int64
+	TotalResponses    int64
+	TotalErrors       int64
+	TotalTimeouts     int64
+	QueriesByType     map[string]int64
 	QueriesByUpstream map[string]*UpstreamMetrics
-	ErrorsByUpstream map[string]int64
-	HitsByRule       map[string]int64
-	CacheHits        int64
-	CacheMisses      int64
-	CacheEvictions   int64
-	PrefetchCount    int64
-	LatencyBuckets   []LatencyBucket
-	RoutedQueries    int64
-	RejectedQueries  int64
-	BypassedQueries  int64
-	Uptime           string
+	ErrorsByUpstream  map[string]int64
+	HitsByRule        map[string]int64
+	CacheHits         int64
+	CacheMisses       int64
+	CacheEvictions    int64
+	PrefetchCount     int64
+	LatencyBuckets    []LatencyBucket
+	RoutedQueries     int64
+	RejectedQueries   int64
+	BypassedQueries   int64
+	Uptime            string
 }
 
 // NewDnsMetrics 创建新的指标收集器
@@ -99,16 +110,22 @@ func NewDnsMetrics() *DnsMetrics {
 	}
 }
 
-// getOrCreateUpstreamMetrics 获取或创建上游指标
-func (m *DnsMetrics) getOrCreateUpstreamMetrics(upstream string) *UpstreamMetrics {
-	actual, _ := m.QueriesByUpstream.LoadOrStore(upstream, &UpstreamMetrics{
-		MinRTT: time.Duration(1<<63 - 1), // MaxInt64 作为初始值
+// getOrCreateUpstreamMetrics 获取或创建上游指标（先 Load 避免每次查询逃逸分配）
+func (m *DnsMetrics) getOrCreateUpstreamMetrics(upstream string) *upstreamMetricState {
+	if v, ok := m.QueriesByUpstream.Load(upstream); ok {
+		return v.(*upstreamMetricState)
+	}
+	actual, _ := m.QueriesByUpstream.LoadOrStore(upstream, &upstreamMetricState{
+		minRTT: time.Duration(1<<63 - 1),
 	})
-	return actual.(*UpstreamMetrics)
+	return actual.(*upstreamMetricState)
 }
 
-// getOrInitCounter 获取或初始化一个 atomic.Int64 计数器
+// getOrInitCounter 获取或初始化一个 atomic.Int64 计数器（先 Load 避免每次查询逃逸分配）
 func getOrInitCounter(m *sync.Map, key interface{}) *atomic.Int64 {
+	if v, ok := m.Load(key); ok {
+		return v.(*atomic.Int64)
+	}
 	v, _ := m.LoadOrStore(key, &atomic.Int64{})
 	return v.(*atomic.Int64)
 }
@@ -117,50 +134,40 @@ func getOrInitCounter(m *sync.Map, key interface{}) *atomic.Int64 {
 func (m *DnsMetrics) RecordQuery(query *DnsQuery, upstream string) {
 	m.TotalQueries.Add(1)
 
-	// 按类型统计（使用 atomic.Int64 指针避免竞态）
 	counter := getOrInitCounter(&m.QueriesByType, query.QType)
 	counter.Add(1)
 
-	// 按上游统计
 	if upstream != "" {
 		um := m.getOrCreateUpstreamMetrics(upstream)
-		um.mu.Lock()
-		um.Queries++
-		um.LastQuery = time.Now()
-		um.mu.Unlock()
+		um.queries.Add(1)
+		um.lastQueryNano.Store(time.Now().UnixNano())
 	}
 }
 
 // RecordResponse 记录一次响应
 func (m *DnsMetrics) RecordResponse(resp *DnsResponse, rtt time.Duration) {
 	m.TotalResponses.Add(1)
-
-	// 记录延迟分布
 	m.recordLatency(rtt)
 
-	// 按上游记录 RTT
 	upstream := resp.Upstream
 	if upstream != "" {
 		um := m.getOrCreateUpstreamMetrics(upstream)
-		um.mu.Lock()
-		um.Successes++
+		um.successes.Add(1)
 		if rtt > 0 {
-			// 更新平均 RTT（指数移动平均）
-			if um.AvgRTT == 0 {
-				um.AvgRTT = rtt
+			um.mu.Lock()
+			if um.avgRTT == 0 {
+				um.avgRTT = rtt
 			} else {
-				um.AvgRTT = (um.AvgRTT*2 + rtt) / 3
+				um.avgRTT = (um.avgRTT*2 + rtt) / 3
 			}
-			// 更新最小 RTT
-			if rtt < um.MinRTT {
-				um.MinRTT = rtt
+			if rtt < um.minRTT {
+				um.minRTT = rtt
 			}
-			// 更新最大 RTT
-			if rtt > um.MaxRTT {
-				um.MaxRTT = rtt
+			if rtt > um.maxRTT {
+				um.maxRTT = rtt
 			}
+			um.mu.Unlock()
 		}
-		um.mu.Unlock()
 	}
 }
 
@@ -169,14 +176,11 @@ func (m *DnsMetrics) RecordError(upstream string, err error) {
 	m.TotalErrors.Add(1)
 
 	if upstream != "" {
-		// 按上游统计错误（使用 atomic.Int64 指针）
 		counter := getOrInitCounter(&m.ErrorsByUpstream, upstream)
 		counter.Add(1)
 
 		um := m.getOrCreateUpstreamMetrics(upstream)
-		um.mu.Lock()
-		um.Errors++
-		um.mu.Unlock()
+		um.errors.Add(1)
 	}
 }
 
@@ -227,50 +231,52 @@ func (m *DnsMetrics) RecordAction(action string) {
 	}
 }
 
-// recordLatency 记录延迟到对应区间
+// recordLatency 记录延迟到对应区间（无锁原子递增）
 func (m *DnsMetrics) recordLatency(rtt time.Duration) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	ms := rtt.Milliseconds()
+	var idx int
 	switch {
 	case ms < 1:
-		m.LatencyBuckets[0].Count++
+		idx = 0
 	case ms <= 5:
-		m.LatencyBuckets[1].Count++
+		idx = 1
 	case ms <= 10:
-		m.LatencyBuckets[2].Count++
+		idx = 2
 	case ms <= 50:
-		m.LatencyBuckets[3].Count++
+		idx = 3
 	case ms <= 200:
-		m.LatencyBuckets[4].Count++
+		idx = 4
 	default:
-		m.LatencyBuckets[5].Count++
+		idx = 5
 	}
+	m.latencyCounts[idx].Add(1)
 }
 
 // Snapshot 返回当前指标的原子快照
 func (m *DnsMetrics) Snapshot() *MetricsSnapshot {
+	m.mu.Lock()
+	startedAt := m.startedAt
+	m.mu.Unlock()
+
 	s := &MetricsSnapshot{
-		TotalQueries:     m.TotalQueries.Load(),
-		TotalResponses:   m.TotalResponses.Load(),
-		TotalErrors:      m.TotalErrors.Load(),
-		TotalTimeouts:    m.TotalTimeouts.Load(),
-		CacheHits:        m.CacheHits.Load(),
-		CacheMisses:      m.CacheMisses.Load(),
-		CacheEvictions:   m.CacheEvictions.Load(),
-		PrefetchCount:    m.PrefetchCount.Load(),
-		RoutedQueries:    m.RoutedQueries.Load(),
-		RejectedQueries:  m.RejectedQueries.Load(),
-		BypassedQueries:  m.BypassedQueries.Load(),
-		Uptime:           time.Since(m.startedAt).Round(time.Second).String(),
-		QueriesByType:    make(map[string]int64),
+		TotalQueries:      m.TotalQueries.Load(),
+		TotalResponses:    m.TotalResponses.Load(),
+		TotalErrors:       m.TotalErrors.Load(),
+		TotalTimeouts:     m.TotalTimeouts.Load(),
+		CacheHits:         m.CacheHits.Load(),
+		CacheMisses:       m.CacheMisses.Load(),
+		CacheEvictions:    m.CacheEvictions.Load(),
+		PrefetchCount:     m.PrefetchCount.Load(),
+		RoutedQueries:     m.RoutedQueries.Load(),
+		RejectedQueries:   m.RejectedQueries.Load(),
+		BypassedQueries:   m.BypassedQueries.Load(),
+		Uptime:            time.Since(startedAt).Round(time.Second).String(),
+		QueriesByType:     make(map[string]int64),
 		QueriesByUpstream: make(map[string]*UpstreamMetrics),
-		ErrorsByUpstream: make(map[string]int64),
-		HitsByRule:       make(map[string]int64),
+		ErrorsByUpstream:  make(map[string]int64),
+		HitsByRule:        make(map[string]int64),
 	}
 
-	// 拷贝按类型统计（atomic.Int64 指针）
 	m.QueriesByType.Range(func(key, val interface{}) bool {
 		qt := key.(QueryType)
 		counter := val.(*atomic.Int64)
@@ -278,33 +284,47 @@ func (m *DnsMetrics) Snapshot() *MetricsSnapshot {
 		return true
 	})
 
-	// 拷贝按上游统计（使用指针避免复制 sync.Mutex）
 	m.QueriesByUpstream.Range(func(key, val interface{}) bool {
 		upstream := key.(string)
-		um := val.(*UpstreamMetrics)
-		s.QueriesByUpstream[upstream] = um
+		um := val.(*upstreamMetricState)
+		um.mu.Lock()
+		avgRTT, minRTT, maxRTT := um.avgRTT, um.minRTT, um.maxRTT
+		um.mu.Unlock()
+		var lastQuery time.Time
+		if ns := um.lastQueryNano.Load(); ns > 0 {
+			lastQuery = time.Unix(0, ns)
+		}
+		s.QueriesByUpstream[upstream] = &UpstreamMetrics{
+			Queries:   um.queries.Load(),
+			Successes: um.successes.Load(),
+			Errors:    um.errors.Load(),
+			AvgRTT:    avgRTT,
+			MinRTT:    minRTT,
+			MaxRTT:    maxRTT,
+			LastQuery: lastQuery,
+		}
 		return true
 	})
 
-	// 拷贝按上游错误统计（atomic.Int64 指针）
 	m.ErrorsByUpstream.Range(func(key, val interface{}) bool {
 		counter := val.(*atomic.Int64)
 		s.ErrorsByUpstream[key.(string)] = counter.Load()
 		return true
 	})
 
-	// 拷贝按规则命中统计（atomic.Int64 指针）
 	m.HitsByRule.Range(func(key, val interface{}) bool {
 		counter := val.(*atomic.Int64)
 		s.HitsByRule[key.(string)] = counter.Load()
 		return true
 	})
 
-	// 拷贝延迟分布
-	m.mu.Lock()
 	s.LatencyBuckets = make([]LatencyBucket, len(m.LatencyBuckets))
-	copy(s.LatencyBuckets, m.LatencyBuckets)
-	m.mu.Unlock()
+	for i := range m.LatencyBuckets {
+		s.LatencyBuckets[i] = LatencyBucket{
+			Label: m.LatencyBuckets[i].Label,
+			Count: m.latencyCounts[i].Load(),
+		}
+	}
 
 	return s
 }
@@ -340,13 +360,13 @@ func (m *DnsMetrics) Reset() {
 		return true
 	})
 
-	m.mu.Lock()
-	for i := range m.LatencyBuckets {
-		m.LatencyBuckets[i].Count = 0
+	for i := range m.latencyCounts {
+		m.latencyCounts[i].Store(0)
 	}
-	m.mu.Unlock()
 
+	m.mu.Lock()
 	m.startedAt = time.Now()
+	m.mu.Unlock()
 }
 
 // String 返回人类可读的指标概要

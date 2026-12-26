@@ -4,18 +4,58 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/miekg/dns"
+	"golang.org/x/sync/singleflight"
 )
 
 // DnsHandler processes incoming DNS queries and returns responses.
 // It uses the Router to determine which upstream to query, and the
 // UpstreamManager to send queries to upstream DNS servers.
 type DnsHandler struct {
-	timeout time.Duration
-	module  *DnsModule
+	timeout  time.Duration
+	module   *DnsModule
+	inflight singleflight.Group
+}
+
+type inflightOutcome struct {
+	resp *DnsResponse
+	rtt  time.Duration
+}
+
+func cloneOwnedDnsResponse(response *DnsResponse) *DnsResponse {
+	if response == nil {
+		return nil
+	}
+	cp := *response
+	if response.RawMsg != nil {
+		cp.RawMsg = response.RawMsg.Copy()
+		cp.Answer = cp.RawMsg.Answer
+		cp.Authority = cp.RawMsg.Ns
+		cp.Additional = cp.RawMsg.Extra
+	} else {
+		cp.Answer = copyRRs(response.Answer)
+		cp.Authority = copyRRs(response.Authority)
+		cp.Additional = copyRRs(response.Additional)
+	}
+	cp.ownedRawMsg = true
+	return &cp
+}
+
+func buildSingleflightKey(key CacheKey) string {
+	var b strings.Builder
+	b.Grow(len(key.UpstreamAddr) + len(key.ProxyTag) + len(key.Name) + 12)
+	b.WriteString(key.UpstreamAddr)
+	b.WriteByte('|')
+	b.WriteString(key.ProxyTag)
+	b.WriteByte('|')
+	b.WriteString(key.Name)
+	b.WriteByte('|')
+	b.WriteString(strconv.FormatUint(uint64(key.QType), 10))
+	return b.String()
 }
 
 // prefetchAsync 异步执行预取，后台刷新缓存条目
@@ -27,13 +67,14 @@ func (h *DnsHandler) prefetchAsync(ctx context.Context, upstream *UpstreamInstan
 		return
 	}
 
-	// 记录预取指标
 	if h.module.metrics != nil {
 		h.module.metrics.RecordPrefetch()
 	}
 
-	dnsLogf("[dns] prefetch: %s %s via %s (tag=%s)",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, upstream.ProxyTag)
+	if dnsDebugEnabled {
+		dnsLogf("[dns] prefetch: %s %s via %s (tag=%s)",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, upstream.ProxyTag)
+	}
 
 	resp, err := upstreamMgr.Exchange(upstream, query)
 	if err != nil {
@@ -48,12 +89,13 @@ func (h *DnsHandler) prefetchAsync(ctx context.Context, upstream *UpstreamInstan
 		return
 	}
 
-	// 预取成功，更新缓存
 	h.module.cache.Set(key, resp, resp.TTL)
 	h.module.cache.RecordPrefetchSuccess(key)
 
-	dnsLogf("[dns] prefetch completed: %s %s via %s",
-		dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
+	if dnsDebugEnabled {
+		dnsLogf("[dns] prefetch completed: %s %s via %s",
+			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
+	}
 }
 
 // buildCacheKey 构建完整的缓存键（路由后已知上游和代理渠道）
@@ -69,7 +111,7 @@ func buildCacheKey(query *DnsQuery, upstream *UpstreamInstance) CacheKey {
 	return CacheKey{
 		UpstreamAddr: upstreamAddr,
 		ProxyTag:     proxyTag,
-		Name:         query.Name,
+		Name:         asciiLower(query.Name),
 		QType:        query.QType,
 	}
 }
@@ -84,14 +126,6 @@ func NewDnsHandler(timeout time.Duration, module *DnsModule) *DnsHandler {
 
 // HandleQuery processes a DNS query by routing it through the router
 // and sending it to the appropriate upstream server.
-//
-// Processing flow:
-//  1. Route the query using the Router.
-//  2. Based on the action (route/reject/bypass), take appropriate action.
-//  3. For "route": send the query to the matched upstream via UpstreamManager.
-//  4. For "reject": return a REFUSED response.
-//  5. For "bypass": send the query directly (bypass routing).
-//  6. Track statistics.
 func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResponse, error) {
 	select {
 	case <-ctx.Done():
@@ -99,42 +133,34 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 	default:
 	}
 
-	// Log the incoming query (structured, concise).
-	clientIP := "unknown"
-	if query.ClientIP != nil {
-		clientIP = query.ClientIP.String()
+	if dnsDebugEnabled {
+		clientIP := "unknown"
+		if query.ClientIP != nil {
+			clientIP = query.ClientIP.String()
+		}
+		dnsLogf("[dns] query: %s %s from %s", QTypeToString(query.QType), query.Name, clientIP)
 	}
-	dnsLogf("[dns] query: %s %s from %s", QTypeToString(query.QType), query.Name, clientIP)
 
-	// Get module references.
 	module := h.module
 	if module == nil {
-		// Fallback: return stub response if no module configured.
 		log.Printf("[dns] no module configured, returning stub response for %s", query.Name)
 		return h.buildStubResponse(query), nil
 	}
 
-	router := module.GetRouter()
-	upstreamMgr := module.GetUpstreamManager()
+	router, upstreamMgr := module.getComponents()
 
-	// Track total queries (backward compatible stats).
-	module.stats.mu.Lock()
-	module.stats.TotalQueries++
-	module.stats.mu.Unlock()
+	module.statTotalQueries.Add(1)
 
-	// Step 1: Route the query.
 	var result *RouteResult
 	if router != nil {
 		result = router.Route(query)
 	} else {
-		// No router — use default behavior.
 		result = &RouteResult{
 			Action: "route",
 			Policy: "single",
 		}
 	}
 
-	// Step 2: Handle based on action.
 	switch result.Action {
 	case "reject":
 		return h.handleReject(query, module, result)
@@ -148,12 +174,6 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 }
 
 // handleRoute sends the query to the matched upstream server.
-// 查询流程（方案2：先路由再查缓存）：
-//
-//  1. Route the query to determine upstream + proxy channel.
-//  2. Build full CacheKey (with upstream + proxy tag).
-//  3. Check cache. If hit: return cached response, optionally trigger prefetch.
-//  4. If miss: send query to upstream, store result in cache, return response.
 func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *DnsModule,
 	result *RouteResult, upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
@@ -168,9 +188,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		}
 	}
 
-	// If no upstream found, or no router matched, use first available upstream.
 	if upstream == nil && upstreamMgr != nil {
-		// Try to find a non-bootstrap upstream.
 		for _, u := range module.config.Upstreams {
 			if !u.Bootstrap {
 				upstream, _ = upstreamMgr.GetUpstream(u.ID)
@@ -180,7 +198,6 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 				break
 			}
 		}
-		// Fallback: use any upstream.
 		if upstream == nil && len(module.config.Upstreams) > 0 {
 			u := module.config.Upstreams[0]
 			upstream, _ = upstreamMgr.GetUpstream(u.ID)
@@ -195,10 +212,8 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		return h.buildStubResponse(query), nil
 	}
 
-	// Build full CacheKey after routing (upstream + proxy tag known).
 	cacheKey := buildCacheKey(query, upstream)
 
-	// Record route metrics.
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, upstreamID)
 		module.metrics.RecordAction("route")
@@ -207,74 +222,94 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		}
 	}
 
-	// Log route decision (structured, concise).
 	proxyInfo := upstream.ProxyTag
 	if proxyInfo == "" {
 		proxyInfo = "direct"
 	}
-	ruleInfo := ""
-	if result.RuleID != "" {
-		ruleInfo = fmt.Sprintf(" rule(%s)", result.RuleID)
+	if dnsDebugEnabled {
+		ruleInfo := ""
+		if result.RuleID != "" {
+			ruleInfo = fmt.Sprintf(" rule(%s)", result.RuleID)
+		}
+		dnsLogf("[dns] route: %s %s → %s(%s)%s action(route)",
+			QTypeToString(query.QType), query.Name, upstreamID, proxyInfo, ruleInfo)
 	}
-	dnsLogf("[dns] route: %s %s → %s(%s)%s action(route)",
-		QTypeToString(query.QType), query.Name, upstreamID, proxyInfo, ruleInfo)
 
-	// Check cache (if enabled).
 	cache := module.cache
 	if cache != nil {
-		if cached, ok := cache.Get(cacheKey); ok {
-			// Log cache hit.
-			_ = cached // DnsResponse, used below
-			dnsLogf("[dns] cache-hit: %s %s",
-				QTypeToString(query.QType), query.Name)
+		if cached, ok, needPrefetch := cache.getWithPrefetch(cacheKey); ok {
+			if dnsDebugEnabled {
+				dnsLogf("[dns] cache-hit: %s %s", QTypeToString(query.QType), query.Name)
+			}
 
-			// Track cache hit (backward compatible stats).
-			module.stats.mu.Lock()
-			module.stats.CacheHits++
-			module.stats.mu.Unlock()
+			module.statCacheHits.Add(1)
 
-			// Track cache hit (metrics).
 			if module.metrics != nil {
 				module.metrics.RecordCacheHit()
 			}
 
-			// Check if prefetch is needed (async refresh).
-			if cache.ShouldPrefetch(cacheKey) {
-				cache.SetPrefetching(cacheKey, true)
+			if needPrefetch {
 				go h.prefetchAsync(ctx, upstream, upstreamMgr, query, cacheKey)
 			}
 
 			return cached, nil
 		}
 
-		// Log cache miss.
-		dnsLogf("[dns] cache-miss: %s %s", QTypeToString(query.QType), query.Name)
+		if dnsDebugEnabled {
+			dnsLogf("[dns] cache-miss: %s %s", QTypeToString(query.QType), query.Name)
+		}
 
-		// Track cache miss (backward compatible stats).
-		module.stats.mu.Lock()
-		module.stats.CacheMisses++
-		module.stats.mu.Unlock()
+		module.statCacheMisses.Add(1)
 
-		// Track cache miss (metrics).
 		if module.metrics != nil {
 			module.metrics.RecordCacheMiss()
 		}
 	}
 
-	// Send query to upstream (cache miss or cache disabled).
-	start := time.Now()
-	resp, err := upstreamMgr.Exchange(upstream, query)
-	rtt := time.Since(start)
+	canCoalesce := !query.IsBootstrap && !shouldAttachECS(query.ClientIP)
+	var (
+		resp   *DnsResponse
+		rtt    time.Duration
+		err    error
+		shared bool
+	)
+
+	if canCoalesce {
+		val, sfErr, sfShared := h.inflight.Do(buildSingleflightKey(cacheKey), func() (interface{}, error) {
+			start := time.Now()
+			r, exchErr := upstreamMgr.Exchange(upstream, query)
+			elapsed := time.Since(start)
+			if exchErr != nil {
+				return nil, exchErr
+			}
+			if r != nil && cache != nil && !query.IsBootstrap {
+				cache.Set(cacheKey, r, r.TTL)
+			}
+			return inflightOutcome{resp: r, rtt: elapsed}, nil
+		})
+		err = sfErr
+		shared = sfShared
+		if err == nil && val != nil {
+			out := val.(inflightOutcome)
+			resp = out.resp
+			rtt = out.rtt
+		}
+	} else {
+		start := time.Now()
+		resp, err = upstreamMgr.Exchange(upstream, query)
+		rtt = time.Since(start)
+		if err == nil && resp != nil && cache != nil && !query.IsBootstrap {
+			cache.Set(cacheKey, resp, resp.TTL)
+		}
+	}
 
 	if err != nil {
 		log.Printf("[dns] error: %s %s: %v", upstream.Addr, query.Name, err)
 
-		// Track error in stats.
 		module.stats.mu.Lock()
 		module.stats.RoutedQueries[upstreamID]++
 		module.stats.mu.Unlock()
 
-		// Track error in metrics.
 		if module.metrics != nil {
 			module.metrics.RecordError(upstreamID, err)
 		}
@@ -287,39 +322,38 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		return h.buildStubResponse(query), nil
 	}
 
-	// Log successful upstream response.
-	dnsLogf("[dns] upstream: %s via %s (rtt=%dms)",
-		upstream.Addr, proxyInfo, rtt.Milliseconds())
-
-	// Store response in cache (if enabled and not a bootstrap query).
-	if cache != nil && !query.IsBootstrap {
-		cache.Set(cacheKey, resp, resp.TTL)
+	if dnsDebugEnabled {
+		dnsLogf("[dns] upstream: %s via %s (rtt=%dms)",
+			upstream.Addr, proxyInfo, rtt.Milliseconds())
 	}
 
-	// Track statistics.
+	totalQ := module.statTotalQueries.Load()
 	module.stats.mu.Lock()
 	module.stats.RoutedQueries[upstreamID]++
-	module.stats.AvgRTT = updateAvgRTT(module.stats.AvgRTT, rtt, module.stats.TotalQueries)
+	module.stats.AvgRTT = updateAvgRTT(module.stats.AvgRTT, rtt, totalQ)
 	module.stats.mu.Unlock()
 
-	// Record response metrics.
 	if module.metrics != nil {
 		module.metrics.RecordResponse(resp, rtt)
 	}
 
+	if shared {
+		return cloneOwnedDnsResponse(resp), nil
+	}
+	if cache == nil || query.IsBootstrap {
+		resp.ownedRawMsg = true
+	}
 	return resp, nil
 }
 
 // handleReject returns a REFUSED response for rejected queries.
 func (h *DnsHandler) handleReject(query *DnsQuery, module *DnsModule, result *RouteResult) (*DnsResponse, error) {
-	dnsLogf("[dns] reject: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
+	if dnsDebugEnabled {
+		dnsLogf("[dns] reject: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
+	}
 
-	// Track statistics.
-	module.stats.mu.Lock()
-	module.stats.RejectedQueries++
-	module.stats.mu.Unlock()
+	module.statRejectedQueries.Add(1)
 
-	// Record metrics.
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, "")
 		module.metrics.RecordAction("reject")
@@ -335,21 +369,18 @@ func (h *DnsHandler) handleReject(query *DnsQuery, module *DnsModule, result *Ro
 func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *RouteResult,
 	upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
-	dnsLogf("[dns] bypass: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
+	if dnsDebugEnabled {
+		dnsLogf("[dns] bypass: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
+	}
 
-	// Track statistics.
-	module.stats.mu.Lock()
-	module.stats.BypassedQueries++
-	module.stats.mu.Unlock()
+	module.statBypassedQueries.Add(1)
 
-	// For bypass, we still need an upstream. Find a direct upstream.
 	var upstream *UpstreamInstance
 	if upstreamMgr != nil {
 		upstreamID := result.UpstreamID
 		if upstreamID != "" {
 			upstream, _ = upstreamMgr.GetUpstream(upstreamID)
 		}
-		// If no specific upstream for bypass, use first non-bootstrap upstream.
 		if upstream == nil {
 			for _, u := range module.config.Upstreams {
 				if !u.Bootstrap {
@@ -367,7 +398,6 @@ func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *Ro
 		return h.buildStubResponse(query), nil
 	}
 
-	// Record bypass metrics.
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, result.UpstreamID)
 		module.metrics.RecordAction("bypass")
@@ -392,20 +422,21 @@ func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *Ro
 		return h.buildStubResponse(query), nil
 	}
 
-	// Log successful bypass response.
-	dnsLogf("[dns] upstream: %s:53 direct (rtt=%dms)",
-		upstream.Addr, rtt.Milliseconds())
+	if dnsDebugEnabled {
+		dnsLogf("[dns] upstream: %s:53 direct (rtt=%dms)",
+			upstream.Addr, rtt.Milliseconds())
+	}
 
+	totalQ := module.statTotalQueries.Load()
 	module.stats.mu.Lock()
 	module.stats.RoutedQueries[upstream.ID]++
-	module.stats.AvgRTT = updateAvgRTT(module.stats.AvgRTT, rtt, module.stats.TotalQueries)
+	module.stats.AvgRTT = updateAvgRTT(module.stats.AvgRTT, rtt, totalQ)
 	module.stats.mu.Unlock()
 
-	// Record response metrics.
 	if module.metrics != nil {
 		module.metrics.RecordResponse(resp, rtt)
 	}
-
+	resp.ownedRawMsg = true
 	return resp, nil
 }
 
@@ -420,12 +451,13 @@ func (h *DnsHandler) HandleQueryWithTimeout(query *DnsQuery, timeout time.Durati
 // buildStubResponse creates a minimal stub response echoing the query.
 func (h *DnsHandler) buildStubResponse(query *DnsQuery) *DnsResponse {
 	resp := &DnsResponse{
-		Query:    *query,
-		Rcode:    dns.RcodeSuccess,
-		Upstream: "stub",
-		ProxyTag: "direct",
-		RTT:      0,
-		Cached:   false,
+		Query:       *query,
+		Rcode:       dns.RcodeSuccess,
+		Upstream:    "stub",
+		ProxyTag:    "direct",
+		RTT:         0,
+		Cached:      false,
+		ownedRawMsg: true,
 	}
 
 	m := new(dns.Msg)
@@ -446,13 +478,14 @@ func (h *DnsHandler) buildRefused(query *DnsQuery) *DnsResponse {
 	m.Rcode = dns.RcodeRefused
 
 	return &DnsResponse{
-		Query:    *query,
-		RawMsg:   m,
-		Rcode:    dns.RcodeRefused,
-		Upstream: "",
-		ProxyTag: "",
-		RTT:      0,
-		Cached:   false,
+		Query:       *query,
+		RawMsg:      m,
+		Rcode:       dns.RcodeRefused,
+		Upstream:    "",
+		ProxyTag:    "",
+		RTT:         0,
+		Cached:      false,
+		ownedRawMsg: true,
 	}
 }
 

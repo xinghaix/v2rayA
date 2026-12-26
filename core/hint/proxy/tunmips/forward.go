@@ -115,7 +115,13 @@ func (f *forwarder) dispatch(conn net.Conn, network net.Network, flow Flow) {
 }
 
 func toDestination(network net.Network, ap netip.AddrPort) net.Destination {
-	return net.Destination{Network: network, Address: net.IPAddress(ap.Addr().AsSlice()), Port: net.Port(ap.Port())}
+	addr := ap.Addr().Unmap()
+	if addr.Is4() {
+		raw := addr.As4()
+		return net.Destination{Network: network, Address: net.IPAddress(raw[:]), Port: net.Port(ap.Port())}
+	}
+	raw := addr.As16()
+	return net.Destination{Network: network, Address: net.IPAddress(raw[:]), Port: net.Port(ap.Port())}
 }
 
 // toAddrPort converts back; ok is false for domain destinations, which a

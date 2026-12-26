@@ -2,12 +2,14 @@
 package tunmips
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"path/filepath"
 	"unsafe"
 
+	"github.com/xtls/xray-core/common/errors"
 	"golang.org/x/sys/windows"
 )
 
@@ -26,6 +28,34 @@ const (
 // platformOwnerOf reads the owner-PID tables iphlpapi maintains. Ports in
 // the rows are in network byte order in the low 16 bits of a DWORD.
 func platformOwnerOf(proto string, src netip.AddrPort) ([]owner, error) {
+	pid, ok, err := platformOwnerPid(proto, src)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return []owner{{pid: pid, name: processName(pid)}}, nil
+}
+
+func platformExcluded(proto string, src netip.AddrPort, selfPids map[uint32]struct{}, names map[string]struct{}) bool {
+	pid, ok, err := platformOwnerPid(proto, src)
+	if err != nil {
+		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: ", err)
+		return false
+	}
+	if !ok {
+		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: no socket")
+		return false
+	}
+	if _, isSelf := selfPids[pid]; isSelf {
+		return true
+	}
+	if len(names) == 0 {
+		return false
+	}
+	_, listed := names[normalizeName(processName(pid))]
+	return listed
+}
+
+func platformOwnerPid(proto string, src netip.AddrPort) (uint32, bool, error) {
 	addr := src.Addr().Unmap()
 	family := uint32(windows.AF_INET)
 	if addr.Is6() {
@@ -41,20 +71,17 @@ func platformOwnerOf(proto string, src netip.AddrPort) ([]owner, error) {
 	case "udp":
 		table, err = extendedTable(procGetExtendedUdpTable, family, udpTableOwnerPid)
 	default:
-		return nil, fmt.Errorf("unknown protocol %q", proto)
+		return 0, false, fmt.Errorf("unknown protocol %q", proto)
 	}
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
 	pid, ok := findOwnerPid(table, proto, addr, src.Port())
-	if !ok {
-		return nil, nil
-	}
-	return []owner{{pid: pid, name: processName(pid)}}, nil
+	return pid, ok, nil
 }
 
 func extendedTable(proc *windows.LazyProc, family uint32, class uint32) ([]byte, error) {
-	var size uint32
+	size := uint32(16 * 1024)
 	for i := 0; i < 8; i++ {
 		buf := make([]byte, size)
 		var p unsafe.Pointer
@@ -64,7 +91,7 @@ func extendedTable(proc *windows.LazyProc, family uint32, class uint32) ([]byte,
 		r, _, _ := proc.Call(uintptr(p), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
 		switch windows.Errno(r) {
 		case 0:
-			return buf, nil
+			return buf[:size], nil
 		case windows.ERROR_INSUFFICIENT_BUFFER:
 			continue
 		default:

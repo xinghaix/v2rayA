@@ -2,6 +2,7 @@ package dns
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/miekg/dns"
 )
@@ -146,9 +147,10 @@ func ValidateQuestionMatch(msg *dns.Msg, expectedName string, expectedQType Quer
 	}
 
 	q := msg.Question[0]
-	if q.Name != dns.Fqdn(expectedName) {
+	expectedFQDN := dns.Fqdn(expectedName)
+	if q.Name != expectedFQDN && !strings.EqualFold(q.Name, expectedFQDN) {
 		return fmt.Errorf("dns validator: question name mismatch: got %q, expected %q",
-			q.Name, dns.Fqdn(expectedName))
+			q.Name, expectedFQDN)
 	}
 	if q.Qtype != uint16(expectedQType) {
 		return fmt.Errorf("dns validator: question type mismatch: got %d, expected %d",

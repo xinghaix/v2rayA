@@ -95,7 +95,7 @@ const {
   selected,
   allSelected,
   canDelete,
-  egressRow,
+  egressRowKey,
   sync,
 } = model;
 const disabled = computed(() => busy.value || loading.value);
@@ -491,7 +491,7 @@ onMounted(sync);
               :active-outbound="store.outboundName"
               :effective-outbound="store.effectiveOutbound"
               :running="store.running === 'running'"
-              :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
+              :in-use="egressRowKey !== '' && egressRowKey === rowKey(row)"
               :groups-max-width="cardGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"
@@ -517,7 +517,7 @@ onMounted(sync);
               :active-outbound="store.outboundName"
               :effective-outbound="store.effectiveOutbound"
               :running="store.running === 'running'"
-              :in-use="!!egressRow && rowKey(egressRow) === rowKey(row)"
+              :in-use="egressRowKey !== '' && egressRowKey === rowKey(row)"
               :groups-max-width="listGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"

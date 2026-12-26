@@ -96,6 +96,10 @@ const { t } = useI18n();
   </v-card>
 </template>
 <style scoped>
+.node-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 132px;
+}
 .node-card__body {
   min-width: 0;
 }

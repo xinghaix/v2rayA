@@ -28,7 +28,6 @@ import SubscriptionSnapshotsDialog from "@/dialogs/SubscriptionSnapshots.vue";
 import SubscriptionUpdateSourceDialog from "@/dialogs/SubscriptionUpdateSource.vue";
 import { useAppStore } from "@/stores/app";
 import {
-  compareLatency,
   filterRows,
   latencyFailed,
   locate,
@@ -166,24 +165,27 @@ export function useProxies() {
     { value: "asc", title: t("proxies.sorts.asc") },
     { value: "desc", title: t("proxies.sorts.desc") },
   ]);
-  const listed = computed(() => {
+  const poolRows = computed(() => {
     const selectedGroups =
       groupFilter.value.length > 0 ? new Set(groupFilter.value) : null;
     const seen = new Set<string>();
     const filtered: Row[] = [];
+    const currentSource = source.value;
+    const subs = subscriptions.value;
+    const membershipMap = nodes.membership.value;
     for (const row of rows.value) {
       const key = whichKey(whichOf(row));
       if (seen.has(key)) continue;
       if (
-        source.value !== "all" &&
-        (source.value === "local"
+        currentSource !== "all" &&
+        (currentSource === "local"
           ? row._type !== "server"
-          : subscriptions.value[row.sub ?? -1]?.address !== source.value)
+          : subs[row.sub ?? -1]?.address !== currentSource)
       ) {
         continue;
       }
       if (selectedGroups) {
-        const groups = nodes.membership.value.get(key);
+        const groups = membershipMap.get(key);
         if (!groups) continue;
         let matched = false;
         for (const g of selectedGroups) {
@@ -197,10 +199,26 @@ export function useProxies() {
       seen.add(key);
       filtered.push(row);
     }
-    const found = filterRows(filtered, query.value ?? "");
-    if (sort.value === "none") return found;
+    return filtered;
+  });
+  const matchedRows = computed(() =>
+    filterRows(poolRows.value, query.value ?? ""),
+  );
+  const listed = computed(() => {
+    const found = matchedRows.value;
+    if (sort.value === "none" || found.length <= 1) return found;
     const asc = sort.value === "asc";
-    return [...found].sort((a, b) => compareLatency(a, b, asc));
+    const decorated = found.map((row) => ({
+      row,
+      ms: parseInt(row.pingLatency),
+    }));
+    decorated.sort((a, b) => {
+      const aNaN = Number.isNaN(a.ms);
+      const bNaN = Number.isNaN(b.ms);
+      if (aNaN || bNaN) return Number(aNaN) - Number(bNaN);
+      return asc ? a.ms - b.ms : b.ms - a.ms;
+    });
+    return decorated.map((d) => d.row);
   });
   const isFiltered = computed(
     () =>
@@ -209,13 +227,16 @@ export function useProxies() {
       !!(query.value ?? "").trim(),
   );
   /** the listed nodes whose last latency test failed or timed out */
-  const failed = computed(() =>
-    listed.value.filter((row) => latencyFailed(row, t("latency.testing"))),
-  );
+  const failed = computed(() => {
+    const testingLabel = t("latency.testing");
+    return listed.value.filter((row) => latencyFailed(row, testingLabel));
+  });
   const selectedSet = computed(() => new Set(selectedKeys.value));
-  const selected = computed(() =>
-    listed.value.filter((row) => selectedSet.value.has(rowKey(row))),
-  );
+  const selected = computed(() => {
+    if (!selectedKeys.value.length) return [];
+    const set = selectedSet.value;
+    return listed.value.filter((row) => set.has(rowKey(row)));
+  });
   const allSelected = computed(
     () =>
       listed.value.length > 0 && selected.value.length === listed.value.length,
@@ -240,11 +261,15 @@ export function useProxies() {
     if (connected.length === 1) return locate(nodes.touch.value, connected[0]);
     return null;
   });
+  const egressRowKey = computed(() =>
+    egressRow.value ? rowKey(egressRow.value) : "",
+  );
 
   watch(view, (value) => localStorage.setItem("proxiesView", value));
   watch(source, (value) => localStorage.setItem("proxiesSource", value));
   watch(sort, (value) => localStorage.setItem("proxiesSort", value));
   watch(listed, (value) => {
+    if (!selectedKeys.value.length) return;
     const keys = new Set(value.map(rowKey));
     selectedKeys.value = selectedKeys.value.filter((key) => keys.has(key));
   });
@@ -392,9 +417,10 @@ export function useProxies() {
         }))
       )
         return;
-      await deleteTouch(targets.map(whichOf));
+      const res = await deleteTouch(targets.map(whichOf));
       selectedKeys.value = [];
-      await sync();
+      if (res?.touch) nodes.apply(res);
+      else await sync();
     });
   }
   /** exportSelected copies the selected nodes' links, or saves them as a file */
@@ -812,6 +838,7 @@ export function useProxies() {
     canDelete,
     preferred,
     egressRow,
+    egressRowKey,
     isMember,
     memberGroups,
     isSelected,

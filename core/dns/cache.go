@@ -119,40 +119,53 @@ func prefetchBackoff(failCount int) time.Duration {
 // Get 获取缓存条目
 // 返回缓存的响应和是否命中。如果条目不存在或已过期，返回 nil, false。
 func (c *DnsCache) Get(key CacheKey) (*DnsResponse, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	resp, hit, _ := c.getWithPrefetch(key)
+	return resp, hit
+}
 
+// getWithPrefetch performs cache lookup and optional prefetch eligibility check
+// under a single lock acquisition, and deep-copies the DNS message outside the lock.
+func (c *DnsCache) getWithPrefetch(key CacheKey) (*DnsResponse, bool, bool) {
+	c.mu.Lock()
 	elem, ok := c.entries[key]
 	if !ok {
 		c.stats.Misses++
-		c.updateHitRate()
-		return nil, false
+		c.mu.Unlock()
+		return nil, false, false
 	}
 
 	entry, ok := elem.Value.(*CacheEntry)
 	if !ok {
 		c.stats.Misses++
-		c.updateHitRate()
-		return nil, false
+		c.mu.Unlock()
+		return nil, false, false
 	}
 
 	now := time.Now()
-	// 检查是否过期
 	if now.After(entry.ExpiresAt) {
 		c.removeElement(elem)
+		c.stats.Size = c.lruList.Len()
 		c.stats.Misses++
-		c.updateHitRate()
-		return nil, false
+		c.mu.Unlock()
+		return nil, false, false
 	}
 
-	// 移动到链表头部（最近使用）
 	c.lruList.MoveToFront(elem)
-
 	entry.HitCount++
 	c.stats.Hits++
-	c.updateHitRate()
 
-	return copyCachedResponse(entry.Response, now.Sub(entry.StoredAt), c.config.MinTTL), true
+	rawResp := entry.Response
+	elapsed := now.Sub(entry.StoredAt)
+	minTTL := c.config.MinTTL
+	needPrefetch := false
+	if c.config.Prefetch && shouldPrefetchAt(entry, c.config, now) {
+		entry.Prefetching = true
+		c.stats.PrefetchCnt++
+		needPrefetch = true
+	}
+	c.mu.Unlock()
+
+	return copyCachedResponse(rawResp, elapsed, minTTL), true, needPrefetch
 }
 
 func copyCachedResponse(response *DnsResponse, elapsed time.Duration, configuredMinTTL int) *DnsResponse {
@@ -188,6 +201,7 @@ func copyCachedResponse(response *DnsResponse, elapsed time.Duration, configured
 		}
 	}
 	resp.Cached = true
+	resp.ownedRawMsg = true
 	return &resp
 }
 
@@ -328,7 +342,14 @@ func (c *DnsCache) Stats() CacheStats {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	return c.stats
+	s := c.stats
+	total := s.Hits + s.Misses
+	if total > 0 {
+		s.HitRate = float64(s.Hits) / float64(total)
+	} else {
+		s.HitRate = 0
+	}
+	return s
 }
 
 // removeElement 从 LRU 链表和索引中移除元素
@@ -353,6 +374,9 @@ func (c *DnsCache) updateHitRate() {
 // ShouldPrefetch 判断是否需要预取
 // 策略：TTL 剩余低于 10% 或低于 PrefetchThreshold 秒时触发
 func (c *DnsCache) ShouldPrefetch(key CacheKey) bool {
+	if !c.config.Prefetch {
+		return false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -366,11 +390,15 @@ func (c *DnsCache) ShouldPrefetch(key CacheKey) bool {
 		return false
 	}
 
-	return shouldPrefetch(entry, c.config)
+	return shouldPrefetchAt(entry, c.config, time.Now())
 }
 
 // shouldPrefetch 判断条目是否需要预取（内部方法，不持有锁）
 func shouldPrefetch(entry *CacheEntry, config *CacheConfig) bool {
+	return shouldPrefetchAt(entry, config, time.Now())
+}
+
+func shouldPrefetchAt(entry *CacheEntry, config *CacheConfig, now time.Time) bool {
 	if !config.Prefetch {
 		return false
 	}
@@ -387,11 +415,11 @@ func shouldPrefetch(entry *CacheEntry, config *CacheConfig) bool {
 
 	// 检查退避期是否已过
 	backoff := prefetchBackoff(entry.PrefetchFailCount)
-	if backoff > 0 && time.Since(entry.LastPrefetchFail) < backoff {
+	if backoff > 0 && now.Sub(entry.LastPrefetchFail) < backoff {
 		return false
 	}
 
-	remaining := time.Until(entry.ExpiresAt)
+	remaining := entry.ExpiresAt.Sub(now)
 	totalTTL := entry.ExpiresAt.Sub(entry.StoredAt)
 
 	// TTL 剩余低于 10%

@@ -24,7 +24,7 @@ var (
 func IsDatetimeSynced() (ok bool, t time.Time, err error) {
 	ntpSyncCache.mu.Lock()
 	defer ntpSyncCache.mu.Unlock()
-	if time.Since(ntpSyncCache.lastReq) < 5*time.Second {
+	if time.Since(ntpSyncCache.lastReq) < 10*time.Minute {
 		return ntpSyncCache.value, ntpSyncCache.realTime, nil
 	}
 	defer func() {

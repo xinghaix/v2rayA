@@ -48,23 +48,14 @@ func startDnsModuleWithXray(configFiles cmdarg.Arg, srv *xcore.Instance) error {
 	}
 
 	module := dns.NewDnsModule(cfg)
-
-	// 在 Start 之前设置 xray-core 路由调度器。
 	module.SetDispatcher(adapter)
+	module.SetGeositeResolver(geositeResolver)
 
 	if err := module.Start(); err != nil {
+		clearGeositeCache()
 		return fmt.Errorf("dns module: start failed: %w", err)
 	}
-
-	// Start 后设置 geosite 解析器（Router 在 Start 中创建）。
-	// geositeResolver 使用 geosite.dat 展开分流规则中的 geosite: 标签，
-	// 使 geosite:cn → 具体域名列表，实现真正的分流。
-	if router := module.GetRouter(); router != nil {
-		router.SetGeositeResolver(geositeResolver)
-		// 重新加载规则以应用 geosite 解析器
-		router.Reload(module.Config())
-		log.Println("[dns module] geosite resolver set, rules reloaded with geosite expansion")
-	}
+	clearGeositeCache()
 
 	dnsMgr.mu.Lock()
 	dnsMgr.module = module
@@ -90,50 +81,41 @@ func stopDnsModule() {
 	}
 }
 
-// extractDnsModuleConfig reads all config files, merges them, and extracts the
-// "dns_module" configuration. Returns nil if the key is not present.
+// extractDnsModuleConfig reads all config files and extracts the last
+// "dns_module" configuration without materializing unrelated top-level sections.
 func extractDnsModuleConfig(configFiles cmdarg.Arg) (*dns.DnsModuleConfig, error) {
 	if len(configFiles) == 0 {
 		return nil, nil
 	}
 
-	// Merge all config files into a single JSON object.
-	merged := make(map[string]interface{})
+	var rawDns json.RawMessage
 	for _, configFile := range configFiles {
 		if configFile == "stdin:" {
-			continue // skip stdin, unlikely to contain dns_module
+			continue
 		}
 		data, err := os.ReadFile(configFile)
 		if err != nil {
 			return nil, fmt.Errorf("read config %q: %w", configFile, err)
 		}
 
-		var cfg map[string]interface{}
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		var probe struct {
+			DnsModule json.RawMessage `json:"dns_module"`
+		}
+		if err := json.Unmarshal(data, &probe); err != nil {
 			log.Printf("[dns module] warning: cannot parse config %q as JSON: %v", configFile, err)
 			continue
 		}
-
-		// Merge into the combined config.
-		for k, v := range cfg {
-			merged[k] = v
+		if len(probe.DnsModule) > 0 && string(probe.DnsModule) != "null" {
+			rawDns = probe.DnsModule
 		}
 	}
 
-	// Check for dns_module key.
-	raw, ok := merged["dns_module"]
-	if !ok {
+	if len(rawDns) == 0 {
 		return nil, nil
 	}
 
-	// Marshal the dns_module value back to JSON for unmarshaling into DnsModuleConfig.
-	jsonBytes, err := json.Marshal(raw)
-	if err != nil {
-		return nil, fmt.Errorf("marshal dns_module config: %w", err)
-	}
-
 	var cfg dns.DnsModuleConfig
-	if err := json.Unmarshal(jsonBytes, &cfg); err != nil {
+	if err := json.Unmarshal(rawDns, &cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal dns_module config: %w", err)
 	}
 

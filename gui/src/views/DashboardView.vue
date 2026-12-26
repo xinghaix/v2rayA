@@ -122,6 +122,21 @@ const isFallback = computed(
     !!store.effectiveOutbound &&
     store.effectiveOutbound !== store.activeOutbound,
 );
+// Pinned or single-node groups watch the active node key directly; unpinned
+// multi-node balancers watch the alive-member set so normal 1 Hz latency jitter
+// between healthy nodes does not re-probe /api/egress every 1.2 seconds.
+const egressWatchKey = computed(() => {
+  if (nodeInUse.value?.which.selected || members.value.length <= 1) {
+    return nodeInUse.value?.key ?? "";
+  }
+  const aliveKeys = members.value
+    .filter((m) => m.alive)
+    .map((m) => m.key)
+    .sort();
+  return aliveKeys.length
+    ? `balanced:${aliveKeys.join(",")}`
+    : (nodeInUse.value?.key ?? "");
+});
 const egressCard = ref<{
   refresh: (force?: boolean) => Promise<void>;
 } | null>(null);
@@ -353,7 +368,7 @@ defineExpose({ sync: syncAll });
           </template>
         </v-card>
 
-        <EgressCard ref="egressCard" :node-in-use-key="nodeInUse?.key ?? ''" />
+        <EgressCard ref="egressCard" :node-in-use-key="egressWatchKey" />
       </div>
 
       <div class="dashboard-grid" :class="{ 'dashboard-grid--wide': wide }">

@@ -33,7 +33,9 @@ func Ping(which []*configure.Which, timeout time.Duration) (_ []*configure.Which
 	// TCP and DNS sockets bypass interception: marked on Linux, bound to
 	// the physical egress interface for macOS and Windows TUN.
 	dialer := httpClient.DirectDialer(timeout, v2ray.IsTransparentOn(configure.GetSettingNotNil()))
-	// Multi-threaded asynchronous ping
+	// Multi-threaded asynchronous ping with bounded concurrency
+	const maxPingConcurrency = 64
+	sem := make(chan struct{}, maxPingConcurrency)
 	loc := configure.NewLocator()
 	wg := new(sync.WaitGroup)
 	for i, v := range which {
@@ -42,8 +44,12 @@ func Ping(which []*configure.Which, timeout time.Duration) (_ []*configure.Which
 		}
 		wg.Add(1)
 		go func(i int) {
+			sem <- struct{}{}
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
 			_ = which[i].PingWithDialer(loc, timeout, dialer)
-			wg.Done()
 		}(i)
 	}
 	wg.Wait()
@@ -74,30 +80,37 @@ func addHosts(tmpl *v2ray.Template, vms []serverObj.ServerObj) {
 	var mu sync.Mutex
 	var limit = make(chan struct{}, concurrency)
 	var wg = sync.WaitGroup{}
+	seenHosts := make(map[string]struct{}, len(vms))
 	for _, v := range vms {
-		if net.ParseIP(v.GetHostname()) == nil {
-			wg.Add(1)
-			go func(addr string) {
-				limit <- struct{}{}
-				defer func() {
-					wg.Done()
-					<-limit
-				}()
-				ips, err := resolv.LookupHost(addr)
-				if err != nil {
+		host := v.GetHostname()
+		if host == "" || net.ParseIP(host) != nil {
+			continue
+		}
+		if _, dup := seenHosts[host]; dup {
+			continue
+		}
+		seenHosts[host] = struct{}{}
+		wg.Add(1)
+		go func(addr string) {
+			limit <- struct{}{}
+			defer func() {
+				wg.Done()
+				<-limit
+			}()
+			ips, err := resolv.LookupHost(addr)
+			if err != nil {
+				return
+			}
+			if len(ips) > 0 {
+				ips = v2ray.FilterIPs(ips)
+				if len(ips) == 0 {
 					return
 				}
-				if len(ips) > 0 {
-					ips = v2ray.FilterIPs(ips)
-					if len(ips) == 0 {
-						return
-					}
-					mu.Lock()
-					tmpl.DNS.Hosts[addr] = ips
-					mu.Unlock()
-				}
-			}(v.GetHostname())
-		}
+				mu.Lock()
+				tmpl.DNS.Hosts[addr] = ips
+				mu.Unlock()
+			}
+		}(host)
 	}
 	wg.Wait()
 }
@@ -164,7 +177,7 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 		if which[i].Latency != "" {
 			continue
 		}
-		//find a port for the inbound
+		//find a TCP port for the TCP-only test socks inbound (udpSupport=false)
 		t := time.Now()
 		var port int
 		for {
@@ -172,11 +185,7 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 			if err == nil {
 				port = l.Addr().(*net.TCPAddr).Port
 				toClose = append(toClose, l)
-				l2, err2 := net.ListenPacket("udp", listenAddr+":"+strconv.Itoa(port))
-				if err2 == nil {
-					toClose = append(toClose, l2)
-					break
-				}
+				break
 			}
 			if time.Since(t) > 3*time.Second {
 				return nil, fmt.Errorf("could not find a free local port for the latency test within 3 s")

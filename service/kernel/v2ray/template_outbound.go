@@ -93,20 +93,23 @@ func (t *Template) setDualStack() {
 		}
 	}
 
-	if iptables.IsIPv6Supported() {
+	v6supported := iptables.IsIPv6Supported()
+	if v6supported {
 		t.Inbounds = append(t.Inbounds, inbounds6...)
 	}
 
 	// Update routing rules with _ipv4/_ipv6 suffixes for duplicated inbounds.
 	for i := range t.Routing.Rules {
-		tag6 := make([]string, 0)
+		var tag6 []string
 		for j, tag := range t.Routing.Rules[i].InboundTag {
 			if _, ok := tagMap[tag]; ok {
 				t.Routing.Rules[i].InboundTag[j] += tag4Suffix
-				tag6 = append(tag6, tag+tag6Suffix)
+				if v6supported {
+					tag6 = append(tag6, tag+tag6Suffix)
+				}
 			}
 		}
-		if v6supported := iptables.IsIPv6Supported(); len(tag6) > 0 && v6supported {
+		if len(tag6) > 0 {
 			t.Routing.Rules[i].InboundTag = append(t.Routing.Rules[i].InboundTag, tag6...)
 		}
 	}
@@ -219,7 +222,7 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 	return ""
 }
 
-func resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
+func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
 	if !enabled || obj == nil {
 		return ""
 	}
@@ -227,7 +230,11 @@ func resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
 	if !ok {
 		return ""
 	}
-	rec, found := configure.GetCertPin(target.Key())
+	if !t.certPinsLoaded {
+		t.certPins = configure.ListCertPins()
+		t.certPinsLoaded = true
+	}
+	rec, found := t.certPins[target.Key()]
 	if !found || rec.Status != configure.CertPinStatusPinned {
 		return ""
 	}
@@ -244,6 +251,9 @@ func resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
 func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, map[string]string, error) {
 	if len(serverInfos) == 0 {
 		return serverInfos, nil, nil, nil, nil
+	}
+	if setting == nil {
+		setting = t.Setting
 	}
 	if setting == nil {
 		setting = configure.GetSettingNotNil()
@@ -280,7 +290,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			Tag:                  "probe",
 			PluginPort:           info.PluginPort,
 			Backend:              resolveEffectiveBackend(info.Info, setting),
-			AutoPinnedCertSha256: resolveAutoPinnedCert(info.Info, info.AutoPinEnabled),
+			AutoPinnedCertSha256: t.resolveAutoPinnedCert(info.Info, info.AutoPinEnabled),
 		}); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -332,7 +342,10 @@ func (t *Template) resolveOutbounds(
 	outboundTags = make([]string, len(serverData.ServerInfos))
 	var extraOutbounds []coreObj.OutboundObject
 	var outbounds []_outbound
-	setting := configure.GetSettingNotNil()
+	setting := t.Setting
+	if setting == nil {
+		setting = configure.GetSettingNotNil()
+	}
 	for obj, sInfos := range serverData.ServerObj2ServerInfos() {
 		var (
 			usedByBalancer bool
@@ -364,7 +377,7 @@ func (t *Template) resolveOutbounds(
 					Tag:                  outboundTag,
 					PluginPort:           sInfo.PluginPort,
 					Backend:              resolveEffectiveBackend(obj, setting),
-					AutoPinnedCertSha256: resolveAutoPinnedCert(obj, sInfo.AutoPinEnabled),
+					AutoPinnedCertSha256: t.resolveAutoPinnedCert(obj, sInfo.AutoPinEnabled),
 				})
 				if err != nil {
 					return nil, nil, err
@@ -397,7 +410,7 @@ func (t *Template) resolveOutbounds(
 				Tag:                  outboundTag,
 				PluginPort:           0,
 				Backend:              resolveEffectiveBackend(obj, setting),
-				AutoPinnedCertSha256: resolveAutoPinnedCert(obj, autoPinEnabled),
+				AutoPinnedCertSha256: t.resolveAutoPinnedCert(obj, autoPinEnabled),
 			})
 			if err != nil {
 				return nil, nil, err
@@ -478,13 +491,18 @@ func (t *Template) InsertMappingOutboundWithAutoPin(o serverObj.ServerObj, inbou
 	if t.CoreVersion == "" {
 		t.Variant, t.CoreVersion, _ = where.GetV2rayServiceVersion()
 	}
+	setting := t.Setting
+	if setting == nil {
+		setting = configure.GetSettingNotNil()
+		t.Setting = setting
+	}
 	c, err := o.Configuration(serverObj.PriorInfo{
 		Variant:              t.Variant,
 		CoreVersion:          t.CoreVersion,
 		Tag:                  "outbound" + inboundPort,
 		PluginPort:           pluginPort,
-		Backend:              resolveEffectiveBackend(o, configure.GetSettingNotNil()),
-		AutoPinnedCertSha256: resolveAutoPinnedCert(o, autoPinEnabled),
+		Backend:              resolveEffectiveBackend(o, setting),
+		AutoPinnedCertSha256: t.resolveAutoPinnedCert(o, autoPinEnabled),
 	})
 	if err != nil {
 		return err
@@ -517,13 +535,27 @@ func (t *Template) InsertMappingOutboundWithAutoPin(o serverObj.ServerObj, inbou
 	if t.Routing.DomainStrategy == "" {
 		t.Routing.DomainStrategy = "IPOnDemand"
 	}
-	// Insert at the beginning
-	tmp := make([]coreObj.RoutingRule, 1, len(t.Routing.Rules)+1)
-	tmp[0] = coreObj.RoutingRule{
+	rule := coreObj.RoutingRule{
 		Type:        "field",
 		OutboundTag: "outbound" + inboundPort,
 		InboundTag:  []string{"inbound" + inboundPort},
 	}
-	t.Routing.Rules = append(tmp, t.Routing.Rules...)
+	// Mapping rules have disjoint InboundTags ("inbound<port>"), so when all
+	// existing rules are also mapping rules, O(1) append preserves identical
+	// routing semantics without O(N^2) slice shifts across batch latency tests.
+	allMappingRules := true
+	if n := len(t.Routing.Rules); n > 0 {
+		last := t.Routing.Rules[n-1]
+		if len(last.InboundTag) != 1 || !strings.HasPrefix(last.InboundTag[0], "inbound") {
+			allMappingRules = false
+		}
+	}
+	if allMappingRules {
+		t.Routing.Rules = append(t.Routing.Rules, rule)
+	} else {
+		tmp := make([]coreObj.RoutingRule, 1, len(t.Routing.Rules)+1)
+		tmp[0] = rule
+		t.Routing.Rules = append(tmp, t.Routing.Rules...)
+	}
 	return
 }

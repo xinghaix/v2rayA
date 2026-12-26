@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 // DirectSocketControl applies the platform's direct-bypass socket option
@@ -15,17 +16,28 @@ func DirectSocketControl(network, address string, c syscall.RawConn) error {
 	return markFd(network, address, c)
 }
 
+type egressIfaceCacheEntry struct {
+	name      string
+	index     int
+	ok        bool
+	expiresAt int64
+}
+
 // egressInterface is the interface the module's own upstream sockets are
 // bound to on platforms without SO_MARK. With a TUN holding the default
 // route, an unbound socket would send the module's upstream queries into
 // the TUN, where the core's port-53 interception would hand them straight
 // back to this module. Empty means unbound.
-var egressInterface atomic.Pointer[string]
+var (
+	egressInterface  atomic.Pointer[string]
+	egressIfaceCache atomic.Pointer[egressIfaceCacheEntry]
+)
 
 // SetEgressInterface records the physical interface for later dialers; the
 // module calls it from Start with its configuration.
 func SetEgressInterface(name string) {
 	egressInterface.Store(&name)
+	egressIfaceCache.Store(nil)
 }
 
 // egressInterfaceIndex resolves the configured interface, or returns 0 and
@@ -35,11 +47,22 @@ func egressInterfaceIndex() (int, bool) {
 	if p == nil || *p == "" {
 		return 0, false
 	}
-	iface, err := net.InterfaceByName(*p)
-	if err != nil {
-		return 0, false
+	name := *p
+	now := time.Now().UnixNano()
+	if cached := egressIfaceCache.Load(); cached != nil && cached.name == name && now < cached.expiresAt {
+		return cached.index, cached.ok
 	}
-	return iface.Index, true
+	iface, err := net.InterfaceByName(name)
+	entry := &egressIfaceCacheEntry{
+		name:      name,
+		expiresAt: now + int64(5*time.Second),
+	}
+	if err == nil {
+		entry.index = iface.Index
+		entry.ok = true
+	}
+	egressIfaceCache.Store(entry)
+	return entry.index, entry.ok
 }
 
 // isIPv6Address decides which family's interface-binding option a dial to

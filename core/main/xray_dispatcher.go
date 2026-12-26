@@ -36,11 +36,24 @@ func newXrayDispatcherAdapter(srv *xcore.Instance) (*xrayDispatcherAdapter, erro
 	return &xrayDispatcherAdapter{dispatcher: dispatcher}, nil
 }
 
+type cancelCloser struct {
+	cancel context.CancelFunc
+}
+
+func (c cancelCloser) Close() error {
+	c.cancel()
+	return nil
+}
+
 // Dispatch implements dns.RouteDispatcher.
 // It creates a TCP connection to addr through xray-core's routing engine.
 // The proxyTag is used to set the inbound tag on the context, which xray's
 // routing rules use to determine the outbound (like xray-core's DNS module).
 func (a *xrayDispatcherAdapter) Dispatch(ctx context.Context, network, addr, proxyTag string) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// Parse the destination address.
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -62,10 +75,13 @@ func (a *xrayDispatcherAdapter) Dispatch(ctx context.Context, network, addr, pro
 		dest = xnet.TCPDestination(xnet.ParseAddress(host), xnet.Port(port))
 	}
 
-	// Set the inbound tag on the context so xray's routing engine
-	// selects the appropriate outbound (like xray-core's DNS module).
-	// For "direct", no special tag is needed (uses default routing).
-	dnsCtx := ctx
+	// Xray's outbound handler binds the entire stream lifetime to the context
+	// passed into Dispatch, unlike net.Dialer.DialContext where ctx bounds only
+	// the dial handshake. Detach from the caller's per-query timeout so pooled
+	// TCP, DoT, and DoH keep-alive connections survive across queries, and
+	// cancel the stream context explicitly when the returned net.Conn closes.
+	connCtx, connCancel := context.WithCancel(context.WithoutCancel(ctx))
+	dnsCtx := connCtx
 	if proxyTag != "" && proxyTag != "direct" {
 		dnsCtx = session.ContextWithInbound(dnsCtx, &session.Inbound{Tag: proxyTag})
 	}
@@ -78,6 +94,7 @@ func (a *xrayDispatcherAdapter) Dispatch(ctx context.Context, network, addr, pro
 	// Dispatch through xray-core's routing engine.
 	link, err := a.dispatcher.Dispatch(dnsCtx, dest)
 	if err != nil {
+		connCancel()
 		return nil, fmt.Errorf("xray dispatch: %w", err)
 	}
 
@@ -85,5 +102,6 @@ func (a *xrayDispatcherAdapter) Dispatch(ctx context.Context, network, addr, pro
 	return cnc.NewConnection(
 		cnc.ConnectionInputMulti(link.Writer),
 		cnc.ConnectionOutputMulti(link.Reader),
+		cnc.ConnectionOnClose(cancelCloser{cancel: connCancel}),
 	), nil
 }

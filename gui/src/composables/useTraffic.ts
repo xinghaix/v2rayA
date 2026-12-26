@@ -15,10 +15,16 @@ export function createTraffic() {
 
   // oldest first, padded with zeros to the window so the chart is a flat
   // line before the first frame and keeps one time scale as frames come in
-  const ordered = (samples: number[]) => [
-    ...new Array<number>(capacity - samples.length).fill(0),
-    ...samples.map((_, i) => samples[(next + i) % samples.length]),
-  ];
+  const ordered = (samples: number[]) => {
+    const out = new Array<number>(capacity);
+    const pad = capacity - samples.length;
+    for (let i = 0; i < pad; i++) out[i] = 0;
+    const len = samples.length;
+    for (let i = 0; i < len; i++) {
+      out[pad + i] = samples[(next + i) % len];
+    }
+    return out;
+  };
   const upSeries = computed(() => ordered(upSamples.value));
   const downSeries = computed(() => ordered(downSamples.value));
 

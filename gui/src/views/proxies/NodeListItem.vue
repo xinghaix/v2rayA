@@ -108,6 +108,8 @@ const compact = computed(() => width.value < 600);
 <style scoped>
 .node-list-item {
   min-height: 64px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 .node-list-item__append {
   flex-shrink: 0;

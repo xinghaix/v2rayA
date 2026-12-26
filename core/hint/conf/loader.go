@@ -319,36 +319,23 @@ func buildCustomSenderSettings(streamSettings json.RawMessage) (*serial.TypedMes
 		return serial.ToTypedMessage(&xray_proxyman.SenderConfig{}), nil
 	}
 
-	type outboundJSON struct {
-		Protocol       string          `json:"protocol"`
-		Tag            string          `json:"tag"`
-		StreamSettings json.RawMessage `json:"streamSettings"`
+	var sc xray_conf.StreamConfig
+	if err := json.Unmarshal(streamSettings, &sc); err != nil {
+		return nil, err
 	}
-	raw, err := json.Marshal(struct {
-		Outbounds []outboundJSON `json:"outbounds"`
-	}{
-		Outbounds: []outboundJSON{{
-			Protocol:       "freedom",
-			Tag:            "v2raya-native-sender",
-			StreamSettings: streamSettings,
-		}},
-	})
+	detour := xray_conf.OutboundDetourConfig{
+		Protocol:      "freedom",
+		Tag:           "v2raya-native-sender",
+		StreamSetting: &sc,
+	}
+	built, err := detour.Build()
 	if err != nil {
 		return nil, err
 	}
-
-	config, err := conf_serial.DecodeJSONConfig(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	coreConfig, err := config.Build()
-	if err != nil {
-		return nil, err
-	}
-	if len(coreConfig.Outbound) != 1 || coreConfig.Outbound[0].SenderSettings == nil {
+	if built == nil || built.SenderSettings == nil {
 		return nil, errors.New("failed to build sender settings")
 	}
-	return coreConfig.Outbound[0].SenderSettings, nil
+	return built.SenderSettings, nil
 }
 
 // injectMultiObservatory appends the multiobservatory.Config TypedMessage to coreConfig.App.
@@ -637,18 +624,6 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		}
 	}
 
-	directRuleTags := make(map[string]bool)
-	if cf.RouterConfig != nil {
-		for _, rawRule := range cf.RouterConfig.RuleList {
-			var probe struct {
-				OutboundTag string `json:"outboundTag"`
-			}
-			if json.Unmarshal(rawRule, &probe) == nil && probe.OutboundTag != "" {
-				directRuleTags[probe.OutboundTag] = true
-			}
-		}
-	}
-
 	var customOutbounds []customOutboundJSON
 	if custom != nil {
 		customOutbounds = custom.outbounds
@@ -715,6 +690,18 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 	dropped := make(map[string]bool)
 	obsPrune := make(map[string]bool)
 	if len(failedErr) > 0 {
+		directRuleTags := make(map[string]bool)
+		if cf.RouterConfig != nil {
+			for _, rawRule := range cf.RouterConfig.RuleList {
+				var probe struct {
+					OutboundTag string `json:"outboundTag"`
+				}
+				if json.Unmarshal(rawRule, &probe) == nil && probe.OutboundTag != "" {
+					directRuleTags[probe.OutboundTag] = true
+				}
+			}
+		}
+
 		survivingTags := make([]string, 0, len(entries))
 		survivingDeps := make(map[string]bool)
 		failedDependents := make(map[string][]string)
@@ -750,22 +737,24 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		if cf.RouterConfig != nil {
 			balancers = cf.RouterConfig.Balancers
 		}
+		balancerHasSurvivor := make([]bool, len(balancers))
+		for bi, b := range balancers {
+			for _, st := range survivingTags {
+				if matchesAnySelector(st, b.Selectors) {
+					balancerHasSurvivor[bi] = true
+					break
+				}
+			}
+		}
 
 		balancerSafe := func(tag string) bool {
 			matchedAny := false
-			for _, b := range balancers {
+			for bi, b := range balancers {
 				if !matchesAnySelector(tag, b.Selectors) {
 					continue
 				}
 				matchedAny = true
-				hasSurvivor := false
-				for _, st := range survivingTags {
-					if matchesAnySelector(st, b.Selectors) {
-						hasSurvivor = true
-						break
-					}
-				}
-				if !hasSurvivor {
+				if !balancerHasSurvivor[bi] {
 					return false
 				}
 			}

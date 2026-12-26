@@ -800,6 +800,21 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 	if !certPinIsRunningFn() {
 		return
 	}
+	hasDead := false
+	for i := range statuses {
+		if statuses[i].Which != nil && !statuses[i].Alive && statuses[i].LastTryTime > 0 {
+			hasDead = true
+			break
+		}
+	}
+	if !hasDead {
+		m.mu.Lock()
+		hasTrackedStates := len(m.states) > 0
+		m.mu.Unlock()
+		if !hasTrackedStates {
+			return
+		}
+	}
 	ConfigurationMu.Lock()
 	setting := configure.GetSettingNotNil()
 	loc := configure.NewLocator()
@@ -928,19 +943,29 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 
 	now := certPinNow()
 	ConfigurationMu.Lock()
-	setting := configure.GetSettingNotNil()
 	css := configure.GetConnectedServers()
 	if css == nil || css.Len() == 0 {
 		ConfigurationMu.Unlock()
 		return
 	}
-	loc := configure.NewLocator()
-	subs := loc.Subscriptions()
-
 	groupCounts := make(map[string]int)
 	for _, w := range css.Get() {
 		groupCounts[w.Outbound]++
 	}
+	hasSingleNodeGroup := false
+	for _, c := range groupCounts {
+		if c == 1 {
+			hasSingleNodeGroup = true
+			break
+		}
+	}
+	if !hasSingleNodeGroup {
+		ConfigurationMu.Unlock()
+		return
+	}
+	setting := configure.GetSettingNotNil()
+	loc := configure.NewLocator()
+	subs := loc.Subscriptions()
 	observatoryKeys := make(map[string]struct{})
 	var rawCandidates []singleCandidate
 	for _, w := range css.Get() {

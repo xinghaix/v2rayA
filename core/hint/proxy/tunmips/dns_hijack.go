@@ -3,6 +3,7 @@ package tunmips
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	stdnet "net"
 	"net/netip"
@@ -79,8 +80,11 @@ func (h *dnsHijack) matches(dest netip.AddrPort) bool {
 	if addr.IsLoopback() {
 		return false
 	}
-	if time.Since(time.Unix(0, h.localAt.Load())) > dnsLocalRefresh {
-		h.refreshLocal()
+	now := time.Now().UnixNano()
+	if prev := h.localAt.Load(); now-prev > int64(dnsLocalRefresh) {
+		if h.localAt.CompareAndSwap(prev, now) {
+			h.refreshLocal()
+		}
 	}
 	_, local := (*h.local.Load())[addr]
 	return !local
@@ -165,6 +169,44 @@ func (h *dnsHijack) handleUDP(flow Flow, payload []byte, reply replyFunc) {
 // truncates at the advertised size carries TC and the client retries over
 // TCP. Queries without EDNS, or within the cap, pass through untouched.
 func clampUDPSize(payload []byte) []byte {
+	if len(payload) < 12 {
+		return payload
+	}
+	arCount := binary.BigEndian.Uint16(payload[10:12])
+	if arCount == 0 {
+		return payload
+	}
+	// Fast path for standard 1-question EDNS0 queries: walk past QNAME + QTYPE + QCLASS
+	// and inspect the OPT pseudo-RR's UDP payload size field (CLASS at offset +3..+5)
+	// before paying for a full dns.Msg.Unpack.
+	if arCount == 1 &&
+		binary.BigEndian.Uint16(payload[4:6]) == 1 &&
+		binary.BigEndian.Uint16(payload[6:8]) == 0 &&
+		binary.BigEndian.Uint16(payload[8:10]) == 0 {
+		off := 12
+		validName := false
+		for off < len(payload) {
+			labelLen := int(payload[off])
+			off++
+			if labelLen == 0 {
+				validName = true
+				break
+			}
+			if labelLen&0xc0 != 0 || off+labelLen > len(payload) {
+				break
+			}
+			off += labelLen
+		}
+		if validName && off+4+11 <= len(payload) {
+			off += 4 // skip QTYPE + QCLASS
+			if payload[off] == 0 && binary.BigEndian.Uint16(payload[off+1:off+3]) == dns.TypeOPT {
+				if binary.BigEndian.Uint16(payload[off+3:off+5]) <= dnsMaxMessage {
+					return payload
+				}
+			}
+		}
+	}
+
 	msg := new(dns.Msg)
 	if err := msg.Unpack(payload); err != nil {
 		return payload

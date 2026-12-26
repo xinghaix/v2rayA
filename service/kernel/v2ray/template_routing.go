@@ -226,11 +226,15 @@ func (t *Template) setRulePortRouting() error {
 	// because "The Same as the Rule Port" may need them
 	return t.AppendRoutingRuleByMode(t.Setting.RulePortMode, []string{"rule-http", "rule-socks"})
 }
+var routingAHardcodeRegexp = regexp.MustCompile(`\$\$.+?\$\$`)
+
 func parseRoutingA(t *Template, routingInboundTags []string) error {
 	lines := strings.Split(configure.GetRoutingA(), "\n")
-	hardcodeReplacement := regexp.MustCompile(`\$\$.+?\$\$`)
 	for i := range lines {
-		hardcodes := hardcodeReplacement.FindAllString(lines[i], -1)
+		if !strings.Contains(lines[i], "$$") {
+			continue
+		}
+		hardcodes := routingAHardcodeRegexp.FindAllString(lines[i], -1)
 		for _, hardcode := range hardcodes {
 			env := strings.TrimSuffix(strings.TrimPrefix(hardcode, "$$"), "$$")
 			val, ok := os.LookupEnv(env)

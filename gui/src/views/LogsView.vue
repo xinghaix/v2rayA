@@ -9,7 +9,7 @@ import { mdiMagnify, mdiTrayArrowDown } from "@mdi/js";
 import hljs from "highlight.js/lib/core";
 import accesslog from "highlight.js/lib/languages/accesslog";
 import { focusInput, useHotkeys } from "@/composables";
-import { useLogStream } from "@/composables/useLogStream";
+import { useLogStream, type LogLine } from "@/composables/useLogStream";
 
 defineOptions({ name: "LogsView" });
 hljs.registerLanguage("accesslog", accesslog);
@@ -39,13 +39,17 @@ const scroller = ref<{
 } | null>(null);
 
 const shown = computed(() => {
-  let list = lines.value;
-  if (level.value !== "all") list = list.filter((l) => l.level === level.value);
-  if (source.value !== "all")
-    list = list.filter((l) => l.source === source.value);
+  const list = lines.value;
+  const wantLevel = level.value !== "all" ? level.value : "";
+  const wantSource = source.value !== "all" ? source.value : "";
   const search = query.value.trim().toLowerCase();
-  if (search) list = list.filter((l) => l.text.toLowerCase().includes(search));
-  return list;
+  if (!wantLevel && !wantSource && !search) return list;
+  return list.filter(
+    (l) =>
+      (!wantLevel || l.level === wantLevel) &&
+      (!wantSource || l.source === wantSource) &&
+      (!search || l.lower.includes(search)),
+  );
 });
 const sourceItems = computed(() => [
   { value: "all", title: t("log.sources.all") },
@@ -56,8 +60,17 @@ const intervalItems = intervals.map((n) => ({
   title: `${n} ${t("log.seconds")}`,
 }));
 
-const highlight = (text: string) =>
-  hljs.highlight(text, { language: "accesslog", ignoreIllegals: true }).value;
+const highlightCache = new WeakMap<LogLine, { text: string; html: string }>();
+function highlightLine(item: LogLine): string {
+  const cached = highlightCache.get(item);
+  if (cached && cached.text === item.text) return cached.html;
+  const html = hljs.highlight(item.text, {
+    language: "accesslog",
+    ignoreIllegals: true,
+  }).value;
+  highlightCache.set(item, { text: item.text, html });
+  return html;
+}
 
 watch(follow, (v) => localStorage.setItem("log.follow", String(v)));
 watch(
@@ -205,7 +218,7 @@ defineExpose({ sync: () => stream.fetch() });
             <!-- eslint-disable vue/no-v-html -- highlight.js escapes the line before marking it up -->
             <span
               class="logs__text language-accesslog"
-              v-html="highlight(item.text)"
+              v-html="highlightLine(item)"
             />
             <!-- eslint-enable vue/no-v-html -->
           </div>

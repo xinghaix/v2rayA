@@ -510,6 +510,22 @@ export default {
     rule: "규칙 {n}",
     resetDefault: "기본값으로 재설정",
     errNoRules: "DNS 서버가 있는 규칙이 하나 이상 필요합니다",
+    addBackupServer: "백업 서버 추가",
+    removeServer: "서버 제거",
+    moveServerUp: "서버 위로 이동",
+    moveServerDown: "서버 아래로 이동",
+    moveRuleUp: "규칙 위로 이동",
+    moveRuleDown: "규칙 아래로 이동",
+    primary: "기본",
+    backup: "백업 {n}",
+    policy: "질의 전략",
+    policyFallback: "기본 / 백업 (장애 조치)",
+    policyParallel: "병렬 경합",
+    policyFallbackHelp:
+      "위에서 아래 순서대로 서버에 질의합니다. 실패 시 다음 서버로 전환하며, 연속 실패한 서버는 잠시 대기 후 다시 시도합니다.",
+    policyParallelHelp:
+      "규칙의 모든 서버에 동시에 질의해 가장 먼저 도착한 유효한 응답을 반환하고 느린 요청은 취소합니다.",
+    maxServersHint: "규칙당 최대 {n}개 서버",
   },
   configureServer: {
     required: "필수",

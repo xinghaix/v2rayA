@@ -52,6 +52,8 @@ The mode decides two separate things — whether the module runs, and whether th
 
 The rules say which upstream answers which domains, and whether the query goes out directly. The defaults send private names to `127.0.0.1:53` (`localhost`, which needs a resolver listening there), `geosite:cn` to `223.5.5.5` directly, and everything else to `1.0.0.1` through the proxy. An outbound of `direct` queries directly; any other value sends the query through the local SOCKS inbound, so it is routed like SOCKS traffic. The rule with an empty domain list answers every domain no other rule names. An upstream is an address (`8.8.8.8`, `dns.google`), `tcp://host`, `tls://host` for DNS over TLS or `https://host/dns-query` for DNS over HTTPS; DNS over QUIC is not supported and is refused on save.
 
+Each rule can list up to five DNS servers (for example multiple DoH or DoT endpoints), and both rules and servers can be reordered to control priority. With two or more servers, **Primary / Backup (Failover)** (default) queries them in order from top to bottom, fails over to the next server on network errors or `SERVFAIL`/`REFUSED`, and briefly cools down repeatedly failing servers before retrying them; **Parallel Race** queries all servers concurrently and returns the first valid answer while cancelling slower requests. Multiple catch-all rules (empty domain list) likewise fall back in rule order.
+
 `Off` hides the rules and keeps them: nothing would read them, and dropping them would make switching the mode back on a different configuration.
 
 Saving writes the rules and the mode as two requests, and the dialog reports which of them the service accepted. A refusal after the rules were stored is named as such, so the retry sends only what is still missing.

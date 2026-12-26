@@ -5,7 +5,14 @@ import type { Setting } from "@/api/types";
 const api = vi.hoisted(() => ({ putDnsRules: vi.fn(), putSetting: vi.fn() }));
 vi.mock("@/api", () => api);
 
-import { resolveDnsMode, saveDnsSettings } from "./dnsModel";
+import {
+  cloneDnsRules,
+  dnsRulesPayload,
+  moveItem,
+  normalizeDnsRules,
+  resolveDnsMode,
+  saveDnsSettings,
+} from "./dnsModel";
 
 const setting = (fields: Partial<Setting>) => fields as Setting;
 
@@ -33,6 +40,108 @@ describe("the mode a service stores", () => {
     expect(resolveDnsMode(setting({ dnsMode: "hijackk" as never }))).toBe(
       "off",
     );
+  });
+});
+
+describe("ordered multi-upstream rules", () => {
+  test("normalizes multi-upstream rules while preserving single-server legacy shape", () => {
+    const normalized = normalizeDnsRules([
+      {
+        server: "https://dns.google/dns-query",
+        upstreams: [
+          " https://dns.google/dns-query ",
+          "https://cloudflare-dns.com/dns-query",
+          "https://dns.google/dns-query",
+        ],
+        policy: "parallel",
+        domains: "geosite:google",
+        outbound: "proxy",
+      },
+      {
+        server: "223.5.5.5",
+        upstream: "223.5.5.5",
+        policy: "single",
+        domains: "geosite:cn",
+        outbound: "direct",
+      },
+      {
+        upstream: "https://doh1.example/dns-query\nhttps://doh2.example/dns-query",
+        domains: "",
+        outbound: "proxy",
+      },
+    ]);
+
+    expect(normalized).toEqual([
+      {
+        server: "https://dns.google/dns-query",
+        upstreams: [
+          "https://dns.google/dns-query",
+          "https://cloudflare-dns.com/dns-query",
+        ],
+        policy: "parallel",
+        domains: "geosite:google",
+        outbound: "proxy",
+      },
+      {
+        server: "223.5.5.5",
+        domains: "geosite:cn",
+        outbound: "direct",
+      },
+      {
+        server: "https://doh1.example/dns-query",
+        upstreams: [
+          "https://doh1.example/dns-query",
+          "https://doh2.example/dns-query",
+        ],
+        policy: "fallback",
+        domains: "",
+        outbound: "proxy",
+      },
+    ]);
+  });
+
+  test("deep-clones upstreams arrays and serializes ordered payload cleanly", () => {
+    const original = [
+      {
+        server: "https://a.example/dns-query",
+        upstreams: [
+          "https://a.example/dns-query",
+          "   ",
+          "https://b.example/dns-query",
+        ],
+        policy: "fallback",
+        domains: "",
+        outbound: "proxy",
+      },
+      {
+        server: "1.1.1.1",
+        upstreams: ["1.1.1.1", ""],
+        policy: "fallback",
+        domains: "geosite:cn",
+        outbound: "direct",
+      },
+    ];
+    const cloned = cloneDnsRules(original);
+    expect(moveItem(cloned[0].upstreams!, 2, 0)).toBe(true);
+    expect(original[0].upstreams?.[0]).toBe("https://a.example/dns-query");
+
+    expect(dnsRulesPayload(cloned)).toEqual([
+      {
+        server: "https://b.example/dns-query",
+        upstreams: [
+          "https://b.example/dns-query",
+          "https://a.example/dns-query",
+        ],
+        policy: "fallback",
+        domains: "",
+        outbound: "proxy",
+      },
+      {
+        server: "1.1.1.1",
+        domains: "geosite:cn",
+        outbound: "direct",
+      },
+    ]);
   });
 });
 

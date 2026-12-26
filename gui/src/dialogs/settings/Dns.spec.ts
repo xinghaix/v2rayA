@@ -336,4 +336,128 @@ describe("the DNS settings dialog", () => {
     expect(api.putSetting).not.toHaveBeenCalled();
     expect(w.emitted("close")).toEqual([[]]);
   });
+
+  test("adds backup DoH servers, reorders primary/backup, and saves ordered policy", async () => {
+    const w = mountWithApp(Dns);
+    await flushPromises();
+
+    // Add a backup server to rule 1
+    await w
+      .findAll("button")
+      .filter((b) => b.text() === en.dns.addBackupServer)[0]
+      .trigger("click");
+    await flushPromises();
+
+    expect(w.text()).toContain(en.dns.primary);
+    expect(w.text()).toContain(en.dns.backup.replace("{n}", "1"));
+    expect(w.text()).toContain(en.dns.policyFallbackHelp);
+
+    await servers(w)[1].setValue("https://cloudflare-dns.com/dns-query");
+    await flushPromises();
+
+    // Promote Backup 1 to Primary via Move server up
+    const moveUpButtons = w.findAll(
+      `button[aria-label="${en.dns.moveServerUp}"]`,
+    );
+    expect(moveUpButtons[0].attributes("disabled")).toBeDefined();
+    expect(moveUpButtons[1].attributes("disabled")).toBeUndefined();
+    await moveUpButtons[1].trigger("click");
+    await flushPromises();
+
+    expect(servers(w)[0].element.value).toBe(
+      "https://cloudflare-dns.com/dns-query",
+    );
+    expect(servers(w)[1].element.value).toBe("https://dns.example/dns-query");
+
+    // Switch strategy to parallel and verify role badges update
+    const policySelect = w
+      .findAllComponents({ name: "VSelect" })
+      .find((s) => s.props("label") === en.dns.policy)!;
+    policySelect.vm.$emit("update:modelValue", "parallel");
+    await flushPromises();
+    expect(w.text()).toContain(en.dns.policyParallelHelp);
+    expect(w.text()).toContain("#1");
+    expect(w.text()).toContain("#2");
+
+    await w.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(api.putDnsRules).toHaveBeenCalledExactlyOnceWith([
+      {
+        server: "https://cloudflare-dns.com/dns-query",
+        upstreams: [
+          "https://cloudflare-dns.com/dns-query",
+          "https://dns.example/dns-query",
+        ],
+        policy: "parallel",
+        domains: "geosite:cn\ndomain:example.com",
+        outbound: "regional",
+      },
+      stored[1],
+    ]);
+  });
+
+  test("reorders rules and removes backup server cleanly back to single-server payload", async () => {
+    api.getDnsRules.mockResolvedValue({
+      rules: [
+        {
+          server: "https://a.example/dns-query",
+          upstreams: [
+            "https://a.example/dns-query",
+            "https://b.example/dns-query",
+          ],
+          policy: "fallback",
+          domains: "geosite:google",
+          outbound: "proxy",
+        },
+        { server: "223.5.5.5", domains: "geosite:cn", outbound: "direct" },
+      ],
+    });
+    const w = mountWithApp(Dns);
+    await flushPromises();
+
+    // Remove the first server from rule 1 -> collapses to single server "https://b.example/dns-query"
+    await w
+      .findAll(`button[aria-label="${en.dns.removeServer}"]`)[0]
+      .trigger("click");
+    await flushPromises();
+    expect(w.text()).not.toContain(en.dns.policyFallbackHelp);
+
+    // Move rule 2 above rule 1
+    const moveRuleUpButtons = w.findAll(
+      `button[aria-label="${en.dns.moveRuleUp}"]`,
+    );
+    expect(moveRuleUpButtons[0].attributes("disabled")).toBeDefined();
+    await moveRuleUpButtons[1].trigger("click");
+    await flushPromises();
+
+    await w.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(api.putDnsRules).toHaveBeenCalledExactlyOnceWith([
+      { server: "223.5.5.5", domains: "geosite:cn", outbound: "direct" },
+      {
+        server: "https://b.example/dns-query",
+        domains: "geosite:google",
+        outbound: "proxy",
+      },
+    ]);
+  });
+
+  test("caps servers per rule at 5 and shows hint", async () => {
+    const w = mountWithApp(Dns);
+    await flushPromises();
+
+    const addBtn = () =>
+      w
+        .findAll("button")
+        .filter((b) => b.text() === en.dns.addBackupServer)[0];
+
+    for (let i = 0; i < 4; i++) {
+      await addBtn().trigger("click");
+      await flushPromises();
+    }
+    expect(addBtn().attributes("disabled")).toBeDefined();
+    expect(w.text()).toContain(en.dns.maxServersHint.replace("{n}", "5"));
+  });
 });

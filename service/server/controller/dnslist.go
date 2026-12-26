@@ -32,26 +32,44 @@ func PutDnsRules(ctx *gin.Context) {
 		return
 	}
 	for i, rule := range rules {
-		// 检查上游地址：优先使用 Upstream 字段，回退到 Server
-		upstream := rule.Upstream
-		if upstream == "" {
-			upstream = rule.Server
-		}
-		if upstream == "" {
+		ordered := rule.OrderedUpstreams()
+		if len(ordered) == 0 {
 			common.ResponseError(ctx, logError(fmt.Errorf("DNS rule %d has no upstream server", i+1)))
 			return
 		}
-		if err := v2ray.CheckDnsUpstream(upstream); err != nil {
+		if len(ordered) > configure.MaxDnsUpstreamsPerRule {
+			common.ResponseError(ctx, badRequest("DNS rules", fmt.Errorf("DNS rule %d exceeds the maximum of %d upstream servers", i+1, configure.MaxDnsUpstreamsPerRule)))
+			return
+		}
+		for j, upstream := range ordered {
+			if err := v2ray.CheckDnsUpstream(upstream); err != nil {
+				if len(ordered) > 1 {
+					common.ResponseError(ctx, badRequest("DNS rules", fmt.Errorf("DNS rule %d server %d: %w", i+1, j+1, err)))
+				} else {
+					common.ResponseError(ctx, badRequest("DNS rules", fmt.Errorf("DNS rule %d: %w", i+1, err)))
+				}
+				return
+			}
+		}
+		if err := configure.ValidateDnsPolicy(rule.Policy); err != nil {
 			common.ResponseError(ctx, badRequest("DNS rules", fmt.Errorf("DNS rule %d: %w", i+1, err)))
 			return
 		}
-		// 同步新旧字段：确保 Server 和 Upstream 至少有一个有值
-		if rule.Server == "" && rule.Upstream != "" {
-			rule.Server = rule.Upstream
+		// 同步新旧字段：多上游保留有序 Upstreams 且首项作为主 Server/Upstream
+		if len(ordered) > 1 {
+			rule.Upstreams = ordered
+			rule.Server = ordered[0]
+			rule.Upstream = ordered[0]
+		} else {
+			rule.Upstreams = nil
+			if rule.Server == "" && rule.Upstream != "" {
+				rule.Server = rule.Upstream
+			}
+			if rule.Upstream == "" && rule.Server != "" {
+				rule.Upstream = rule.Server
+			}
 		}
-		if rule.Upstream == "" && rule.Server != "" {
-			rule.Upstream = rule.Server
-		}
+		rule.Policy = configure.NormalizeDnsPolicy(rule.Policy, len(ordered))
 		// 同步 Domain 和 Domains
 		if rule.Domains == "" && rule.Domain != "" {
 			rule.Domains = rule.Domain

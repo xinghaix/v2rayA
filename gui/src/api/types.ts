@@ -229,8 +229,12 @@ export interface CustomInbound {
   password: string;
 }
 
+export type DnsPolicy = "single" | "fallback" | "parallel";
+
 export interface DnsRule {
   server: string;
+  upstreams?: string[];
+  policy?: DnsPolicy | string;
   domains: string;
   outbound: string;
   // matchers the DNS module reads and only the API sets; kept on save

@@ -145,26 +145,25 @@ func directDnsServers() []string {
 		if rule.Outbound != "" && rule.Outbound != "direct" {
 			continue
 		}
-		addr := rule.Upstream
-		if addr == "" {
-			addr = rule.Server
-		}
-		if strings.Contains(addr, "://") {
-			scheme, rest, _ := strings.Cut(addr, "://")
-			if scheme != "udp" && scheme != "tcp" {
+		for _, addr := range rule.OrderedUpstreams() {
+			if strings.Contains(addr, "://") {
+				scheme, rest, _ := strings.Cut(addr, "://")
+				scheme = strings.ToLower(scheme)
+				if scheme != "udp" && scheme != "tcp" {
+					continue
+				}
+				addr = rest
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				host, port = addr, "53"
+			}
+			ip := net.ParseIP(host)
+			if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 				continue
 			}
-			addr = rest
+			out = append(out, net.JoinHostPort(host, port))
 		}
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			host, port = addr, "53"
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
-			continue
-		}
-		out = append(out, net.JoinHostPort(host, port))
 	}
 	return common.Deduplicate(out)
 }
@@ -250,91 +249,20 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	seenUpstream := make(map[upstreamKey]int) // key → index in upstreams list
 	upstreams := cfg["upstreams"].([]map[string]interface{})
 	rulesList := cfg["rules"].([]map[string]interface{})
-	defaultUpstream := ""
+	var defaultUpstreams []string
+	seenDefaultUpstream := make(map[string]struct{})
+	defaultPolicy := ""
+	catchAllCount := 0
 
 	for _, rule := range migrated {
-		upstreamAddr := strings.TrimSpace(rule.Upstream)
-		if upstreamAddr == "" {
-			upstreamAddr = strings.TrimSpace(rule.Server)
-		}
-		if upstreamAddr == "" {
+		rawUpstreams := rule.OrderedUpstreams()
+		if len(rawUpstreams) == 0 {
 			continue
-		}
-
-		// "localhost" 表示本地系统 DNS 解析器，映射为 127.0.0.1
-		if upstreamAddr == "localhost" {
-			upstreamAddr = "127.0.0.1"
-		}
-
-		// 解析协议和地址，确保端口默认值正确
-		proto := "udp"
-		addr := upstreamAddr
-		needDefaultPort := false
-
-		if scheme, rest, found := strings.Cut(upstreamAddr, "://"); found {
-			switch strings.ToLower(scheme) {
-			case "https":
-				proto = "https"
-				// DoH 地址保留完整 URL，端口由 URL 隐含
-				addr = "https://" + rest
-			case "udp":
-				proto = "udp"
-				addr = rest
-				needDefaultPort = true
-			case "tcp":
-				proto = "tcp"
-				addr = rest
-				needDefaultPort = true
-			case "tls":
-				proto = "tcp-tls"
-				addr = rest
-				needDefaultPort = true
-			case "quic":
-				proto = "quic"
-				addr = rest
-				needDefaultPort = true
-			default:
-				addr = upstreamAddr
-				needDefaultPort = true
-			}
-		} else {
-			needDefaultPort = true
-		}
-
-		// 如果地址中没有端口号，根据协议类型补充默认端口
-		if needDefaultPort {
-			if _, _, err := net.SplitHostPort(addr); err != nil {
-				switch proto {
-				case "https":
-					// DoH URL 包含完整地址，不需追加端口
-				case "tcp-tls", "tls":
-					addr = net.JoinHostPort(addr, "853")
-				default:
-					addr = net.JoinHostPort(addr, "53")
-				}
-			}
 		}
 
 		outboundTag := rule.Outbound
 		if outboundTag == "" {
 			outboundTag = "direct"
-		}
-
-		// Only direct upstreams need local bootstrap resolution. Proxied upstreams
-		// pass their hostname to the proxy outbound for remote resolution so local
-		// plaintext DNS cannot poison foreign DoH/DoT domains.
-		if outboundTag == "direct" {
-			bootHost := addr
-			if proto == "https" {
-				if u, err := url.Parse(addr); err == nil {
-					bootHost = u.Hostname()
-				}
-			} else if host, _, err := net.SplitHostPort(addr); err == nil {
-				bootHost = host
-			}
-			if bootHost != "" && net.ParseIP(bootHost) == nil {
-				bootstrapList = append(bootstrapList, bootHost)
-			}
 		}
 
 		// 构建 proxy_map：为每个非直连的出站标签创建 SOCKS5 映射
@@ -344,20 +272,105 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 			}
 		}
 
-		// 上游去重（相同地址+协议+代理标签的上游只创建一个实例）
-		key := upstreamKey{addr: addr, proto: proto, tag: outboundTag}
-		upstreamID := fmt.Sprintf("upstream-%d", len(upstreams))
-		if idx, ok := seenUpstream[key]; ok {
-			upstreamID = fmt.Sprintf("upstream-%d", idx)
-		} else {
-			seenUpstream[key] = len(upstreams)
-			upstreams = append(upstreams, map[string]interface{}{
-				"id":        upstreamID,
-				"addr":      addr,
-				"protocol":  proto,
-				"proxy_tag": outboundTag,
-				"bootstrap": false,
-			})
+		ruleUpstreamIDs := make([]string, 0, len(rawUpstreams))
+		seenInRule := make(map[string]struct{}, len(rawUpstreams))
+
+		for _, upstreamAddr := range rawUpstreams {
+			// "localhost" 表示本地系统 DNS 解析器，映射为 127.0.0.1
+			if upstreamAddr == "localhost" {
+				upstreamAddr = "127.0.0.1"
+			}
+
+			// 解析协议和地址，确保端口默认值正确
+			proto := "udp"
+			addr := upstreamAddr
+			needDefaultPort := false
+
+			if scheme, rest, found := strings.Cut(upstreamAddr, "://"); found {
+				switch strings.ToLower(scheme) {
+				case "https":
+					proto = "https"
+					// DoH 地址保留完整 URL，端口由 URL 隐含
+					addr = "https://" + rest
+				case "udp":
+					proto = "udp"
+					addr = rest
+					needDefaultPort = true
+				case "tcp":
+					proto = "tcp"
+					addr = rest
+					needDefaultPort = true
+				case "tls":
+					proto = "tcp-tls"
+					addr = rest
+					needDefaultPort = true
+				case "quic":
+					proto = "quic"
+					addr = rest
+					needDefaultPort = true
+				default:
+					addr = upstreamAddr
+					needDefaultPort = true
+				}
+			} else {
+				needDefaultPort = true
+			}
+
+			// 如果地址中没有端口号，根据协议类型补充默认端口
+			if needDefaultPort {
+				if _, _, err := net.SplitHostPort(addr); err != nil {
+					switch proto {
+					case "https":
+						// DoH URL 包含完整地址，不需追加端口
+					case "tcp-tls", "tls":
+						addr = net.JoinHostPort(addr, "853")
+					default:
+						addr = net.JoinHostPort(addr, "53")
+					}
+				}
+			}
+
+			// Only direct upstreams need local bootstrap resolution. Proxied upstreams
+			// pass their hostname to the proxy outbound for remote resolution so local
+			// plaintext DNS cannot poison foreign DoH/DoT domains.
+			if outboundTag == "direct" {
+				bootHost := addr
+				if proto == "https" {
+					if u, err := url.Parse(addr); err == nil {
+						bootHost = u.Hostname()
+					}
+				} else if host, _, err := net.SplitHostPort(addr); err == nil {
+					bootHost = host
+				}
+				if bootHost != "" && net.ParseIP(bootHost) == nil {
+					bootstrapList = append(bootstrapList, bootHost)
+				}
+			}
+
+			// 上游去重（相同地址+协议+代理标签的上游只创建一个实例）
+			key := upstreamKey{addr: addr, proto: proto, tag: outboundTag}
+			upstreamID := fmt.Sprintf("upstream-%d", len(upstreams))
+			if idx, ok := seenUpstream[key]; ok {
+				upstreamID = fmt.Sprintf("upstream-%d", idx)
+			} else {
+				seenUpstream[key] = len(upstreams)
+				upstreams = append(upstreams, map[string]interface{}{
+					"id":        upstreamID,
+					"addr":      addr,
+					"protocol":  proto,
+					"proxy_tag": outboundTag,
+					"bootstrap": false,
+				})
+			}
+
+			if _, dup := seenInRule[upstreamID]; !dup {
+				seenInRule[upstreamID] = struct{}{}
+				ruleUpstreamIDs = append(ruleUpstreamIDs, upstreamID)
+			}
+		}
+
+		if len(ruleUpstreamIDs) == 0 {
+			continue
 		}
 
 		// 解析域名匹配规则
@@ -404,6 +417,8 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 			}
 		}
 
+		policy := configure.NormalizeDnsPolicy(rule.Policy, len(ruleUpstreamIDs))
+
 		// 构建规则配置（仅在有匹配条件时）
 		if len(domains) > 0 || len(suffixes) > 0 || len(clientIPs) > 0 || len(ips) > 0 {
 			ruleID := rule.RuleID
@@ -416,20 +431,18 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 				action = "route"
 			}
 
-			policy := rule.Policy
-			if policy == "" {
-				policy = "single"
-			}
-
 			rc := map[string]interface{}{
 				"id":            ruleID,
-				"upstream":      upstreamID,
+				"upstream":      ruleUpstreamIDs[0],
 				"action":        action,
 				"policy":        policy,
 				"domain":        domains,
 				"domain_suffix": suffixes,
 				"ip":            ips,
 				"client_ip":     clientIPs,
+			}
+			if len(ruleUpstreamIDs) > 1 {
+				rc["upstreams"] = ruleUpstreamIDs
 			}
 
 			// 解析查询类型
@@ -446,7 +459,21 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 
 			rulesList = append(rulesList, rc)
 		} else {
-			defaultUpstream = upstreamID
+			// Catch-all rules preserve exact rule & server order so reordering
+			// them defines primary → backup fallback semantics.
+			catchAllCount++
+			for _, id := range ruleUpstreamIDs {
+				if _, dup := seenDefaultUpstream[id]; dup {
+					continue
+				}
+				seenDefaultUpstream[id] = struct{}{}
+				defaultUpstreams = append(defaultUpstreams, id)
+			}
+			if catchAllCount == 1 {
+				defaultPolicy = policy
+			} else {
+				defaultPolicy = "fallback"
+			}
 		}
 	}
 	// Without a catch-all rule the module keeps its own fallback (the last
@@ -537,7 +564,15 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 
 	cfg["upstreams"] = upstreams
 	cfg["rules"] = rulesList
+	defaultUpstream := ""
+	if len(defaultUpstreams) > 0 {
+		defaultUpstream = defaultUpstreams[0]
+	}
 	cfg["default_upstream"] = defaultUpstream
+	if len(defaultUpstreams) > 1 {
+		cfg["default_upstreams"] = defaultUpstreams
+		cfg["default_policy"] = configure.NormalizeDnsPolicy(defaultPolicy, len(defaultUpstreams))
+	}
 
 	// bootstrap 列表去重
 	bootstrapList = common.Deduplicate(bootstrapList)

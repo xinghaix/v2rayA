@@ -87,3 +87,97 @@ func TestDnsModuleBootstrapExcludesProxiedUpstreams(t *testing.T) {
 		}
 	}
 }
+
+func TestDnsModuleMultiUpstreamOrderedFallbackAndParallel(t *testing.T) {
+	previous := configure.GetDnsRulesNotNil()
+	t.Cleanup(func() { _ = configure.SetDnsRules(previous) })
+
+	rules := []configure.DnsRule{
+		{
+			Server:   "https://dns.alidns.com/dns-query",
+			Upstreams: []string{
+				"https://dns.alidns.com/dns-query",
+				"https://doh.pub/dns-query",
+			},
+			Domains:  "geosite:cn",
+			Outbound: "direct",
+			Policy:   "fallback",
+		},
+		{
+			Server: "https://cloudflare-dns.com/dns-query",
+			Upstreams: []string{
+				"https://cloudflare-dns.com/dns-query",
+				"https://dns.google/dns-query",
+			},
+			Domains:  "",
+			Outbound: "proxy",
+			Policy:   "parallel",
+		},
+	}
+	if err := configure.SetDnsRules(rules); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := baseTemplate(t, dnsModeSetting(configure.DnsModeService))
+	if err := tmpl.setDNS(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg struct {
+		Bootstrap        []string `json:"bootstrap"`
+		DefaultUpstream  string   `json:"default_upstream"`
+		DefaultUpstreams []string `json:"default_upstreams"`
+		DefaultPolicy    string   `json:"default_policy"`
+		Upstreams        []struct {
+			ID       string `json:"id"`
+			Addr     string `json:"addr"`
+			Protocol string `json:"protocol"`
+			ProxyTag string `json:"proxy_tag"`
+		} `json:"upstreams"`
+		Rules []struct {
+			Upstream  string   `json:"upstream"`
+			Upstreams []string `json:"upstreams"`
+			Policy    string   `json:"policy"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(tmpl.DnsModuleConfig, &cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both direct DoH domains must be bootstrapped; neither proxied DoH domain may leak in.
+	wantBootstrap := []string{"dns.alidns.com", "doh.pub"}
+	if !reflect.DeepEqual(cfg.Bootstrap, wantBootstrap) {
+		t.Fatalf("bootstrap = %v, want %v", cfg.Bootstrap, wantBootstrap)
+	}
+
+	if len(cfg.Rules) != 1 {
+		t.Fatalf("expected 1 matched rule, got %d", len(cfg.Rules))
+	}
+	if cfg.Rules[0].Upstream != "upstream-0" || !reflect.DeepEqual(cfg.Rules[0].Upstreams, []string{"upstream-0", "upstream-1"}) || cfg.Rules[0].Policy != "fallback" {
+		t.Fatalf("matched rule = %+v", cfg.Rules[0])
+	}
+
+	if cfg.DefaultUpstream != "upstream-2" || !reflect.DeepEqual(cfg.DefaultUpstreams, []string{"upstream-2", "upstream-3"}) || cfg.DefaultPolicy != "parallel" {
+		t.Fatalf("default catch-all = upstream=%q upstreams=%v policy=%q", cfg.DefaultUpstream, cfg.DefaultUpstreams, cfg.DefaultPolicy)
+	}
+
+	// Multiple separate catch-all rules accumulate in exact rule order with fallback semantics.
+	if err := configure.SetDnsRules([]configure.DnsRule{
+		{Server: "https://dns.google/dns-query", Domains: "", Outbound: "proxy"},
+		{Server: "https://cloudflare-dns.com/dns-query", Domains: "", Outbound: "proxy"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tmpl2 := baseTemplate(t, dnsModeSetting(configure.DnsModeService))
+	if err := tmpl2.setDNS(nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DefaultUpstreams = nil
+	cfg.DefaultPolicy = ""
+	if err := json.Unmarshal(tmpl2.DnsModuleConfig, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DefaultUpstream != "upstream-0" || !reflect.DeepEqual(cfg.DefaultUpstreams, []string{"upstream-0", "upstream-1"}) || cfg.DefaultPolicy != "fallback" {
+		t.Fatalf("multi catch-all = upstream=%q upstreams=%v policy=%q", cfg.DefaultUpstream, cfg.DefaultUpstreams, cfg.DefaultPolicy)
+	}
+}

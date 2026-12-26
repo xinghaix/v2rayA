@@ -304,11 +304,18 @@ func (m *UpstreamManager) dohClient(upstream *UpstreamInstance, dial dialFunc) *
 // exchangeDoH sends msg to an https upstream as RFC 8484 POST and returns
 // the answer. upstream.Addr is the URL.
 func (m *UpstreamManager) exchangeDoH(upstream *UpstreamInstance, msg *dns.Msg, dial dialFunc) (*dns.Msg, time.Duration, error) {
+	return m.exchangeDoHContext(context.Background(), upstream, msg, dial)
+}
+
+func (m *UpstreamManager) exchangeDoHContext(parentCtx context.Context, upstream *UpstreamInstance, msg *dns.Msg, dial dialFunc) (*dns.Msg, time.Duration, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	packed, err := msg.Pack()
 	if err != nil {
 		return nil, 0, fmt.Errorf("dns pack: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream.Addr, bytes.NewReader(packed))
 	if err != nil {

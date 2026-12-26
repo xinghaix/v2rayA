@@ -10,13 +10,21 @@ func MigrateDnsRules(oldRules []DnsRule) []DnsRule {
 	for i, rule := range oldRules {
 		migrated[i] = rule
 
-		// 如果旧字段 Server 有值而新字段 Upstream 为空，则填充
-		if migrated[i].Upstream == "" && migrated[i].Server != "" {
-			migrated[i].Upstream = migrated[i].Server
-		}
-		// 如果新字段 Upstream 有值而旧字段 Server 为空，则同步
-		if migrated[i].Server == "" && migrated[i].Upstream != "" {
-			migrated[i].Server = migrated[i].Upstream
+		ordered := migrated[i].OrderedUpstreams()
+		if len(ordered) > 1 {
+			migrated[i].Upstreams = ordered
+			migrated[i].Server = ordered[0]
+			migrated[i].Upstream = ordered[0]
+		} else {
+			migrated[i].Upstreams = nil
+			// 如果旧字段 Server 有值而新字段 Upstream 为空，则填充
+			if migrated[i].Upstream == "" && migrated[i].Server != "" {
+				migrated[i].Upstream = migrated[i].Server
+			}
+			// 如果新字段 Upstream 有值而旧字段 Server 为空，则同步
+			if migrated[i].Server == "" && migrated[i].Upstream != "" {
+				migrated[i].Server = migrated[i].Upstream
+			}
 		}
 
 		// 如果旧字段 Domains 有值而新字段 Domain 为空，则填充
@@ -33,10 +41,8 @@ func MigrateDnsRules(oldRules []DnsRule) []DnsRule {
 			migrated[i].Action = "route"
 		}
 
-		// 设置 Policy 默认值
-		if migrated[i].Policy == "" {
-			migrated[i].Policy = "single"
-		}
+		// 设置 Policy 默认值（单上游固定 single，多上游默认 fallback 并保留显式 parallel）
+		migrated[i].Policy = NormalizeDnsPolicy(migrated[i].Policy, len(ordered))
 
 		// 设置 Outbound 默认值（仅当完全为空时）
 		if migrated[i].Outbound == "" {

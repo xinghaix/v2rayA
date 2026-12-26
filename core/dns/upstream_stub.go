@@ -72,22 +72,57 @@ func (m *UpstreamManager) getDispatcher() RouteDispatcher {
 	return d
 }
 
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if ctx == nil {
+		time.Sleep(d)
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func deadlineFromContext(ctx context.Context, maxTimeout time.Duration) time.Time {
+	dl := time.Now().Add(maxTimeout)
+	if ctx != nil {
+		if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
+			return ctxDL
+		}
+	}
+	return dl
+}
+
 // writeReadStreamDNS writes a length-prefixed DNS message over conn and reads
-// back the matching response. If the response ID does not match msgID, the
-// stream is considered desynchronized and an error is returned so the caller
-// closes the connection rather than returning it to the idle pool.
-func writeReadStreamDNS(conn net.Conn, packed []byte, msgID uint16) (*dns.Msg, error) {
+// back the matching response. If the response ID does not match msgID or ctx
+// is cancelled, an error is returned so the caller closes the connection rather
+// than returning it to the idle pool.
+func writeReadStreamDNS(ctx context.Context, conn net.Conn, packed []byte, msgID uint16) (*dns.Msg, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = conn.SetDeadline(time.Now())
+		})
+		defer stopCancel()
+	}
+
 	tcpMsg := make([]byte, 2+len(packed))
 	tcpMsg[0] = byte(len(packed) >> 8)
 	tcpMsg[1] = byte(len(packed))
 	copy(tcpMsg[2:], packed)
 
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	dl := deadlineFromContext(ctx, 5*time.Second)
+	_ = conn.SetDeadline(dl)
 	if _, err := conn.Write(tcpMsg); err != nil {
 		return nil, err
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var lenBuf [2]byte
 	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
 		return nil, err
@@ -120,6 +155,12 @@ func (m *UpstreamManager) exchangePooledStream(
 	msg *dns.Msg,
 	dial dialFunc,
 ) (*dns.Msg, time.Duration, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	if msg.Id == 0 {
 		msg.Id = dns.Id()
 	}
@@ -130,12 +171,15 @@ func (m *UpstreamManager) exchangePooledStream(
 
 	if pooled := upstream.popIdleConn(target); pooled != nil {
 		start := time.Now()
-		resp, err := writeReadStreamDNS(pooled, packed, msg.Id)
-		if err == nil {
+		resp, err := writeReadStreamDNS(ctx, pooled, packed, msg.Id)
+		if err == nil && ctx.Err() == nil {
 			upstream.putIdleConn(target, pooled)
 			return resp, time.Since(start), nil
 		}
 		_ = pooled.Close()
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
+		}
 	}
 
 	start := time.Now()
@@ -154,37 +198,63 @@ func (m *UpstreamManager) exchangePooledStream(
 		}
 	}
 
-	resp, err := writeReadStreamDNS(conn, packed, msg.Id)
+	resp, err := writeReadStreamDNS(ctx, conn, packed, msg.Id)
 	if err != nil {
 		_ = conn.Close()
 		return nil, 0, err
 	}
 	rtt := time.Since(start)
+	if ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, 0, ctx.Err()
+	}
 	upstream.putIdleConn(target, conn)
 	return resp, rtt, nil
 }
 
 func (m *UpstreamManager) Exchange(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
+	return m.ExchangeContext(context.Background(), upstream, query, 2)
+}
+
+// ExchangeContext sends a DNS query honoring ctx cancellation/deadline and at
+// most maxAttempts tries on this single upstream.
+func (m *UpstreamManager) ExchangeContext(ctx context.Context, upstream *UpstreamInstance, query *DnsQuery, maxAttempts int) (*DnsResponse, error) {
 	if upstream == nil {
 		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
 	}
 
 	// Route through proxy if a proxy channel is specified — use dispatcher or SOCKS5.
 	if upstream.ProxyTag != "" && upstream.ProxyTag != "direct" {
 		if d := m.getDispatcher(); d != nil {
-			return m.exchangeViaDispatcher(upstream, query, d)
+			return m.exchangeViaDispatcherContext(ctx, upstream, query, d, maxAttempts)
 		}
-		return m.exchangeViaProxy(upstream, query)
+		return m.exchangeViaProxyContext(ctx, upstream, query, maxAttempts)
 	}
 
-	return m.exchangeDirect(upstream, query)
+	return m.exchangeDirectContext(ctx, upstream, query, maxAttempts)
 }
 
 // exchangeDirect sends a DNS query directly via UDP/TCP/DoT/DoH with SO_MARK=0x80
 // (or egress interface binding on macOS/Windows) set on the socket.
 func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
+	return m.exchangeDirectContext(context.Background(), upstream, query, 2)
+}
+
+func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstream *UpstreamInstance, query *DnsQuery, maxAttempts int) (*DnsResponse, error) {
 	if upstream == nil {
 		return nil, nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
 	}
 
 	msg := new(dns.Msg)
@@ -218,14 +288,21 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 	var rtt time.Duration
 	var err error
 
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctxErr := parentCtx.Err(); ctxErr != nil {
+			err = ctxErr
+			break
+		}
 		if protocol == "https" {
-			resp, rtt, err = m.exchangeDoH(upstream, msg, directDial)
+			resp, rtt, err = m.exchangeDoHContext(parentCtx, upstream, msg, directDial)
 			if err != nil {
-				log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
-					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
-				if attempt == 0 {
-					time.Sleep(100 * time.Millisecond)
+				if parentCtx.Err() == nil {
+					log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
+						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				}
+				if attempt+1 < maxAttempts && !sleepWithContext(parentCtx, 100*time.Millisecond) {
+					err = parentCtx.Err()
+					break
 				}
 				continue
 			}
@@ -234,18 +311,23 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 		if attempt > 0 {
 			log.Printf("[dns upstream] retry %d: %s %s → %s", attempt+1,
 				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
-			time.Sleep(100 * time.Millisecond)
+			if !sleepWithContext(parentCtx, 100*time.Millisecond) {
+				err = parentCtx.Err()
+				break
+			}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		target := upstream.Addr
 		if !upstream.isIPLiteral {
 			resolved, resolveErr := m.resolveDirectTarget(ctx, upstream.Addr)
 			if resolveErr != nil {
 				cancel()
 				err = resolveErr
-				log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
-					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				if parentCtx.Err() == nil {
+					log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
+						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				}
 				continue
 			}
 			target = resolved
@@ -259,12 +341,14 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 		cancel()
 
 		if err != nil {
-			if target != upstream.Addr {
+			if target != upstream.Addr && parentCtx.Err() == nil {
 				failedIP, _, _ := net.SplitHostPort(target)
 				m.invalidateBootstrap(upstream.Addr, failedIP)
 			}
-			log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
-				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+			if parentCtx.Err() == nil {
+				log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
+					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+			}
 			continue
 		}
 
@@ -273,12 +357,14 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 			log.Printf("[dns upstream] truncated response, falling back to TCP: %s %s → %s",
 				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
 
-			tcpCtx, tcpCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			tcpCtx, tcpCancel := context.WithTimeout(parentCtx, 5*time.Second)
 			resp, rtt, err = m.exchangePooledStream(tcpCtx, upstream, target, false, msg, directDial)
 			tcpCancel()
 			if err != nil {
-				log.Printf("[dns upstream] TCP fallback error (attempt %d): %s %s → %s: %v", attempt+1,
-					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				if parentCtx.Err() == nil {
+					log.Printf("[dns upstream] TCP fallback error (attempt %d): %s %s → %s: %v", attempt+1,
+						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
+				}
 				continue
 			}
 		}
@@ -346,8 +432,18 @@ func (m *UpstreamManager) exchangeDirect(upstream *UpstreamInstance, query *DnsQ
 //  4. Reads and parses the response.
 //  5. Falls back to direct connection if no proxy address is available.
 func (m *UpstreamManager) exchangeViaProxy(upstream *UpstreamInstance, query *DnsQuery) (*DnsResponse, error) {
+	return m.exchangeViaProxyContext(context.Background(), upstream, query, 2)
+}
+
+func (m *UpstreamManager) exchangeViaProxyContext(parentCtx context.Context, upstream *UpstreamInstance, query *DnsQuery, maxAttempts int) (*DnsResponse, error) {
 	if upstream == nil {
 		return nil, nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
 	}
 
 	dnsLogf("[dns upstream] exchange via proxy: %s %s → %s (proxyTag=%s)",
@@ -364,7 +460,7 @@ func (m *UpstreamManager) exchangeViaProxy(upstream *UpstreamInstance, query *Dn
 			ProxyTag: "direct",
 			Client:   m.getClientForProtocol(upstream, "tcp"),
 		}
-		return m.Exchange(directUpstream, query)
+		return m.ExchangeContext(parentCtx, directUpstream, query, maxAttempts)
 	}
 
 	// Build DNS query message.
@@ -384,25 +480,33 @@ func (m *UpstreamManager) exchangeViaProxy(upstream *UpstreamInstance, query *Dn
 	}
 
 	// Exchange via SOCKS5 proxy (DNS over TCP).
-	start := time.Now()
-	resp, err := m.exchangeViaSocks5(proxyAddr, upstream.Addr, msg)
-	rtt := time.Since(start)
-
-	if err != nil {
-		log.Printf("[dns upstream] proxy exchange error: %s %s → %s via %s: %v",
-			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, proxyAddr, err)
-
-		// Retry once
-		time.Sleep(100 * time.Millisecond)
-		start = time.Now()
+	var (
+		resp *dns.Msg
+		rtt  time.Duration
+		err  error
+	)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctxErr := parentCtx.Err(); ctxErr != nil {
+			err = ctxErr
+			break
+		}
+		if attempt > 0 && !sleepWithContext(parentCtx, 100*time.Millisecond) {
+			err = parentCtx.Err()
+			break
+		}
+		start := time.Now()
 		resp, err = m.exchangeViaSocks5(proxyAddr, upstream.Addr, msg)
 		rtt = time.Since(start)
-
-		if err != nil {
-			log.Printf("[dns upstream] proxy exchange retry failed: %s %s → %s via %s: %v",
-				dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, proxyAddr, err)
-			return nil, fmt.Errorf("dns upstream: proxy exchange failed: %w", err)
+		if err == nil {
+			break
 		}
+		if parentCtx.Err() == nil {
+			log.Printf("[dns upstream] proxy exchange error (attempt %d): %s %s → %s via %s: %v",
+				attempt+1, dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, proxyAddr, err)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dns upstream: proxy exchange failed: %w", err)
 	}
 
 	if resp == nil {
@@ -689,8 +793,18 @@ func (m *UpstreamManager) ExchangeRaw(upstream *UpstreamInstance, msg *dns.Msg) 
 // This replaces the external SOCKS5 proxy approach with v2raya-core's built-in
 // routing logic, supporting any outbound type (VMESS, VLESS, Trojan, etc.).
 func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, query *DnsQuery, dispatcher RouteDispatcher) (*DnsResponse, error) {
+	return m.exchangeViaDispatcherContext(context.Background(), upstream, query, dispatcher, 2)
+}
+
+func (m *UpstreamManager) exchangeViaDispatcherContext(parentCtx context.Context, upstream *UpstreamInstance, query *DnsQuery, dispatcher RouteDispatcher, maxAttempts int) (*DnsResponse, error) {
 	if upstream == nil || dispatcher == nil {
 		return nil, nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
 	}
 
 	if dnsDebugEnabled {
@@ -719,11 +833,16 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 			rtt  time.Duration
 			err  error
 		)
-		for attempt := 0; attempt < 2; attempt++ {
-			if attempt > 0 {
-				time.Sleep(100 * time.Millisecond)
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			if ctxErr := parentCtx.Err(); ctxErr != nil {
+				err = ctxErr
+				break
 			}
-			resp, rtt, err = m.exchangeDoH(upstream, msg, dialOnce)
+			if attempt > 0 && !sleepWithContext(parentCtx, 100*time.Millisecond) {
+				err = parentCtx.Err()
+				break
+			}
+			resp, rtt, err = m.exchangeDoHContext(parentCtx, upstream, msg, dialOnce)
 			if err == nil {
 				return m.finishDispatched(upstream, query, resp, rtt)
 			}
@@ -741,11 +860,16 @@ func (m *UpstreamManager) exchangeViaDispatcher(upstream *UpstreamInstance, quer
 		rtt     time.Duration
 		err     error
 	)
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 {
-			time.Sleep(100 * time.Millisecond)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if ctxErr := parentCtx.Err(); ctxErr != nil {
+			err = ctxErr
+			break
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if attempt > 0 && !sleepWithContext(parentCtx, 100*time.Millisecond) {
+			err = parentCtx.Err()
+			break
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		dnsResp, rtt, err = m.exchangePooledStream(ctx, upstream, upstream.Addr, isTLS, msg, dial)
 		cancel()
 		if err == nil {

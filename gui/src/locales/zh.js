@@ -498,6 +498,22 @@ export default {
     rule: "规则 {n}",
     resetDefault: "恢复默认",
     errNoRules: "至少一条规则需要填写 DNS 服务器",
+    addBackupServer: "添加备用服务器",
+    removeServer: "移除服务器",
+    moveServerUp: "上移服务器",
+    moveServerDown: "下移服务器",
+    moveRuleUp: "上移规则",
+    moveRuleDown: "下移规则",
+    primary: "主",
+    backup: "备 {n}",
+    policy: "查询策略",
+    policyFallback: "主备顺次（故障切换）",
+    policyParallel: "并发竞速",
+    policyFallbackHelp:
+      "按从上到下的顺序优先查询主服务器，失败或异常时自动切换到下一个备用服务器，并对连续失败的服务器短暂冷却后再恢复探测。",
+    policyParallelHelp:
+      "同时并发请求本规则中的所有服务器，采用最快返回的有效结果并取消较慢的请求。",
+    maxServersHint: "每条规则最多 {n} 个服务器",
   },
   configureServer: {
     required: "必填",

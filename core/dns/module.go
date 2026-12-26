@@ -265,15 +265,16 @@ func (m *DnsModule) Start() error {
 			QueryType:    rc.QueryType,
 			ClientIP:     rc.ClientIP,
 			Upstream:     rc.Upstream,
+			Upstreams:    rc.Upstreams,
 			Action:       rc.Action,
 			Policy:       rc.Policy,
 		}
 	}
 
-	defaultUpstream := selectDefaultUpstream(m.config)
+	defaultUpstreams, defaultPolicy := selectDefaultUpstreams(m.config)
 
 	// Create the Router.
-	router, err := NewRouterWithResolver(rules, m.config.Upstreams, defaultUpstream, m.geositeResolver)
+	router, err := NewRouterWithDefaults(rules, m.config.Upstreams, defaultUpstreams, defaultPolicy, m.geositeResolver)
 	if err != nil {
 		m.cancel()
 		return fmt.Errorf("dns module: failed to create router: %w", err)
@@ -300,8 +301,19 @@ func (m *DnsModule) Start() error {
 }
 
 func selectDefaultUpstream(config *DnsModuleConfig) string {
-	if config.DefaultUpstream != "" {
-		return config.DefaultUpstream
+	ids, _ := selectDefaultUpstreams(config)
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func selectDefaultUpstreams(config *DnsModuleConfig) ([]string, string) {
+	if config == nil {
+		return nil, "single"
+	}
+	if ids := normalizeUpstreamIDs(config.DefaultUpstream, config.DefaultUpstreams); len(ids) > 0 {
+		return ids, normalizeRoutePolicy(config.DefaultPolicy, len(ids))
 	}
 	defaultUpstream := ""
 	for _, u := range config.Upstreams {
@@ -320,7 +332,10 @@ func selectDefaultUpstream(config *DnsModuleConfig) string {
 			defaultUpstream = u.Addr
 		}
 	}
-	return defaultUpstream
+	if defaultUpstream == "" {
+		return nil, "single"
+	}
+	return []string{defaultUpstream}, "single"
 }
 
 // resolveBootstrapEntries resolves a list of direct upstream domains within ctx,

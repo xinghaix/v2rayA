@@ -525,6 +525,22 @@ export default {
     rule: "Regra {n}",
     resetDefault: "Restaurar padrões",
     errNoRules: "Pelo menos uma regra precisa de um servidor DNS",
+    addBackupServer: "Adicionar servidor reserva",
+    removeServer: "Remover servidor",
+    moveServerUp: "Mover servidor para cima",
+    moveServerDown: "Mover servidor para baixo",
+    moveRuleUp: "Mover regra para cima",
+    moveRuleDown: "Mover regra para baixo",
+    primary: "Principal",
+    backup: "Reserva {n}",
+    policy: "Estratégia de consulta",
+    policyFallback: "Principal / Reserva (Failover)",
+    policyParallel: "Disputa paralela",
+    policyFallbackHelp:
+      "Consulta os servidores em ordem, de cima para baixo. Troca para o próximo em caso de falha e coloca servidores com falhas repetidas em pausa temporária antes de tentar novamente.",
+    policyParallelHelp:
+      "Consulta todos os servidores ao mesmo tempo, retorna a primeira resposta válida e cancela as requisições mais lentas.",
+    maxServersHint: "Até {n} servidores por regra",
   },
   configureServer: {
     required: "Obrigatório",

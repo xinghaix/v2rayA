@@ -22,8 +22,9 @@ type DnsHandler struct {
 }
 
 type inflightOutcome struct {
-	resp *DnsResponse
-	rtt  time.Duration
+	resp       *DnsResponse
+	rtt        time.Duration
+	upstreamID string
 }
 
 func cloneOwnedDnsResponse(response *DnsResponse) *DnsResponse {
@@ -58,11 +59,321 @@ func buildSingleflightKey(key CacheKey) string {
 	return b.String()
 }
 
+func isRetryableUpstreamResponse(resp *DnsResponse) bool {
+	if resp == nil {
+		return true
+	}
+	switch resp.Rcode {
+	case dns.RcodeServerFailure, dns.RcodeRefused, dns.RcodeFormatError, dns.RcodeNotImplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveRouteUpstreams(result *RouteResult, module *DnsModule, upstreamMgr *UpstreamManager) []*UpstreamInstance {
+	if upstreamMgr == nil {
+		return nil
+	}
+	ids := result.UpstreamIDs
+	if len(ids) == 0 && result.UpstreamID != "" {
+		ids = []string{result.UpstreamID}
+	}
+
+	var out []*UpstreamInstance
+	if len(ids) > 0 {
+		out = make([]*UpstreamInstance, 0, len(ids))
+		seen := make(map[*UpstreamInstance]struct{}, len(ids))
+		for _, id := range ids {
+			u, ok := upstreamMgr.GetUpstream(id)
+			if !ok || u == nil {
+				log.Printf("[dns] upstream %q not found, skipping", id)
+				continue
+			}
+			if _, dup := seen[u]; dup {
+				continue
+			}
+			seen[u] = struct{}{}
+			out = append(out, u)
+		}
+	}
+
+	if len(out) == 0 && module != nil {
+		for _, u := range module.config.Upstreams {
+			if !u.Bootstrap {
+				inst, _ := upstreamMgr.GetUpstream(u.ID)
+				if inst == nil {
+					inst, _ = upstreamMgr.GetUpstream(u.Addr)
+				}
+				if inst != nil {
+					out = append(out, inst)
+				}
+				break
+			}
+		}
+		if len(out) == 0 && len(module.config.Upstreams) > 0 {
+			u := module.config.Upstreams[0]
+			inst, _ := upstreamMgr.GetUpstream(u.ID)
+			if inst == nil {
+				inst, _ = upstreamMgr.GetUpstream(u.Addr)
+			}
+			if inst != nil {
+				out = append(out, inst)
+			}
+		}
+	}
+	return out
+}
+
+func buildGroupCacheKey(query *DnsQuery, upstreams []*UpstreamInstance, policy string) CacheKey {
+	if len(upstreams) == 1 {
+		return buildCacheKey(query, upstreams[0])
+	}
+	primary := upstreams[0]
+	proxyTag := "direct"
+	if primary != nil && primary.ProxyTag != "" {
+		proxyTag = primary.ProxyTag
+	}
+	var b strings.Builder
+	b.WriteString(policy)
+	b.WriteByte(':')
+	for i, u := range upstreams {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(u.Addr)
+		b.WriteByte('|')
+		if u.ProxyTag != "" {
+			b.WriteString(u.ProxyTag)
+		} else {
+			b.WriteString("direct")
+		}
+	}
+	return CacheKey{
+		UpstreamAddr: b.String(),
+		ProxyTag:     proxyTag,
+		Name:         asciiLower(query.Name),
+		QType:        query.QType,
+	}
+}
+
+func (h *DnsHandler) exchangeUpstreams(
+	ctx context.Context,
+	upstreams []*UpstreamInstance,
+	policy string,
+	query *DnsQuery,
+	upstreamMgr *UpstreamManager,
+	metrics *DnsMetrics,
+) (*DnsResponse, time.Duration, string, error) {
+	if len(upstreams) == 0 || upstreamMgr == nil {
+		return nil, 0, "", nil
+	}
+	if len(upstreams) == 1 {
+		u := upstreams[0]
+		start := time.Now()
+		resp, err := upstreamMgr.ExchangeContext(ctx, u, query, 2)
+		rtt := time.Since(start)
+		if err == nil && !isRetryableUpstreamResponse(resp) {
+			u.recordSuccess()
+		}
+		return resp, rtt, u.ID, err
+	}
+
+	if policy == "parallel" {
+		return h.exchangeParallel(ctx, upstreams, query, upstreamMgr, metrics)
+	}
+	return h.exchangeFallback(ctx, upstreams, query, upstreamMgr, metrics)
+}
+
+func fallbackAttemptTimeout(ctx context.Context, remainingAttempts int) time.Duration {
+	budget := 5 * time.Second
+	if ctx != nil {
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 {
+				budget = rem
+			} else {
+				return 50 * time.Millisecond
+			}
+		}
+	}
+	if remainingAttempts <= 1 {
+		return budget
+	}
+	share := budget / time.Duration(remainingAttempts)
+	const maxNonFinal = 2500 * time.Millisecond
+	if share > maxNonFinal {
+		share = maxNonFinal
+	}
+	if share < 200*time.Millisecond && budget > 200*time.Millisecond {
+		share = 200 * time.Millisecond
+	}
+	return share
+}
+
+func (h *DnsHandler) exchangeFallback(
+	ctx context.Context,
+	upstreams []*UpstreamInstance,
+	query *DnsQuery,
+	upstreamMgr *UpstreamManager,
+	metrics *DnsMetrics,
+) (*DnsResponse, time.Duration, string, error) {
+	now := time.Now()
+	ordered := make([]*UpstreamInstance, 0, len(upstreams))
+	var cooled []*UpstreamInstance
+	for _, u := range upstreams {
+		if u.inCooldown(now) {
+			cooled = append(cooled, u)
+		} else {
+			ordered = append(ordered, u)
+		}
+	}
+	ordered = append(ordered, cooled...)
+
+	var (
+		lastResp       *DnsResponse
+		lastRTT        time.Duration
+		lastUpstreamID string
+		lastErr        error
+	)
+	totalStart := time.Now()
+	for i, u := range ordered {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if lastErr == nil {
+				lastErr = ctxErr
+			}
+			break
+		}
+		attemptTimeout := fallbackAttemptTimeout(ctx, len(ordered)-i)
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		start := time.Now()
+		resp, err := upstreamMgr.ExchangeContext(attemptCtx, u, query, 1)
+		rtt := time.Since(start)
+		cancel()
+
+		if err == nil && !isRetryableUpstreamResponse(resp) {
+			u.recordSuccess()
+			return resp, rtt, u.ID, nil
+		}
+
+		u.recordFailure()
+		if err != nil {
+			lastErr = err
+			lastUpstreamID = u.ID
+			if metrics != nil && i+1 < len(ordered) {
+				metrics.RecordError(u.ID, err)
+			}
+			if dnsDebugEnabled {
+				dnsLogf("[dns] fallback: %s %s failed on %s (%v), trying next upstream",
+					QTypeToString(query.QType), query.Name, u.Addr, err)
+			}
+			continue
+		}
+
+		lastResp = resp
+		lastRTT = rtt
+		lastUpstreamID = u.ID
+		if dnsDebugEnabled {
+			dnsLogf("[dns] fallback: %s %s got rcode=%d from %s, trying next upstream",
+				QTypeToString(query.QType), query.Name, resp.Rcode, u.Addr)
+		}
+	}
+
+	if lastResp != nil {
+		return lastResp, lastRTT, lastUpstreamID, nil
+	}
+	if lastUpstreamID == "" {
+		lastUpstreamID = ordered[0].ID
+	}
+	return nil, time.Since(totalStart), lastUpstreamID, lastErr
+}
+
+func (h *DnsHandler) exchangeParallel(
+	ctx context.Context,
+	upstreams []*UpstreamInstance,
+	query *DnsQuery,
+	upstreamMgr *UpstreamManager,
+	metrics *DnsMetrics,
+) (*DnsResponse, time.Duration, string, error) {
+	raceCtx, cancelRace := context.WithCancel(ctx)
+	defer cancelRace()
+
+	type raceResult struct {
+		upstream *UpstreamInstance
+		resp     *DnsResponse
+		rtt      time.Duration
+		err      error
+	}
+
+	ch := make(chan raceResult, len(upstreams))
+	for _, u := range upstreams {
+		upstream := u
+		go func() {
+			start := time.Now()
+			resp, err := upstreamMgr.ExchangeContext(raceCtx, upstream, query, 1)
+			ch <- raceResult{
+				upstream: upstream,
+				resp:     resp,
+				rtt:      time.Since(start),
+				err:      err,
+			}
+		}()
+	}
+
+	var (
+		lastResp       *DnsResponse
+		lastRTT        time.Duration
+		lastUpstreamID string
+		lastErr        error
+	)
+	totalStart := time.Now()
+	for received := 0; received < len(upstreams); received++ {
+		select {
+		case res := <-ch:
+			if res.err == nil && !isRetryableUpstreamResponse(res.resp) {
+				res.upstream.recordSuccess()
+				cancelRace()
+				return res.resp, res.rtt, res.upstream.ID, nil
+			}
+			if raceCtx.Err() == nil {
+				res.upstream.recordFailure()
+			}
+			if res.err != nil {
+				lastErr = res.err
+				lastUpstreamID = res.upstream.ID
+				if metrics != nil && received+1 < len(upstreams) {
+					metrics.RecordError(res.upstream.ID, res.err)
+				}
+			} else if res.resp != nil {
+				lastResp = res.resp
+				lastRTT = res.rtt
+				lastUpstreamID = res.upstream.ID
+			}
+		case <-ctx.Done():
+			cancelRace()
+			if lastResp != nil {
+				return lastResp, lastRTT, lastUpstreamID, nil
+			}
+			if lastUpstreamID == "" {
+				lastUpstreamID = upstreams[0].ID
+			}
+			return nil, time.Since(totalStart), lastUpstreamID, ctx.Err()
+		}
+	}
+
+	if lastResp != nil {
+		return lastResp, lastRTT, lastUpstreamID, nil
+	}
+	if lastUpstreamID == "" {
+		lastUpstreamID = upstreams[0].ID
+	}
+	return nil, time.Since(totalStart), lastUpstreamID, lastErr
+}
+
 // prefetchAsync 异步执行预取，后台刷新缓存条目
-func (h *DnsHandler) prefetchAsync(ctx context.Context, upstream *UpstreamInstance,
+func (h *DnsHandler) prefetchAsync(upstreams []*UpstreamInstance, policy string,
 	upstreamMgr *UpstreamManager, query *DnsQuery, key CacheKey) {
 
-	if upstream == nil || upstreamMgr == nil {
+	if len(upstreams) == 0 || upstreamMgr == nil {
 		h.module.cache.SetPrefetching(key, false)
 		return
 	}
@@ -71,12 +382,20 @@ func (h *DnsHandler) prefetchAsync(ctx context.Context, upstream *UpstreamInstan
 		h.module.metrics.RecordPrefetch()
 	}
 
+	primary := upstreams[0]
 	if dnsDebugEnabled {
-		dnsLogf("[dns] prefetch: %s %s via %s (tag=%s)",
-			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, upstream.ProxyTag)
+		dnsLogf("[dns] prefetch: %s %s via %s (tag=%s, policy=%s)",
+			dns.Type(uint16(query.QType)).String(), query.Name, primary.Addr, primary.ProxyTag, policy)
 	}
 
-	resp, err := upstreamMgr.Exchange(upstream, query)
+	timeout := h.timeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	prefetchCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	resp, _, _, err := h.exchangeUpstreams(prefetchCtx, upstreams, policy, query, upstreamMgr, nil)
 	if err != nil {
 		log.Printf("[dns] prefetch error for %s %s: %v",
 			dns.Type(uint16(query.QType)).String(), query.Name, err)
@@ -94,7 +413,7 @@ func (h *DnsHandler) prefetchAsync(ctx context.Context, upstream *UpstreamInstan
 
 	if dnsDebugEnabled {
 		dnsLogf("[dns] prefetch completed: %s %s via %s",
-			dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr)
+			dns.Type(uint16(query.QType)).String(), query.Name, resp.Upstream)
 	}
 }
 
@@ -173,46 +492,24 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 	}
 }
 
-// handleRoute sends the query to the matched upstream server.
+// handleRoute sends the query to the matched upstream server(s).
 func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *DnsModule,
 	result *RouteResult, upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
-	upstreamID := result.UpstreamID
-	var upstream *UpstreamInstance
-
-	if upstreamMgr != nil && upstreamID != "" {
-		var ok bool
-		upstream, ok = upstreamMgr.GetUpstream(upstreamID)
-		if !ok {
-			log.Printf("[dns] upstream %q not found, using default", upstreamID)
-		}
-	}
-
-	if upstream == nil && upstreamMgr != nil {
-		for _, u := range module.config.Upstreams {
-			if !u.Bootstrap {
-				upstream, _ = upstreamMgr.GetUpstream(u.ID)
-				if upstream == nil {
-					upstream, _ = upstreamMgr.GetUpstream(u.Addr)
-				}
-				break
-			}
-		}
-		if upstream == nil && len(module.config.Upstreams) > 0 {
-			u := module.config.Upstreams[0]
-			upstream, _ = upstreamMgr.GetUpstream(u.ID)
-			if upstream == nil {
-				upstream, _ = upstreamMgr.GetUpstream(u.Addr)
-			}
-		}
-	}
-
-	if upstream == nil || upstreamMgr == nil {
+	upstreams := resolveRouteUpstreams(result, module, upstreamMgr)
+	if len(upstreams) == 0 || upstreamMgr == nil {
 		log.Printf("[dns] no upstream available for %s %s, returning stub", QTypeToString(query.QType), query.Name)
 		return h.buildStubResponse(query), nil
 	}
 
-	cacheKey := buildCacheKey(query, upstream)
+	primary := upstreams[0]
+	policy := normalizeRoutePolicy(result.Policy, len(upstreams))
+	upstreamID := result.UpstreamID
+	if upstreamID == "" {
+		upstreamID = primary.ID
+	}
+
+	cacheKey := buildGroupCacheKey(query, upstreams, policy)
 
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, upstreamID)
@@ -222,7 +519,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		}
 	}
 
-	proxyInfo := upstream.ProxyTag
+	proxyInfo := primary.ProxyTag
 	if proxyInfo == "" {
 		proxyInfo = "direct"
 	}
@@ -231,8 +528,8 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		if result.RuleID != "" {
 			ruleInfo = fmt.Sprintf(" rule(%s)", result.RuleID)
 		}
-		dnsLogf("[dns] route: %s %s → %s(%s)%s action(route)",
-			QTypeToString(query.QType), query.Name, upstreamID, proxyInfo, ruleInfo)
+		dnsLogf("[dns] route: %s %s → %s(%s)%s action(route) policy(%s)",
+			QTypeToString(query.QType), query.Name, upstreamID, proxyInfo, ruleInfo, policy)
 	}
 
 	cache := module.cache
@@ -249,7 +546,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			}
 
 			if needPrefetch {
-				go h.prefetchAsync(ctx, upstream, upstreamMgr, query, cacheKey)
+				go h.prefetchAsync(upstreams, policy, upstreamMgr, query, cacheKey)
 			}
 
 			return cached, nil
@@ -268,50 +565,63 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 	canCoalesce := !query.IsBootstrap && !shouldAttachECS(query.ClientIP)
 	var (
-		resp   *DnsResponse
-		rtt    time.Duration
-		err    error
-		shared bool
+		resp        *DnsResponse
+		rtt         time.Duration
+		servedUpID  string
+		err         error
+		shared      bool
 	)
 
 	if canCoalesce {
+		flightTimeout := h.timeout
+		if flightTimeout <= 0 {
+			flightTimeout = 5 * time.Second
+		}
+		if dl, ok := ctx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 && rem < flightTimeout {
+				flightTimeout = rem
+			}
+		}
 		val, sfErr, sfShared := h.inflight.Do(buildSingleflightKey(cacheKey), func() (interface{}, error) {
-			start := time.Now()
-			r, exchErr := upstreamMgr.Exchange(upstream, query)
-			elapsed := time.Since(start)
+			flightCtx, cancelFlight := context.WithTimeout(context.Background(), flightTimeout)
+			defer cancelFlight()
+			r, elapsed, usedID, exchErr := h.exchangeUpstreams(flightCtx, upstreams, policy, query, upstreamMgr, module.metrics)
 			if exchErr != nil {
-				return nil, exchErr
+				return inflightOutcome{upstreamID: usedID}, exchErr
 			}
 			if r != nil && cache != nil && !query.IsBootstrap {
 				cache.Set(cacheKey, r, r.TTL)
 			}
-			return inflightOutcome{resp: r, rtt: elapsed}, nil
+			return inflightOutcome{resp: r, rtt: elapsed, upstreamID: usedID}, nil
 		})
 		err = sfErr
 		shared = sfShared
-		if err == nil && val != nil {
+		if val != nil {
 			out := val.(inflightOutcome)
 			resp = out.resp
 			rtt = out.rtt
+			servedUpID = out.upstreamID
 		}
 	} else {
-		start := time.Now()
-		resp, err = upstreamMgr.Exchange(upstream, query)
-		rtt = time.Since(start)
+		resp, rtt, servedUpID, err = h.exchangeUpstreams(ctx, upstreams, policy, query, upstreamMgr, module.metrics)
 		if err == nil && resp != nil && cache != nil && !query.IsBootstrap {
 			cache.Set(cacheKey, resp, resp.TTL)
 		}
 	}
 
+	if servedUpID == "" {
+		servedUpID = upstreamID
+	}
+
 	if err != nil {
-		log.Printf("[dns] error: %s %s: %v", upstream.Addr, query.Name, err)
+		log.Printf("[dns] error: %s %s: %v", primary.Addr, query.Name, err)
 
 		module.stats.mu.Lock()
-		module.stats.RoutedQueries[upstreamID]++
+		module.stats.RoutedQueries[servedUpID]++
 		module.stats.mu.Unlock()
 
 		if module.metrics != nil {
-			module.metrics.RecordError(upstreamID, err)
+			module.metrics.RecordError(servedUpID, err)
 		}
 
 		return nil, fmt.Errorf("dns handler: upstream error: %w", err)
@@ -324,12 +634,12 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 	if dnsDebugEnabled {
 		dnsLogf("[dns] upstream: %s via %s (rtt=%dms)",
-			upstream.Addr, proxyInfo, rtt.Milliseconds())
+			resp.Upstream, proxyInfo, rtt.Milliseconds())
 	}
 
 	totalQ := module.statTotalQueries.Load()
 	module.stats.mu.Lock()
-	module.stats.RoutedQueries[upstreamID]++
+	module.stats.RoutedQueries[servedUpID]++
 	module.stats.AvgRTT = updateAvgRTT(module.stats.AvgRTT, rtt, totalQ)
 	module.stats.mu.Unlock()
 

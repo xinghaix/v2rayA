@@ -3,14 +3,17 @@ package dns
 import (
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 )
 
 // RouteResult represents the result of routing a DNS query.
 type RouteResult struct {
-	// UpstreamID is the ID of the matched upstream server.
+	// UpstreamID is the primary ID of the matched upstream server.
 	UpstreamID string
-	// UpstreamAddr is the address of the matched upstream server.
+	// UpstreamIDs is the ordered list of upstream IDs for this route (primary first).
+	UpstreamIDs []string
+	// UpstreamAddr is the address of the primary matched upstream server.
 	UpstreamAddr string
 	// Action is the routing action: route / reject / bypass.
 	Action string
@@ -18,15 +21,51 @@ type RouteResult struct {
 	RuleID string
 	// Policy is the query policy: single / parallel / fallback.
 	Policy string
-	// ProxyTag is the proxy channel tag associated with the upstream.
+	// ProxyTag is the proxy channel tag associated with the primary upstream.
 	// Empty or "direct" means direct connection; other values indicate
 	// a specific proxy outbound tag.
 	ProxyTag string
 }
 
+func normalizeUpstreamIDs(primary string, list []string) []string {
+	var raw []string
+	if len(list) > 0 {
+		raw = list
+	} else if primary != "" {
+		raw = []string{primary}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, id := range raw {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func normalizeRoutePolicy(policy string, upstreamCount int) string {
+	if upstreamCount <= 1 {
+		return "single"
+	}
+	if strings.EqualFold(strings.TrimSpace(policy), "parallel") {
+		return "parallel"
+	}
+	return "fallback"
+}
+
 // Router is the DNS query routing engine.
 // It maintains an ordered list of rules and matches incoming queries
-// against them to determine the upstream server.
+// against them to determine the upstream server(s).
 type Router struct {
 	rules            []*DnsRule        // Ordered list of routing rules.
 	matchers         [][]RuleMatcher   // Pre-built matchers for each rule.
@@ -34,25 +73,39 @@ type Router struct {
 	defaultResult    RouteResult       // Pre-computed fallback result.
 	upstreamMap      map[string]string // Upstream ID → upstream address mapping.
 	upstreamProxyTag map[string]string // Upstream ID → proxy tag mapping.
-	defaultUpstream  string            // Default upstream ID used when no rule matches.
+	defaultUpstream  string            // Primary default upstream ID used when no rule matches.
+	defaultUpstreams []string          // Ordered default upstream IDs used when no rule matches.
+	defaultPolicy    string            // Policy for defaultUpstreams: single / fallback / parallel.
 	geositeResolver  GeositeResolver   // Resolves geosite tags (set externally).
 	mu               sync.RWMutex
 }
 
 // NewRouter creates a new Router with the given rules and default upstream.
 func NewRouter(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstream string) (*Router, error) {
-	return NewRouterWithResolver(rules, upstreams, defaultUpstream, nil)
+	return NewRouterWithDefaults(rules, upstreams, normalizeUpstreamIDs(defaultUpstream, nil), "single", nil)
 }
 
 // NewRouterWithResolver creates a new Router with a GeositeResolver wired before
 // initial rule compilation so geosite rules compile once before serving traffic.
 func NewRouterWithResolver(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstream string, resolver GeositeResolver) (*Router, error) {
+	return NewRouterWithDefaults(rules, upstreams, normalizeUpstreamIDs(defaultUpstream, nil), "single", resolver)
+}
+
+// NewRouterWithDefaults creates a new Router with ordered default upstreams and policy.
+func NewRouterWithDefaults(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstreams []string, defaultPolicy string, resolver GeositeResolver) (*Router, error) {
+	normDefaults := normalizeUpstreamIDs("", defaultUpstreams)
+	primaryDefault := ""
+	if len(normDefaults) > 0 {
+		primaryDefault = normDefaults[0]
+	}
 	r := &Router{
 		rules:            make([]*DnsRule, 0),
 		matchers:         make([][]RuleMatcher, 0),
 		upstreamMap:      make(map[string]string),
 		upstreamProxyTag: make(map[string]string),
-		defaultUpstream:  defaultUpstream,
+		defaultUpstream:  primaryDefault,
+		defaultUpstreams: normDefaults,
+		defaultPolicy:    normalizeRoutePolicy(defaultPolicy, len(normDefaults)),
 		geositeResolver:  resolver,
 	}
 
@@ -76,7 +129,7 @@ func NewRouterWithResolver(rules []*DnsRule, upstreams []UpstreamConfig, default
 
 // Route matches a DNS query against the rule list and returns the routing result.
 // Rules are evaluated in order; the first matching rule determines the result.
-// If no rule matches, the default upstream is used.
+// If no rule matches, the default upstream(s) are used.
 func (r *Router) Route(query *DnsQuery) *RouteResult {
 	r.mu.RLock()
 	matchersList := r.matchers
@@ -88,16 +141,16 @@ func (r *Router) Route(query *DnsQuery) *RouteResult {
 		if MatchAll(matchers, query) {
 			res := &resultsList[i]
 			if dnsDebugEnabled {
-				dnsLogf("[dns router] rule %q matched query %s %s → upstream=%s action=%s",
-					res.RuleID, query.Name, res.UpstreamID, res.UpstreamAddr, res.Action)
+				dnsLogf("[dns router] rule %q matched query %s %s → upstream=%s action=%s policy=%s",
+					res.RuleID, query.Name, res.UpstreamID, res.UpstreamAddr, res.Action, res.Policy)
 			}
 			return res
 		}
 	}
 
 	if dnsDebugEnabled {
-		dnsLogf("[dns router] no rule matched for %s %d → using default upstream %s",
-			query.Name, query.QType, defaultRes.UpstreamID)
+		dnsLogf("[dns router] no rule matched for %s %d → using default upstream %s (policy=%s)",
+			query.Name, query.QType, defaultRes.UpstreamID, defaultRes.Policy)
 	}
 	return defaultRes
 }
@@ -122,6 +175,13 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 
 		// Copy the rule.
 		cp := *rule
+		ids := normalizeUpstreamIDs(rule.Upstream, rule.Upstreams)
+		primaryID := ""
+		if len(ids) > 0 {
+			primaryID = ids[0]
+		}
+		cp.Upstream = primaryID
+		cp.Upstreams = ids
 		newRules[i] = &cp
 		newMatchers[i] = matchers
 
@@ -129,30 +189,35 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 		if action == "" {
 			action = "route"
 		}
-		policy := rule.Policy
-		if policy == "" {
-			policy = "single"
-		}
+		policy := normalizeRoutePolicy(rule.Policy, len(ids))
 		newResults[i] = RouteResult{
-			UpstreamID:   rule.Upstream,
-			UpstreamAddr: r.upstreamMap[rule.Upstream],
+			UpstreamID:   primaryID,
+			UpstreamIDs:  ids,
+			UpstreamAddr: r.upstreamMap[primaryID],
 			Action:       action,
 			RuleID:       rule.ID,
 			Policy:       policy,
-			ProxyTag:     r.upstreamProxyTag[rule.Upstream],
+			ProxyTag:     r.upstreamProxyTag[primaryID],
 		}
+	}
+
+	defaultIDs := normalizeUpstreamIDs(r.defaultUpstream, r.defaultUpstreams)
+	primaryDefault := ""
+	if len(defaultIDs) > 0 {
+		primaryDefault = defaultIDs[0]
 	}
 
 	r.rules = newRules
 	r.matchers = newMatchers
 	r.ruleResults = newResults
 	r.defaultResult = RouteResult{
-		UpstreamID:   r.defaultUpstream,
-		UpstreamAddr: r.upstreamMap[r.defaultUpstream],
+		UpstreamID:   primaryDefault,
+		UpstreamIDs:  defaultIDs,
+		UpstreamAddr: r.upstreamMap[primaryDefault],
 		Action:       "route",
 		RuleID:       "",
-		Policy:       "single",
-		ProxyTag:     r.upstreamProxyTag[r.defaultUpstream],
+		Policy:       normalizeRoutePolicy(r.defaultPolicy, len(defaultIDs)),
+		ProxyTag:     r.upstreamProxyTag[primaryDefault],
 	}
 
 	log.Printf("[dns router] updated rules: %d rules loaded", len(rules))
@@ -167,6 +232,9 @@ func (r *Router) ListRules() []*DnsRule {
 	rules := make([]*DnsRule, len(r.rules))
 	for i, rule := range r.rules {
 		cp := *rule
+		if len(rule.Upstreams) > 0 {
+			cp.Upstreams = append([]string(nil), rule.Upstreams...)
+		}
 		rules[i] = &cp
 	}
 	return rules
@@ -197,9 +265,16 @@ func (r *Router) Reload(cfg *DnsModuleConfig) error {
 			QueryType:    rc.QueryType,
 			ClientIP:     rc.ClientIP,
 			Upstream:     rc.Upstream,
+			Upstreams:    rc.Upstreams,
 			Action:       rc.Action,
 			Policy:       rc.Policy,
 		}
+	}
+
+	defaultIDs, defaultPolicy := selectDefaultUpstreams(cfg)
+	primaryDefault := ""
+	if len(defaultIDs) > 0 {
+		primaryDefault = defaultIDs[0]
 	}
 
 	// Rebuild upstream mapping.
@@ -214,6 +289,9 @@ func (r *Router) Reload(cfg *DnsModuleConfig) error {
 			}
 		}
 	}
+	r.defaultUpstream = primaryDefault
+	r.defaultUpstreams = defaultIDs
+	r.defaultPolicy = defaultPolicy
 	r.mu.Unlock()
 
 	return r.UpdateRules(rules)

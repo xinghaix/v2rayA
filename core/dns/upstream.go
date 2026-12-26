@@ -18,6 +18,11 @@ const (
 	upstreamIdleConnMaxAge = 45 * time.Second
 )
 
+var (
+	upstreamCooldownThreshold = 2
+	upstreamCooldownDuration  = 30 * time.Second
+)
+
 type pooledStreamConn struct {
 	conn      net.Conn
 	target    string
@@ -80,12 +85,14 @@ type UpstreamInstance struct {
 	doh     atomic.Pointer[http.Client]
 	dohOnce sync.Once
 
-	isIPLiteral     bool
-	tlsSessionOnce  sync.Once
-	tlsSessionCache tls.ClientSessionCache
-	poolMu          sync.Mutex
-	poolClosed      bool
-	idleConns       []pooledStreamConn
+	isIPLiteral         bool
+	tlsSessionOnce      sync.Once
+	tlsSessionCache     tls.ClientSessionCache
+	poolMu              sync.Mutex
+	poolClosed          bool
+	idleConns           []pooledStreamConn
+	consecutiveFailures int
+	cooldownUntil       time.Time
 }
 
 func newUpstreamInstance(id, addr, proto, proxyTag, serverName string, bootstrap bool) *UpstreamInstance {
@@ -104,6 +111,29 @@ func newUpstreamInstance(id, addr, proto, proxyTag, serverName string, bootstrap
 		inst.getTLSSessionCache()
 	}
 	return inst
+}
+
+func (u *UpstreamInstance) recordSuccess() {
+	u.poolMu.Lock()
+	u.consecutiveFailures = 0
+	u.cooldownUntil = time.Time{}
+	u.poolMu.Unlock()
+}
+
+func (u *UpstreamInstance) recordFailure() {
+	u.poolMu.Lock()
+	u.consecutiveFailures++
+	if u.consecutiveFailures >= upstreamCooldownThreshold {
+		u.cooldownUntil = time.Now().Add(upstreamCooldownDuration)
+	}
+	u.poolMu.Unlock()
+}
+
+func (u *UpstreamInstance) inCooldown(now time.Time) bool {
+	u.poolMu.Lock()
+	until := u.cooldownUntil
+	u.poolMu.Unlock()
+	return !until.IsZero() && now.Before(until)
 }
 
 func (u *UpstreamInstance) getTLSSessionCache() tls.ClientSessionCache {

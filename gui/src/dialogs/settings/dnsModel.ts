@@ -7,6 +7,10 @@ import { putDnsRules, putSetting } from "@/api";
 import { errorText } from "@/api/errors";
 import type { DnsMode, DnsRule, Setting } from "@/api/types";
 
+export const MAX_DNS_UPSTREAMS = 5;
+
+export type MultiDnsPolicy = "fallback" | "parallel";
+
 export const dnsModeItems = (t: (key: string) => string) => [
   { value: "off", title: t("dns.modeOff") },
   { value: "service", title: t("dns.modeService") },
@@ -19,6 +23,41 @@ export const dnsModeHelp = (t: (key: string) => string) => ({
   service: t("dns.modeServiceHelp"),
   hijack: t("dns.modeHijackHelp"),
 });
+
+export const dnsPolicyItems = (t: (key: string) => string) => [
+  { value: "fallback" as const, title: t("dns.policyFallback") },
+  { value: "parallel" as const, title: t("dns.policyParallel") },
+];
+
+export const dnsPolicyHelp = (
+  t: (key: string) => string,
+): Record<MultiDnsPolicy, string> => ({
+  fallback: t("dns.policyFallbackHelp"),
+  parallel: t("dns.policyParallelHelp"),
+});
+
+export function rulePolicy(rule: Pick<DnsRule, "policy">): MultiDnsPolicy {
+  return rule.policy === "parallel" ? "parallel" : "fallback";
+}
+
+export function isMultiUpstream(rule: Pick<DnsRule, "upstreams">): boolean {
+  return Array.isArray(rule.upstreams) && rule.upstreams.length > 1;
+}
+
+export function moveItem<T>(list: T[], from: number, to: number): boolean {
+  if (
+    from === to ||
+    from < 0 ||
+    to < 0 ||
+    from >= list.length ||
+    to >= list.length
+  ) {
+    return false;
+  }
+  const [item] = list.splice(from, 1);
+  list.splice(to, 0, item);
+  return true;
+}
 
 /** The mode a service stores, mirroring configure.ResolveDnsMode: a mode it does
  *  not know is read as off rather than silently turning interception on, and a
@@ -37,7 +76,23 @@ export const defaultDnsRules: DnsRule[] = [
 ];
 
 export const cloneDnsRules = (rules: DnsRule[]): DnsRule[] =>
-  rules.map((rule) => ({ ...rule }));
+  rules.map((rule) =>
+    Array.isArray(rule.upstreams)
+      ? { ...rule, upstreams: [...rule.upstreams] }
+      : { ...rule },
+  );
+
+function deduplicateUpstreams(entries: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 /** The form shape. Fields set outside the dialog (the DNS module's matchers)
  *  survive a save; `upstream` and `domain` are the migrated aliases of the two
@@ -47,17 +102,68 @@ export function normalizeDnsRules(
   stored: Partial<DnsRule>[] | null | undefined,
 ): DnsRule[] {
   if (!stored?.length) return cloneDnsRules(defaultDnsRules);
-  return stored.map(({ upstream, domain, ...rule }) => ({
-    ...rule,
-    server: (upstream as string) || rule.server || "",
-    domains: (domain as string) || rule.domains || "",
-    outbound: rule.outbound || "direct",
-  }));
+  return stored.map(({ upstream, domain, upstreams, policy, ...rule }) => {
+    const rawSingle = (upstream as string) || rule.server || "";
+    const domains = (domain as string) || rule.domains || "";
+    const outbound = rule.outbound || "direct";
+
+    let ordered: string[] = [];
+    if (Array.isArray(upstreams) && upstreams.length > 0) {
+      ordered = deduplicateUpstreams(
+        upstreams.filter((entry): entry is string => typeof entry === "string"),
+      );
+    } else if (rawSingle.includes("\n")) {
+      ordered = deduplicateUpstreams(rawSingle.split("\n"));
+    }
+
+    if (ordered.length > 1) {
+      return {
+        ...rule,
+        server: ordered[0],
+        upstreams: ordered,
+        policy: rulePolicy({ policy }),
+        domains,
+        outbound,
+      };
+    }
+
+    return {
+      ...rule,
+      server: ordered[0] ?? rawSingle,
+      domains,
+      outbound,
+    };
+  });
 }
 
 /** a rule without a server is a row the user has not filled in yet */
-export const dnsRulesPayload = (rules: DnsRule[]): DnsRule[] =>
-  rules.filter((rule) => rule.server.trim() !== "");
+export function dnsRulesPayload(rules: DnsRule[]): DnsRule[] {
+  const out: DnsRule[] = [];
+  for (const rule of rules) {
+    if (Array.isArray(rule.upstreams)) {
+      const raw = rule.upstreams.filter((entry) => entry.trim() !== "");
+      if (!raw.length) continue;
+      const ordered = deduplicateUpstreams(raw);
+      const base: DnsRule = { ...rule };
+      delete base.upstreams;
+      delete base.policy;
+      if (ordered.length === 1) {
+        out.push({ ...base, server: raw[0] });
+      } else {
+        out.push({
+          ...base,
+          server: ordered[0],
+          upstreams: ordered,
+          policy: rulePolicy(rule),
+        });
+      }
+      continue;
+    }
+    if (rule.server.trim() === "") continue;
+    out.push(rule);
+  }
+  return out;
+}
 
 export type DnsSaveResult =
   /** both writes the dialog owed succeeded; the flags say which those were */

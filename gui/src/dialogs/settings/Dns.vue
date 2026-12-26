@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { mdiDeleteOutline, mdiPlus } from "@mdi/js";
+import {
+  mdiArrowDown,
+  mdiArrowUp,
+  mdiClose,
+  mdiDeleteOutline,
+  mdiPlus,
+} from "@mdi/js";
 import { getDnsRules, getOutbounds, getSetting } from "@/api";
 import type { DnsMode, DnsRule } from "@/api/types";
 import { errorText } from "@/api/errors";
@@ -12,9 +18,15 @@ import {
   defaultDnsRules,
   dnsModeHelp,
   dnsModeItems,
+  dnsPolicyHelp,
+  dnsPolicyItems,
   dnsRulesPayload,
+  isMultiUpstream,
+  MAX_DNS_UPSTREAMS,
+  moveItem,
   normalizeDnsRules,
   resolveDnsMode,
+  rulePolicy,
   saveDnsSettings,
 } from "./dnsModel";
 
@@ -32,6 +44,8 @@ const outbounds = ref(["proxy"]);
 const choices = computed(() => [...new Set(["direct", ...outbounds.value])]);
 const modeItems = computed(() => dnsModeItems(t));
 const modeTexts = computed(() => dnsModeHelp(t));
+const policyItems = computed(() => dnsPolicyItems(t));
+const policyTexts = computed(() => dnsPolicyHelp(t));
 const loading = ref(true);
 const loaded = ref(false);
 const saving = ref(false);
@@ -70,6 +84,59 @@ onMounted(async () => {
 
 function resetDefault() {
   rules.value = cloneDnsRules(defaultDnsRules);
+}
+
+function moveRule(from: number, to: number) {
+  moveItem(rules.value, from, to);
+}
+
+function addUpstream(rule: DnsRule) {
+  if (!Array.isArray(rule.upstreams)) {
+    rule.upstreams = [rule.server, ""];
+    rule.policy = rulePolicy(rule);
+    return;
+  }
+  if (rule.upstreams.length >= MAX_DNS_UPSTREAMS) return;
+  rule.upstreams.push("");
+}
+
+function updateUpstream(rule: DnsRule, serverIndex: number, value: string) {
+  if (!Array.isArray(rule.upstreams)) {
+    rule.server = value;
+    return;
+  }
+  rule.upstreams[serverIndex] = value;
+  if (serverIndex === 0) {
+    rule.server = value;
+  }
+}
+
+function moveUpstream(rule: DnsRule, from: number, to: number) {
+  if (!Array.isArray(rule.upstreams)) return;
+  if (moveItem(rule.upstreams, from, to)) {
+    rule.server = rule.upstreams[0] ?? "";
+  }
+}
+
+function removeUpstream(rule: DnsRule, serverIndex: number) {
+  if (!Array.isArray(rule.upstreams)) return;
+  rule.upstreams.splice(serverIndex, 1);
+  if (rule.upstreams.length <= 1) {
+    rule.server = rule.upstreams[0] ?? "";
+    delete rule.upstreams;
+    delete rule.policy;
+  } else {
+    rule.server = rule.upstreams[0] ?? "";
+  }
+}
+
+function upstreamRole(rule: DnsRule, serverIndex: number): string {
+  if (rulePolicy(rule) === "parallel") {
+    return `#${serverIndex + 1}`;
+  }
+  return serverIndex === 0
+    ? t("dns.primary")
+    : t("dns.backup", { n: serverIndex });
 }
 
 /** the mode the service ends up holding, read back after it refused one */
@@ -167,11 +234,43 @@ async function save() {
               rounded="lg"
               class="pa-4 mb-3"
             >
-              <div class="d-flex align-center mb-3">
+              <div class="d-flex align-center mb-3 ga-1">
                 <span class="md3-title-small">
                   {{ t("dns.rule", { n: index + 1 }) }}
                 </span>
                 <v-spacer />
+                <v-tooltip :text="t('dns.moveRuleUp')">
+                  <template #activator="{ props }">
+                    <v-btn
+                      v-bind="props"
+                      icon
+                      variant="text"
+                      type="button"
+                      size="36"
+                      :aria-label="t('dns.moveRuleUp')"
+                      :disabled="saving || index === 0"
+                      @click="moveRule(index, index - 1)"
+                    >
+                      <v-icon :icon="mdiArrowUp" size="18" />
+                    </v-btn>
+                  </template>
+                </v-tooltip>
+                <v-tooltip :text="t('dns.moveRuleDown')">
+                  <template #activator="{ props }">
+                    <v-btn
+                      v-bind="props"
+                      icon
+                      variant="text"
+                      type="button"
+                      size="36"
+                      :aria-label="t('dns.moveRuleDown')"
+                      :disabled="saving || index === rules.length - 1"
+                      @click="moveRule(index, index + 1)"
+                    >
+                      <v-icon :icon="mdiArrowDown" size="18" />
+                    </v-btn>
+                  </template>
+                </v-tooltip>
                 <v-tooltip :text="t('operations.delete')">
                   <template #activator="{ props }">
                     <v-btn
@@ -179,7 +278,7 @@ async function save() {
                       icon
                       variant="text"
                       type="button"
-                      size="40"
+                      size="36"
                       :aria-label="t('operations.delete')"
                       :disabled="saving"
                       @click="rules.splice(index, 1)"
@@ -190,26 +289,176 @@ async function save() {
                 </v-tooltip>
               </div>
               <v-row dense>
-                <v-col cols="12" sm="6">
-                  <v-text-field
-                    v-model="rule.server"
-                    :label="t('dns.colServer')"
-                    :placeholder="t('dns.serverPlaceholder')"
-                    :disabled="saving"
-                    hide-details="auto"
-                    dir="ltr"
-                  />
-                </v-col>
-                <v-col cols="12" sm="6">
-                  <v-select
-                    v-model="rule.outbound"
-                    :label="t('dns.colOutbound')"
-                    :items="choices"
-                    :disabled="saving"
-                    hide-details="auto"
-                    dir="ltr"
-                  />
-                </v-col>
+                <template v-if="!isMultiUpstream(rule)">
+                  <v-col cols="12" sm="6">
+                    <v-text-field
+                      v-model="rule.server"
+                      :label="t('dns.colServer')"
+                      :placeholder="t('dns.serverPlaceholder')"
+                      :disabled="saving"
+                      hide-details="auto"
+                      dir="ltr"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="rule.outbound"
+                      :label="t('dns.colOutbound')"
+                      :items="choices"
+                      :disabled="saving"
+                      hide-details="auto"
+                      dir="ltr"
+                    />
+                  </v-col>
+                  <v-col cols="12" class="pt-1">
+                    <v-btn
+                      variant="text"
+                      size="small"
+                      type="button"
+                      :prepend-icon="mdiPlus"
+                      :disabled="saving"
+                      @click="addUpstream(rule)"
+                    >
+                      {{ t("dns.addBackupServer") }}
+                    </v-btn>
+                  </v-col>
+                </template>
+                <template v-else>
+                  <v-col cols="12">
+                    <div
+                      v-for="(server, sIdx) in rule.upstreams"
+                      :key="sIdx"
+                      class="dns-upstream-row mb-2"
+                    >
+                      <v-chip
+                        size="small"
+                        label
+                        variant="tonal"
+                        :color="
+                          sIdx === 0 && rulePolicy(rule) !== 'parallel'
+                            ? 'primary'
+                            : undefined
+                        "
+                        class="dns-role-chip"
+                      >
+                        {{ upstreamRole(rule, sIdx) }}
+                      </v-chip>
+                      <v-text-field
+                        class="dns-upstream-input"
+                        :model-value="server"
+                        :label="t('dns.colServer')"
+                        :placeholder="t('dns.serverPlaceholder')"
+                        :disabled="saving"
+                        hide-details="auto"
+                        dir="ltr"
+                        @update:model-value="updateUpstream(rule, sIdx, $event)"
+                      />
+                      <div class="dns-upstream-actions">
+                        <v-tooltip :text="t('dns.moveServerUp')">
+                          <template #activator="{ props }">
+                            <v-btn
+                              v-bind="props"
+                              icon
+                              variant="text"
+                              type="button"
+                              size="32"
+                              :aria-label="t('dns.moveServerUp')"
+                              :disabled="saving || sIdx === 0"
+                              @click="moveUpstream(rule, sIdx, sIdx - 1)"
+                            >
+                              <v-icon :icon="mdiArrowUp" size="18" />
+                            </v-btn>
+                          </template>
+                        </v-tooltip>
+                        <v-tooltip :text="t('dns.moveServerDown')">
+                          <template #activator="{ props }">
+                            <v-btn
+                              v-bind="props"
+                              icon
+                              variant="text"
+                              type="button"
+                              size="32"
+                              :aria-label="t('dns.moveServerDown')"
+                              :disabled="
+                                saving ||
+                                sIdx === (rule.upstreams?.length ?? 0) - 1
+                              "
+                              @click="moveUpstream(rule, sIdx, sIdx + 1)"
+                            >
+                              <v-icon :icon="mdiArrowDown" size="18" />
+                            </v-btn>
+                          </template>
+                        </v-tooltip>
+                        <v-tooltip :text="t('dns.removeServer')">
+                          <template #activator="{ props }">
+                            <v-btn
+                              v-bind="props"
+                              icon
+                              variant="text"
+                              type="button"
+                              size="32"
+                              :aria-label="t('dns.removeServer')"
+                              :disabled="saving"
+                              @click="removeUpstream(rule, sIdx)"
+                            >
+                              <v-icon :icon="mdiClose" size="18" />
+                            </v-btn>
+                          </template>
+                        </v-tooltip>
+                      </div>
+                    </div>
+                    <div class="d-flex align-center flex-wrap ga-2 mt-1">
+                      <v-btn
+                        variant="text"
+                        size="small"
+                        type="button"
+                        :prepend-icon="mdiPlus"
+                        :disabled="
+                          saving ||
+                          (rule.upstreams?.length ?? 0) >= MAX_DNS_UPSTREAMS
+                        "
+                        @click="addUpstream(rule)"
+                      >
+                        {{ t("dns.addBackupServer") }}
+                      </v-btn>
+                      <span
+                        v-if="
+                          (rule.upstreams?.length ?? 0) >= MAX_DNS_UPSTREAMS
+                        "
+                        class="md3-body-small text-on-surface-variant"
+                      >
+                        {{ t("dns.maxServersHint", { n: MAX_DNS_UPSTREAMS }) }}
+                      </span>
+                    </div>
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      v-model="rule.outbound"
+                      :label="t('dns.colOutbound')"
+                      :items="choices"
+                      :disabled="saving"
+                      hide-details="auto"
+                      dir="ltr"
+                    />
+                  </v-col>
+                  <v-col cols="12" sm="6">
+                    <v-select
+                      :model-value="rulePolicy(rule)"
+                      :items="policyItems"
+                      item-title="title"
+                      item-value="value"
+                      :label="t('dns.policy')"
+                      :disabled="saving"
+                      hide-details="auto"
+                      @update:model-value="rule.policy = $event"
+                    />
+                  </v-col>
+                  <v-col cols="12" class="pt-0">
+                    <p class="md3-body-small text-on-surface-variant mb-0">
+                      {{ policyTexts[rulePolicy(rule)] }}
+                    </p>
+                  </v-col>
+                </template>
                 <v-col cols="12">
                   <v-textarea
                     v-model="rule.domains"
@@ -266,3 +515,38 @@ async function save() {
     </v-card-actions>
   </v-card>
 </template>
+
+<style scoped>
+.dns-upstream-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.dns-role-chip {
+  min-width: 72px;
+  justify-content: center;
+}
+
+.dns-upstream-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+@media (max-width: 599px) {
+  .dns-upstream-row {
+    grid-template-columns: auto 1fr;
+  }
+
+  .dns-upstream-input {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+
+  .dns-upstream-actions {
+    justify-self: end;
+  }
+}
+</style>

@@ -516,6 +516,22 @@ export default {
     rule: "Rule {n}",
     resetDefault: "Reset to Defaults",
     errNoRules: "At least one rule needs a DNS server",
+    addBackupServer: "Add backup server",
+    removeServer: "Remove server",
+    moveServerUp: "Move server up",
+    moveServerDown: "Move server down",
+    moveRuleUp: "Move rule up",
+    moveRuleDown: "Move rule down",
+    primary: "Primary",
+    backup: "Backup {n}",
+    policy: "Query Strategy",
+    policyFallback: "Primary / Backup (Failover)",
+    policyParallel: "Parallel Race",
+    policyFallbackHelp:
+      "Queries servers in order from top to bottom. Switches to the next server on failure and temporarily cools down failing servers before retrying.",
+    policyParallelHelp:
+      "Queries all servers concurrently and returns the first valid answer, cancelling slower requests.",
+    maxServersHint: "Up to {n} servers per rule",
   },
   configureServer: {
     required: "Required",

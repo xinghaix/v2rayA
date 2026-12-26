@@ -105,11 +105,13 @@ type DnsListenerConfig struct {
 
 // DnsModuleConfig holds the complete DNS module configuration.
 type DnsModuleConfig struct {
-	Listener        DnsListenerConfig `json:"listener"`
-	Cache           CacheConfig       `json:"cache"`
-	Upstreams       []UpstreamConfig  `json:"upstreams"`
-	Rules           []RuleConfig      `json:"rules"`
-	DefaultUpstream string            `json:"default_upstream,omitempty"`
+	Listener         DnsListenerConfig `json:"listener"`
+	Cache            CacheConfig       `json:"cache"`
+	Upstreams        []UpstreamConfig  `json:"upstreams"`
+	Rules            []RuleConfig      `json:"rules"`
+	DefaultUpstream  string            `json:"default_upstream,omitempty"`
+	DefaultUpstreams []string          `json:"default_upstreams,omitempty"`
+	DefaultPolicy    string            `json:"default_policy,omitempty"`
 	// ProxyMap maps proxy tags (e.g. "proxy") to SOCKS5 proxy addresses (e.g. "127.0.0.1:20170").
 	// The DNS module connects to these SOCKS5 proxies when sending queries through tagged upstreams.
 	// If a tag is not found in this map, the module falls back to common defaults ("proxy" → "127.0.0.1:1080").
@@ -161,6 +163,7 @@ type RuleConfig struct {
 	QueryType    []QueryType `json:"query_type,omitempty"`
 	ClientIP     []string    `json:"client_ip,omitempty"`
 	Upstream     string      `json:"upstream"`
+	Upstreams    []string    `json:"upstreams,omitempty"`
 	Action       string      `json:"action,omitempty"`
 	Policy       string      `json:"policy,omitempty"`
 }
@@ -175,6 +178,7 @@ type DnsRule struct {
 	QueryType    []QueryType
 	ClientIP     []string
 	Upstream     string
+	Upstreams    []string
 	Action       string
 	Policy       string
 }

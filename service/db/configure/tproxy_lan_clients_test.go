@@ -128,6 +128,9 @@ func TestNormalizeAndPersistTproxyLanClients(t *testing.T) {
 	if got.Mode != LanClientFilterAllow || len(got.Entries) != 3 {
 		t.Fatalf("persisted = %+v", got)
 	}
+	if got.ShouldProxyLocal() {
+		t.Fatalf("allow mode default ShouldProxyLocal() = true, want false")
+	}
 	if got.Entries[0].Value != "A4:83:E7:2B:91:04" || got.Entries[0].Type != LanClientTypeMAC || got.Entries[0].Note != "MacBook Pro" || !got.Entries[0].Enabled {
 		t.Fatalf("entry 0 = %+v", got.Entries[0])
 	}
@@ -142,6 +145,37 @@ func TestNormalizeAndPersistTproxyLanClients(t *testing.T) {
 		t.Fatalf("ActiveEntries len = %d, want 2", len(active))
 	}
 
+	// Explicit proxyLocal override persists cleanly.
+	proxyLocalTrue := true
+	want.ProxyLocal = &proxyLocalTrue
+	if err := SetTproxyLanClients(want); err != nil {
+		t.Fatalf("SetTproxyLanClients(proxyLocal=true): %v", err)
+	}
+	got = GetTproxyLanClients()
+	if !got.ShouldProxyLocal() || got.ProxyLocal == nil || !*got.ProxyLocal {
+		t.Fatalf("expected persisted proxyLocal=true, got %+v", got)
+	}
+
+	// Legacy DB row without proxyLocal defaults allow->false, deny->true.
+	if err := db.Set("system", "tproxyLanClients", map[string]any{
+		"mode":    "allow",
+		"entries": []map[string]any{{"value": "192.168.2.10", "enabled": true}},
+	}); err != nil {
+		t.Fatalf("seed legacy allow row: %v", err)
+	}
+	if got = GetTproxyLanClients(); got.ShouldProxyLocal() {
+		t.Fatalf("legacy allow row without proxyLocal should default to false, got %+v", got)
+	}
+	if err := db.Set("system", "tproxyLanClients", map[string]any{
+		"mode":    "deny",
+		"entries": []map[string]any{{"value": "192.168.2.10", "enabled": true}},
+	}); err != nil {
+		t.Fatalf("seed legacy deny row: %v", err)
+	}
+	if got = GetTproxyLanClients(); !got.ShouldProxyLocal() {
+		t.Fatalf("legacy deny row without proxyLocal should default to true, got %+v", got)
+	}
+
 	// Corrupt DB row fails safe to "all" and strips unsafe entries.
 	if err := db.Set("system", "tproxyLanClients", map[string]any{
 		"mode": "unknown",
@@ -153,7 +187,30 @@ func TestNormalizeAndPersistTproxyLanClients(t *testing.T) {
 		t.Fatalf("seed corrupt row: %v", err)
 	}
 	got = GetTproxyLanClients()
-	if got.Mode != LanClientFilterAll || len(got.Entries) != 1 || got.Entries[0].Value != "192.168.2.10" {
+	if got.Mode != LanClientFilterAll || !got.ShouldProxyLocal() || len(got.Entries) != 1 || got.Entries[0].Value != "192.168.2.10" {
 		t.Fatalf("corrupt recovery = %+v", got)
+	}
+}
+
+func TestTproxyLanClientsShouldProxyLocal(t *testing.T) {
+	tr, fl := true, false
+	cases := []struct {
+		name string
+		cfg  TproxyLanClients
+		want bool
+	}{
+		{"all nil", TproxyLanClients{Mode: LanClientFilterAll}, true},
+		{"all false ignored", TproxyLanClients{Mode: LanClientFilterAll, ProxyLocal: &fl}, true},
+		{"allow nil default false", TproxyLanClients{Mode: LanClientFilterAllow}, false},
+		{"allow explicit true", TproxyLanClients{Mode: LanClientFilterAllow, ProxyLocal: &tr}, true},
+		{"allow explicit false", TproxyLanClients{Mode: LanClientFilterAllow, ProxyLocal: &fl}, false},
+		{"deny nil default true", TproxyLanClients{Mode: LanClientFilterDeny}, true},
+		{"deny explicit false", TproxyLanClients{Mode: LanClientFilterDeny, ProxyLocal: &fl}, false},
+		{"deny explicit true", TproxyLanClients{Mode: LanClientFilterDeny, ProxyLocal: &tr}, true},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.ShouldProxyLocal(); got != tc.want {
+			t.Fatalf("%s: ShouldProxyLocal() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

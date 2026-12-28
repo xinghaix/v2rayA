@@ -62,5 +62,7 @@
 
 **允许局域网的连接**让 SOCKS、HTTP 与自定义入站监听所有网卡而不是 `127.0.0.1`，其他设备就能把这台机器当代理；API 端口仍只监听回环地址。要让它们的流量也经过透明代理，使用 `redirect`、`tproxy` 或 `tun`，打开 **开启 IP 转发**，不要把它们接入的网卡列入排除前缀，再把它们的默认网关指向这台机器；系统代理模式做不到这一点。
 
-在 `tproxy` 与 `redirect` 模式下，**局域网设备代理控制**会在内核 `PREROUTING` 阶段（`iptables` 或 `nftables`）按源 MAC、IPv4、CIDR 或 IPv6 对局域网转发设备进行过滤，支持**全部设备**、**仅指定设备走代理（白名单）**和**排除指定设备直连（黑名单）**三种模式。被放行的局域网设备同时跳过代理核心与 53 端口 DNS 劫持，保留路由器原生硬件转发；路由器本机自身出站不受影响。保存后实时热重载防火墙规则，无需重启核心。
+在 `tproxy` 与 `redirect` 模式下，**局域网设备代理控制**会在内核 `PREROUTING` 阶段（`iptables` 或 `nftables`）按源 MAC、IPv4、CIDR 或 IPv6 对局域网转发设备进行过滤，支持**全部设备**、**仅指定设备走代理（白名单）**和**排除指定设备直连（黑名单）**三种模式。被放行的局域网设备同时跳过代理核心与 53 端口 DNS 劫持，保留路由器原生硬件转发；启用过滤时还可通过**同时代理本机（路由器）自身流量**控制是否拦截宿主机 `OUTPUT` 与 `/etc/resolv.conf`（白名单模式默认关闭，避免未代理设备的查询经本机 `dnsmasq` 误入核心或产生本机 PTR 回环）。保存后实时热重载防火墙规则，无需重启核心。
+
+在 Linux 的 `tproxy` 模式下，**TPROXY 模式下临时关闭 bridge-nf-call-iptables** 会在 TPROXY 运行期间临时将 `net.bridge.bridge-nf-call-iptables` 与 `net.bridge.bridge-nf-call-ip6tables` 设为 `0`，并在停止或切换模式时恢复原值，用于解决开启 `br_netfilter`（如运行 Docker 的路由器）时网桥局域网设备 TPROXY 超时的问题。在 Docker 中需配置 `privileged: true` 或挂载 `- /proc/sys/net/bridge:/proc/sys/net/bridge:rw`，也可直接在宿主机执行 `sysctl -w net.bridge.bridge-nf-call-iptables=0` 与 `sysctl -w net.bridge.bridge-nf-call-ip6tables=0`。
 

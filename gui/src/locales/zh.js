@@ -393,6 +393,7 @@ export default {
     preferModeWhenUpdate: "解析订阅链接/更新时优先使用",
     tproxyExcludedInterfaces: "排除的网卡名前缀",
     tproxyExcludedInterfacesPlaceholder: "docker*、veth*、wg*、ppp*",
+    tproxyDisableBridgeNf: "TPROXY 模式下临时关闭 bridge-nf-call-iptables",
     tunAutoRoute: "自动路由",
     ipForwardOn: "开启 IP 转发",
     portSharingOn: "允许局域网的连接",
@@ -449,6 +450,8 @@ export default {
         "★tproxy: 支持udp，不支持docker。★redirect: docker友好，不支持udp；开启 DNS 接管时，还需要占用本地53端口以应对dns污染。★tun: 由核心打开 TUN 设备并接管默认路由；支持 Linux、Windows、macOS 与 UDP，自动排除 v2rayA 与核心自身，并可按进程名排除其他进程。Windows 与 macOS 上直接查询局域网 DNS 的应用仍会绕过它。",
       tproxyExcludedInterfaces:
         "设置不经过透明代理的网卡前缀。支持通配符 * (iptables模式下会自动转换为 +)。例如: docker*, veth*, wg*, ppp*。多个前缀用逗号隔开。 OpenWrt 默认代理 LAN 网桥流量；在此添加 br-* 会排除这些网桥。",
+      tproxyDisableBridgeNf:
+        "在 TPROXY 运行期间临时将 net.bridge.bridge-nf-call-iptables 与 bridge-nf-call-ip6tables 设为 0（停止或切换模式时自动恢复），避免 br_netfilter 导致网桥局域网设备（如运行 Docker 的路由器 br-lan）TPROXY 超时。需具备 /proc/sys/net/bridge 写权限（Docker 可添加 privileged: true 或挂载 - /proc/sys/net/bridge:/proc/sys/net/bridge:rw），或在宿主机执行：sysctl -w net.bridge.bridge-nf-call-iptables=0 与 sysctl -w net.bridge.bridge-nf-call-ip6tables=0。",
       tunAutoRoute:
         "开启时，v2rayA 自行安装路由；开启 DNS 接管时还会设置系统 DNS。关闭时，需要提供自定义的启动/停止脚本手动配置路由。",
       tunExcludeProcesses:
@@ -892,7 +895,7 @@ export default {
   tproxyLanClients: {
     title: "局域网设备代理控制",
     subtitle:
-      "在内核层按源 MAC、IP 或网段过滤局域网转发设备。被放行的设备不经过核心与 DNS 劫持，保留路由器硬件加速；路由器本机出站不受影响。",
+      "在内核层按源 MAC、IP 或网段过滤局域网转发设备。被放行的设备不经过核心与 DNS 劫持，保留路由器硬件加速。",
     modeLabel: "过滤模式",
     modes: {
       all: "全部设备",
@@ -904,6 +907,10 @@ export default {
       denyDesc:
         "黑名单模式：下方已启用设备在内核层直接放行，其余局域网设备照常代理。",
     },
+    proxyLocal: {
+      title: "同时代理本机（路由器）自身流量",
+      hint: "控制是否拦截宿主机/路由器自身的 OUTPUT 出站与 /etc/resolv.conf。在运行 dnsmasq 的路由器上使用白名单模式时建议关闭，避免未代理设备的 DNS 查询经 dnsmasq 误入核心或产生本机 PTR 回环。",
+    },
     summary: {
       all: "全部设备",
       allowCount: "仅指定 {count} 台",
@@ -914,7 +921,7 @@ export default {
     alerts: {
       all: "当前为全部设备模式：所有局域网设备均遵循透明代理策略，不注入额外客户端源过滤规则。",
       allowEmpty:
-        "白名单模式下当前没有已启用的设备：保存后所有局域网设备都将直接直连，仅路由器本机按代理策略运行。",
+        "白名单模式下当前没有已启用的设备：保存后所有局域网设备都将直接直连。",
       allowActive:
         "已启用 {count} 条白名单规则：仅匹配设备进入透明代理与 DNS 分流，其他局域网设备在内核层直接放行并保留硬件加速。",
       denyActive:

@@ -102,6 +102,12 @@ describe("the LAN device proxy control dialog", () => {
     await allowBtn!.trigger("click");
     await flushPromises();
 
+    // Allowlist mode defaults proxyLocal to false.
+    const proxyLocalSwitch = w.get<HTMLInputElement>(
+      `input[aria-label="${en.tproxyLanClients.proxyLocal.title}"]`,
+    );
+    expect(proxyLocalSwitch.element.checked).toBe(false);
+
     // Warning alert appears when allowlist has 0 enabled devices.
     expect(w.text()).toContain(en.tproxyLanClients.alerts.allowEmpty);
 
@@ -119,23 +125,26 @@ describe("the LAN device proxy control dialog", () => {
     await flushPromises();
 
     // Manually add an IPv4 entry and reject an invalid entry first.
-    const inputs = w.findAll<HTMLInputElement>("input");
-    await inputs[0].setValue("bad-input");
+    const textInputs = w.findAll<HTMLInputElement>(
+      'input:not([type="checkbox"])',
+    );
+    await textInputs[0].setValue("bad-input");
     await buttonByText(w, en.tproxyLanClients.manualAdd.add).trigger("click");
     await flushPromises();
     expect(w.text()).toContain(en.tproxyLanClients.manualAdd.invalidAddress);
 
-    await inputs[0].setValue("192.168.2.50");
-    await inputs[1].setValue("FN-NAS");
+    await textInputs[0].setValue("192.168.2.50");
+    await textInputs[1].setValue("FN-NAS");
     await buttonByText(w, en.tproxyLanClients.manualAdd.add).trigger("click");
     await flushPromises();
 
-    // Save sends canonical entries and emits close(true).
+    // Save sends canonical entries + proxyLocal=false and emits close(true).
     await buttonByText(w, en.operations.save).trigger("click");
     await flushPromises();
 
     expect(api.putTproxyLanClients).toHaveBeenCalledWith({
       mode: "allow",
+      proxyLocal: false,
       entries: [
         {
           value: "192.168.2.50",
@@ -153,5 +162,34 @@ describe("the LAN device proxy control dialog", () => {
     });
     expect(noticeState.current?.text).toBe(en.tproxyLanClients.saved);
     expect(w.emitted("close")).toEqual([[true]]);
+  });
+
+  test("toggles proxyLocal explicitly and defaults deny mode to true", async () => {
+    const w = mountWithApp(TproxyLanClientsDialog);
+    await flushPromises();
+
+    // Switch to deny mode -> proxyLocal defaults to true.
+    const denyBtn = w
+      .findAll('[role="radio"]')
+      .find((el) => el.text().includes(en.tproxyLanClients.modes.deny));
+    await denyBtn!.trigger("click");
+    await flushPromises();
+
+    const sw = w.get<HTMLInputElement>(
+      `input[aria-label="${en.tproxyLanClients.proxyLocal.title}"]`,
+    );
+    expect(sw.element.checked).toBe(true);
+
+    // Explicitly turn proxyLocal off and save.
+    await sw.setValue(false);
+    await flushPromises();
+    await buttonByText(w, en.operations.save).trigger("click");
+    await flushPromises();
+
+    expect(api.putTproxyLanClients).toHaveBeenCalledWith({
+      mode: "deny",
+      proxyLocal: false,
+      entries: [],
+    });
   });
 });

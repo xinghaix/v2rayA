@@ -400,6 +400,7 @@ export default {
     preferModeWhenUpdate: "구독 및 GFWList 업데이트 시 모드",
     tproxyExcludedInterfaces: "제외할 인터페이스 접두사",
     tproxyExcludedInterfacesPlaceholder: "docker*, veth*, wg*, ppp*",
+    tproxyDisableBridgeNf: "TPROXY에서 bridge-nf-call-iptables 임시 비활성화",
     tunAutoRoute: "자동 라우트",
     ipForwardOn: "IP 포워딩",
     portSharingOn: "포트 공유",
@@ -459,6 +460,8 @@ export default {
         "★tproxy: UDP를 지원하지만 Docker는 지원하지 않습니다. ★redirect: Docker에 적합하지만 UDP를 지원하지 않습니다. DNS 가로채기가 켜져 있을 때 DNS 오염 방지를 위해 로컬 포트 53을 사용합니다. ★tun: 코어가 TUN 장치를 열고 기본 라우트를 가져갑니다. Linux, Windows, macOS와 UDP를 지원하며 v2rayA와 코어를 자동으로 제외하고 다른 프로세스를 이름으로 제외할 수 있습니다. Windows와 macOS에서는 LAN DNS에 직접 질의하는 애플리케이션이 여전히 우회합니다.",
       tproxyExcludedInterfaces:
         "투명 프록시를 거치지 않을 네트워크 인터페이스 접두사를 설정합니다. 와일드카드 *를 지원합니다(iptables 모드에서는 자동으로 +로 변환). 예: docker*, veth*, wg*, ppp*. 여러 접두사는 쉼표로 구분하세요. OpenWrt에서는 기본적으로 LAN 브리지 트래픽도 프록시를 거칩니다. 여기에 br-*를 추가하면 제외됩니다.",
+      tproxyDisableBridgeNf:
+        "TPROXY 실행 중 net.bridge.bridge-nf-call-iptables와 bridge-nf-call-ip6tables를 일시적으로 0으로 설정하고(종료 시 복원) br_netfilter로 인해 브리지 LAN 기기(예: Docker 실행 라우터)에서 TPROXY가 타임아웃되는 문제를 방지합니다. /proc/sys/net/bridge 쓰기 권한이 필요하며(Docker에서는 privileged: true 또는 - /proc/sys/net/bridge:/proc/sys/net/bridge:rw 마운트 추가), 호스트에서 직접 sysctl -w net.bridge.bridge-nf-call-iptables=0 및 sysctl -w net.bridge.bridge-nf-call-ip6tables=0 을 실행할 수도 있습니다.",
       tunAutoRoute:
         "활성화하면 v2rayA가 라우트를 직접 설치하고 DNS 가로채기가 켜져 있을 때 시스템 DNS 설정을 변경합니다. 비활성화하면 라우팅을 직접 구성할 시작/종료 스크립트를 제공해야 합니다.",
       tunExcludeProcesses:
@@ -909,7 +912,7 @@ export default {
   tproxyLanClients: {
     title: "LAN 기기 프록시 제어",
     subtitle:
-      "커널 수준에서 전달되는 LAN 기기를 소스 MAC, IP 또는 CIDR로 필터링합니다. 우회된 기기는 코어와 DNS 하이재킹을 거치지 않고 라우터 하드웨어 NAT를 유지합니다. 라우터 자체 트래픽에는 영향을 주지 않습니다.",
+      "커널 수준에서 전달되는 LAN 기기를 소스 MAC, IP 또는 CIDR로 필터링합니다. 우회된 기기는 코어와 DNS 하이재킹을 거치지 않고 라우터 하드웨어 NAT를 유지합니다.",
     modeLabel: "필터 모드",
     modes: {
       all: "모든 기기",
@@ -921,6 +924,10 @@ export default {
       denyDesc:
         "제외 목록: 아래 활성화된 기기는 커널에서 직접 연결하고 나머지 LAN 기기는 프록시를 사용합니다.",
     },
+    proxyLocal: {
+      title: "라우터/호스트 자체 트래픽도 프록시",
+      hint: "호스트의 OUTPUT 트래픽과 /etc/resolv.conf 가로채기 여부를 제어합니다. dnsmasq가 실행 중인 라우터에서 허용 목록 모드를 쓸 때는 꺼 두는 것을 권장합니다(제외된 기기의 DNS가 v2raya_core로 유입되거나 로컬 PTR 루프가 생기는 것을 방지).",
+    },
     summary: {
       all: "모든 기기",
       allowCount: "{count}대 허용",
@@ -931,7 +938,7 @@ export default {
     alerts: {
       all: "클라이언트 소스 필터링 없이 모든 LAN 기기가 투명 프록시 정책을 따릅니다.",
       allowEmpty:
-        "허용 목록에 활성화된 기기가 없습니다. 저장하면 모든 LAN 기기가 직접 연결되며 라우터 자체 트래픽만 프록시를 따릅니다.",
+        "허용 목록에 활성화된 기기가 없습니다. 저장하면 모든 LAN 기기가 직접 연결됩니다.",
       allowActive:
         "활성 규칙 {count}개: 일치하는 LAN 기기만 투명 프록시 및 DNS 모듈을 사용하며, 그 외 기기는 커널에서 바로 직결됩니다.",
       denyActive:

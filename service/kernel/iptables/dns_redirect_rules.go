@@ -47,12 +47,20 @@ func legacyDnsBypass(bin string, dnsHijack bool) string {
 // local or LAN TCP query would hit TP_OUT/TP_PRE first, be redirected to
 // 52345 and miss the DNS module.
 func legacyDnsRedirectHooks(bin string, dnsHijack bool) string {
-	return legacyDnsRedirectHooksWithTarget(bin, dnsHijack, "DNS_REDIRECT")
+	return legacyDnsRedirectHooksWithTarget(bin, dnsHijack, "DNS_REDIRECT", true)
 }
 
-func legacyDnsRedirectHooksWithTarget(bin string, dnsHijack bool, preTarget string) string {
+func legacyDnsRedirectHooksWithTarget(bin string, dnsHijack bool, preTarget string, proxyLocal bool) string {
 	if !dnsHijack {
 		return ""
+	}
+	if !proxyLocal {
+		return fmt.Sprintf(`# DNS 跳转在 TP_PRE 之后插入：-I 总是插到链首，后插入者排在前面，
+# 因此 DNS 规则实际位于通用透明代理规则之前（否则局域网 TCP DNS 会
+# 先命中 TP_PRE 被重定向到 52345，绕过 DNS 模块）。
+%s -w 2 -t nat -I PREROUTING -p udp --dport 53 -j %s
+%s -w 2 -t nat -I PREROUTING -p tcp --dport 53 -j %s
+`, bin, preTarget, bin, preTarget)
 	}
 	return fmt.Sprintf(`# DNS 跳转在 TP_PRE/TP_OUT 之后插入：-I 总是插到链首，后插入者排在前面，
 # 因此 DNS 规则实际位于通用透明代理规则之前（否则本机/局域网 TCP DNS 会

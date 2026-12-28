@@ -447,9 +447,15 @@ func GetTproxyLanClients() TproxyLanClients {
 			Enabled: e.Enabled,
 		})
 	}
+	var proxyLocal *bool
+	if mode == LanClientFilterAllow || mode == LanClientFilterDeny {
+		v := (TproxyLanClients{Mode: mode, ProxyLocal: raw.ProxyLocal}).ShouldProxyLocal()
+		proxyLocal = &v
+	}
 	return TproxyLanClients{
-		Mode:    mode,
-		Entries: entries,
+		Mode:       mode,
+		ProxyLocal: proxyLocal,
+		Entries:    entries,
 	}
 }
 func GetConnectedServers() (wts *NodeRefs) {

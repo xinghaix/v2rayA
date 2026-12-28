@@ -44,7 +44,10 @@ func TestLanClientsAllModeLeavesRulesUnchanged(t *testing.T) {
 	}
 }
 
+func boolPtr(v bool) *bool { return &v }
+
 func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
+	// Default allow mode: proxyLocal=false (isolates host OUTPUT & loopback).
 	withMockLanClients(t, configure.TproxyLanClients{
 		Mode:    configure.LanClientFilterAllow,
 		Entries: sampleLanClientEntries(),
@@ -53,43 +56,65 @@ func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
 	rules := legacyTproxyRules(t, true)
 	for _, want := range []string{
 		"iptables -w 2 -t mangle -N TP_PRE_GATE",
-		"iptables -w 2 -t mangle -A TP_PRE_GATE -i lo -g TP_PRE",
-		"iptables -w 2 -t mangle -A TP_PRE_GATE -m addrtype --src-type LOCAL -g TP_PRE",
+		"iptables -w 2 -t mangle -A TP_PRE_GATE -i lo -j RETURN",
+		"iptables -w 2 -t mangle -A TP_PRE_GATE -m addrtype --src-type LOCAL -j RETURN",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g TP_PRE",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.10 -g TP_PRE",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.128/25 -g TP_PRE",
 		"iptables -w 2 -t mangle -I PREROUTING -j TP_PRE_GATE",
-		"iptables -w 2 -t mangle -I OUTPUT -j TP_OUT",
 		"iptables -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE",
-		"iptables -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK",
+		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -i lo -j RETURN",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g TP_PRE",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -s 2408:824e:148:1e00::10 -g TP_PRE",
 		"ip6tables -w 2 -t mangle -I PREROUTING -j TP_PRE_GATE",
 		"ip6tables -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE",
 	} {
 		if !strings.Contains(rules, want) {
-			t.Fatalf("missing %q in legacy tproxy allow rules:\n%s", want, rules)
+			t.Fatalf("missing %q in legacy tproxy allow (proxyLocal=false) rules:\n%s", want, rules)
 		}
 	}
-	// Disabled entry, IPv6 in iptables, IPv4 in ip6tables, and catch-all -g must be absent.
+	// Disabled entry, IPv6 in iptables, IPv4 in ip6tables, catch-all -g, and all OUTPUT hooks must be absent.
 	for _, forbidden := range []string{
 		"192.168.2.99",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 2408:",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.10",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -g TP_PRE",
+		"TP_OUT",
+		"iptables -w 2 -t mangle -I OUTPUT",
+		"ip6tables -w 2 -t mangle -I OUTPUT",
+		"-A TP_PRE_GATE -i lo -g TP_PRE",
 	} {
 		if strings.Contains(rules, forbidden) {
-			t.Fatalf("unexpected %q in legacy tproxy allow rules:\n%s", forbidden, rules)
+			t.Fatalf("unexpected %q in legacy tproxy allow (proxyLocal=false) rules:\n%s", forbidden, rules)
 		}
 	}
-
-	// Chain creation must precede PREROUTING hook.
 	if strings.Index(rules, "iptables -w 2 -t mangle -N TP_PRE_GATE") > strings.Index(rules, "iptables -w 2 -t mangle -I PREROUTING -j TP_PRE_GATE") {
 		t.Fatalf("TP_PRE_GATE must be created before PREROUTING hook")
+	}
+
+	// Explicit proxyLocal=true keeps OUTPUT hooks and local/lo passthrough.
+	withMockLanClients(t, configure.TproxyLanClients{
+		Mode:       configure.LanClientFilterAllow,
+		ProxyLocal: boolPtr(true),
+		Entries:    sampleLanClientEntries(),
+	})
+	rulesLocal := legacyTproxyRules(t, true)
+	for _, want := range []string{
+		"iptables -w 2 -t mangle -A TP_PRE_GATE -i lo -g TP_PRE",
+		"iptables -w 2 -t mangle -A TP_PRE_GATE -m addrtype --src-type LOCAL -g TP_PRE",
+		"iptables -w 2 -t mangle -I OUTPUT -j TP_OUT",
+		"iptables -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK",
+		"ip6tables -w 2 -t mangle -I OUTPUT -j TP_OUT",
+		"ip6tables -w 2 -t mangle -I OUTPUT -p tcp --dport 53 -j DNS_MARK",
+	} {
+		if !strings.Contains(rulesLocal, want) {
+			t.Fatalf("missing %q in legacy tproxy allow (proxyLocal=true) rules:\n%s", want, rulesLocal)
+		}
 	}
 }
 
 func TestLegacyTproxyAndRedirectLanClientsDenyMode(t *testing.T) {
+	// Default deny mode keeps proxyLocal=true.
 	withMockLanClients(t, configure.TproxyLanClients{
 		Mode:    configure.LanClientFilterDeny,
 		Entries: sampleLanClientEntries(),
@@ -97,9 +122,11 @@ func TestLegacyTproxyAndRedirectLanClientsDenyMode(t *testing.T) {
 
 	tproxy := legacyTproxyRules(t, true)
 	for _, want := range []string{
+		"iptables -w 2 -t mangle -A TP_PRE_GATE -i lo -g TP_PRE",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -j RETURN",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.10 -j RETURN",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -g TP_PRE",
+		"iptables -w 2 -t mangle -I OUTPUT -j TP_OUT",
 		"iptables -w 2 -t mangle -A DNS_MARK_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -j RETURN",
 		"iptables -w 2 -t mangle -A DNS_MARK_PRE_GATE -g DNS_MARK",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -s 2408:824e:148:1e00::10 -j RETURN",
@@ -123,9 +150,33 @@ func TestLegacyTproxyAndRedirectLanClientsDenyMode(t *testing.T) {
 			t.Fatalf("missing %q in legacy redirect deny rules:\n%s", want, redirect)
 		}
 	}
+
+	// Explicit proxyLocal=false in deny mode must RETURN lo/LOCAL before catch-all -g and omit OUTPUT hooks.
+	withMockLanClients(t, configure.TproxyLanClients{
+		Mode:       configure.LanClientFilterDeny,
+		ProxyLocal: boolPtr(false),
+		Entries:    sampleLanClientEntries(),
+	})
+	redirectNoLocal := legacyRedirectRules(t, true)
+	for _, want := range []string{
+		"iptables -w 2 -t nat -A TP_PRE_GATE -i lo -j RETURN",
+		"iptables -w 2 -t nat -A TP_PRE_GATE -m addrtype --src-type LOCAL -j RETURN",
+		"iptables -w 2 -t nat -A TP_PRE_GATE -g TP_PRE",
+		"iptables -w 2 -t nat -I PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE",
+	} {
+		if !strings.Contains(redirectNoLocal, want) {
+			t.Fatalf("missing %q in legacy redirect deny (proxyLocal=false) rules:\n%s", want, redirectNoLocal)
+		}
+	}
+	for _, forbidden := range []string{"TP_OUT", "iptables -w 2 -t nat -I OUTPUT", "ip6tables -w 2 -t nat -I OUTPUT"} {
+		if strings.Contains(redirectNoLocal, forbidden) {
+			t.Fatalf("unexpected %q in legacy redirect deny (proxyLocal=false) rules:\n%s", forbidden, redirectNoLocal)
+		}
+	}
 }
 
 func TestNftTproxyAndRedirectLanClientsAllowAndDeny(t *testing.T) {
+	// Default allow mode: proxyLocal=false omits chain tp_out and chain output, and RETURNs lo/local.
 	withMockLanClients(t, configure.TproxyLanClients{
 		Mode:    configure.LanClientFilterAllow,
 		Entries: sampleLanClientEntries(),
@@ -139,8 +190,8 @@ func TestNftTproxyAndRedirectLanClientsAllowAndDeny(t *testing.T) {
 		"192.168.2.10",
 		"192.168.2.128/25",
 		"chain tp_pre_gate {",
-		`iifname "lo" goto tp_pre`,
-		"fib saddr type local goto tp_pre",
+		`iifname "lo" return`,
+		"fib saddr type local return",
 		"ether saddr @lan_clients_mac goto tp_pre",
 		"ip saddr @lan_clients_v4 goto tp_pre",
 		"chain dns_mark_pre_gate {",
@@ -148,11 +199,26 @@ func TestNftTproxyAndRedirectLanClientsAllowAndDeny(t *testing.T) {
 		"jump tp_pre_gate",
 	} {
 		if !strings.Contains(tproxy, want) {
-			t.Fatalf("missing %q in nft tproxy allow table:\n%s", want, tproxy)
+			t.Fatalf("missing %q in nft tproxy allow (proxyLocal=false) table:\n%s", want, tproxy)
 		}
 	}
-	if strings.Contains(tproxy, "192.168.2.99") {
-		t.Fatalf("disabled entry leaked into nft tproxy table:\n%s", tproxy)
+	for _, forbidden := range []string{"192.168.2.99", "chain tp_out {", "chain output {", `iifname "lo" goto`} {
+		if strings.Contains(tproxy, forbidden) {
+			t.Fatalf("unexpected %q in nft tproxy allow (proxyLocal=false) table:\n%s", forbidden, tproxy)
+		}
+	}
+
+	// Explicit proxyLocal=true in allow mode restores output/tp_out and lo/local goto.
+	withMockLanClients(t, configure.TproxyLanClients{
+		Mode:       configure.LanClientFilterAllow,
+		ProxyLocal: boolPtr(true),
+		Entries:    sampleLanClientEntries(),
+	})
+	tproxyLocal := nftTproxyTable(t, true)
+	for _, want := range []string{"chain tp_out {", "chain output {", `iifname "lo" goto tp_pre`, "fib saddr type local goto tp_pre"} {
+		if !strings.Contains(tproxyLocal, want) {
+			t.Fatalf("missing %q in nft tproxy allow (proxyLocal=true) table:\n%s", want, tproxyLocal)
+		}
 	}
 
 	// Empty allowlist must not emit empty sets (invalid nft syntax).
@@ -168,7 +234,7 @@ func TestNftTproxyAndRedirectLanClientsAllowAndDeny(t *testing.T) {
 		t.Fatalf("empty allowlist must still install tp_pre_gate to bypass LAN clients:\n%s", emptyAllow)
 	}
 
-	// Deny mode in nftRedirect.
+	// Deny mode in nftRedirect (default proxyLocal=true keeps tp_out).
 	withMockLanClients(t, configure.TproxyLanClients{
 		Mode:    configure.LanClientFilterDeny,
 		Entries: sampleLanClientEntries(),
@@ -176,16 +242,32 @@ func TestNftTproxyAndRedirectLanClientsAllowAndDeny(t *testing.T) {
 	redir := nftRedirectTable(t, true)
 	for _, want := range []string{
 		"chain tp_rule_pre_gate {",
+		`iifname "lo" goto tp_rule`,
 		"ether saddr @lan_clients_mac return",
 		"ip saddr @lan_clients_v4 return",
 		"goto tp_rule",
 		"chain dns_redirect_pre_gate {",
 		"jump dns_redirect_pre_gate",
 		"jump tp_rule_pre_gate",
+		"chain tp_out {",
 	} {
 		if !strings.Contains(redir, want) {
 			t.Fatalf("missing %q in nft redirect deny table:\n%s", want, redir)
 		}
+	}
+
+	// Deny mode in nftRedirect with proxyLocal=false omits tp_out and RETURNs lo/local.
+	withMockLanClients(t, configure.TproxyLanClients{
+		Mode:       configure.LanClientFilterDeny,
+		ProxyLocal: boolPtr(false),
+		Entries:    sampleLanClientEntries(),
+	})
+	redirNoLocal := nftRedirectTable(t, true)
+	if strings.Contains(redirNoLocal, "chain tp_out {") {
+		t.Fatalf("nft redirect with proxyLocal=false must omit chain tp_out:\n%s", redirNoLocal)
+	}
+	if !strings.Contains(redirNoLocal, `iifname "lo" return`) || !strings.Contains(redirNoLocal, "fib saddr type local return") {
+		t.Fatalf("nft redirect deny with proxyLocal=false must return lo/local:\n%s", redirNoLocal)
 	}
 }
 

@@ -281,6 +281,7 @@ func deleteTransparentProxyRulesKeepSystemProxy() {
 		iptables.Tproxy.GetCleanCommands().Run(false)
 		iptables.Redirect.GetCleanCommands().Run(false)
 		iptables.DropSpoofing.GetCleanCommands().Run(false)
+		restoreTproxyBridgeNf()
 	}
 	stopBoundDeviceGuard()
 	time.Sleep(30 * time.Millisecond)
@@ -381,21 +382,31 @@ ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + 
 		}
 		return dnsRedirect
 	}
-	dnsRedirect := `
-iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
-iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
-iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-` + iptables.LegacyNatDnsPreroutingCommands("iptables", dnsPort, lanClients)
-	if ipv6 {
-		dnsRedirect += `
-ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
-ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
-ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-` + iptables.LegacyNatDnsPreroutingCommands("ip6tables", dnsPort, lanClients)
+	proxyLocal := lanClients.ShouldProxyLocal()
+	var b strings.Builder
+	b.WriteByte('\n')
+	if proxyLocal {
+		b.WriteString("iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN\n")
 	}
-	return dnsRedirect
+	b.WriteString("iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN\n")
+	if proxyLocal {
+		fmt.Fprintf(&b, "iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port %s\n", dnsPort)
+		fmt.Fprintf(&b, "iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port %s\n", dnsPort)
+	}
+	b.WriteString(iptables.LegacyNatDnsPreroutingCommands("iptables", dnsPort, lanClients))
+	if ipv6 {
+		b.WriteByte('\n')
+		if proxyLocal {
+			b.WriteString("ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN\n")
+		}
+		b.WriteString("ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN\n")
+		if proxyLocal {
+			fmt.Fprintf(&b, "ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port %s\n", dnsPort)
+			fmt.Fprintf(&b, "ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port %s\n", dnsPort)
+		}
+		b.WriteString(iptables.LegacyNatDnsPreroutingCommands("ip6tables", dnsPort, lanClients))
+	}
+	return b.String()
 }
 
 func wrapMissingIptablesMacErr(err error) error {
@@ -445,6 +456,7 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 			}
 			return fmt.Errorf("could not set up transparent proxy in tproxy mode: %w", err)
 		}
+		applyTproxyBridgeNf(setting.TproxyDisableBridgeNf, iptables.IsIPv6Supported())
 		iptables.SetWatcher(iptables.Tproxy)
 	case configure.TransparentRedirect:
 		if conf.GetEnvironmentConfig().RedirectBoundDevice {
@@ -487,20 +499,30 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 		}
 		dnsSetter := iptables.Setter{Cmds: legacyDNSRedirectCommandsWithClients(dnsPort, iptables.IsIPv6Supported(), lanClients)}
 		if iptables.IsNft() {
-			// OpenWrt nftables installations need not provide iptables NAT.
-			dnsSetter = iptables.NftDNSRedirect(dnsPort, iptables.IsIPv6Supported())
+			if lanClients.ShouldProxyLocal() {
+				// OpenWrt nftables installations need not provide iptables NAT.
+				dnsSetter = iptables.NftDNSRedirect(dnsPort, iptables.IsIPv6Supported())
+			} else {
+				// NftDNSRedirect only installs an output hook; incoming LAN
+				// DNS queries are already handled by the prerouting chain.
+				dnsSetter = iptables.Setter{}
+			}
 		}
 		if e := runDNSRedirect(dnsSetter, iptables.IsNft(), requireDNS, cleanDnsRedirectRules); e != nil {
 			return fmt.Errorf("could not redirect DNS to the DNS module: %w", e)
 		}
 
-		if couldListenLocalhost, e := CouldLocalDnsListen(); couldListenLocalhost {
-			if e != nil {
-				log.Warn("only listen at 127.0.0.17: %v", e)
+		if lanClients.ShouldProxyLocal() {
+			if couldListenLocalhost, e := CouldLocalDnsListen(); couldListenLocalhost {
+				if e != nil {
+					log.Warn("only listen at 127.0.0.17: %v", e)
+				}
+				resetResolvHijacker()
+			} else {
+				log.Warn("writeTransparentProxyRules: %v", e)
 			}
-			resetResolvHijacker()
 		} else {
-			log.Warn("writeTransparentProxyRules: %v", e)
+			removeResolvHijacker()
 		}
 	}
 	return nil

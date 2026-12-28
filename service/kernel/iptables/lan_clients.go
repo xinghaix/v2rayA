@@ -29,8 +29,10 @@ func lanClientPartitions(cfg configure.TproxyLanClients) (macs, v4s, v6s []strin
 }
 
 // legacyLanClientGate builds an iptables/ip6tables gate chain that filters
-// forwarded LAN sources while always letting router-local and loopback traffic
-// through via --goto (-g), touching no extra fwmark bits.
+// forwarded LAN sources via --goto (-g), touching no extra fwmark bits.
+// When cfg.ShouldProxyLocal() is true, loopback and router-local traffic pass
+// through into targetChain; when false, loopback and router-local traffic
+// explicitly RETURN so neither allow nor deny mode intercepts host traffic.
 //
 // When filtering is inactive ("all"), it returns ("", targetChain) so callers
 // produce byte-for-byte identical rules to upstream.
@@ -46,9 +48,15 @@ func legacyLanClientGate(bin, table, gateChain, targetChain string, cfg configur
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s -w 2 -t %s -N %s\n", bin, table, gateChain)
-	// Always preserve router-local traffic and OUTPUT->lo loopback re-entry.
-	fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -i lo -g %s\n", bin, table, gateChain, targetChain)
-	fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -m addrtype --src-type LOCAL -g %s\n", bin, table, gateChain, targetChain)
+	if cfg.ShouldProxyLocal() {
+		// Preserve router-local traffic and OUTPUT->lo loopback re-entry.
+		fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -i lo -g %s\n", bin, table, gateChain, targetChain)
+		fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -m addrtype --src-type LOCAL -g %s\n", bin, table, gateChain, targetChain)
+	} else {
+		// Isolate router-local and loopback traffic from transparent interception.
+		fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -i lo -j RETURN\n", bin, table, gateChain)
+		fmt.Fprintf(&b, "%s -w 2 -t %s -A %s -m addrtype --src-type LOCAL -j RETURN\n", bin, table, gateChain)
+	}
 
 	switch cfg.Mode {
 	case configure.LanClientFilterAllow:
@@ -125,8 +133,13 @@ func nftLanClientGateChain(chainName, targetChain string, cfg configure.TproxyLa
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "    chain %s {\n", chainName)
-	fmt.Fprintf(&b, "        iifname \"lo\" goto %s\n", targetChain)
-	fmt.Fprintf(&b, "        fib saddr type local goto %s\n", targetChain)
+	if cfg.ShouldProxyLocal() {
+		fmt.Fprintf(&b, "        iifname \"lo\" goto %s\n", targetChain)
+		fmt.Fprintf(&b, "        fib saddr type local goto %s\n", targetChain)
+	} else {
+		b.WriteString("        iifname \"lo\" return\n")
+		b.WriteString("        fib saddr type local return\n")
+	}
 	switch cfg.Mode {
 	case configure.LanClientFilterAllow:
 		if hasMAC {

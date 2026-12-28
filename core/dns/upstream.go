@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	maxUpstreamIdleConns   = 8
-	upstreamIdleConnMaxAge = 45 * time.Second
+	maxUpstreamIdleConns     = 8
+	maxConcurrentStreamConns = 8
+	upstreamIdleConnMaxAge   = 45 * time.Second
 )
 
 var (
@@ -88,6 +89,8 @@ type UpstreamInstance struct {
 	isIPLiteral         bool
 	tlsSessionOnce      sync.Once
 	tlsSessionCache     tls.ClientSessionCache
+	streamSemOnce       sync.Once
+	streamSem           chan struct{}
 	poolMu              sync.Mutex
 	poolClosed          bool
 	idleConns           []pooledStreamConn
@@ -106,11 +109,33 @@ func newUpstreamInstance(id, addr, proto, proxyTag, serverName string, bootstrap
 		ServerName:  serverName,
 		Client:      newMarkedDnsClient(proto),
 		isIPLiteral: isIPLiteralHostPort(addr),
+		streamSem:   make(chan struct{}, maxConcurrentStreamConns),
 	}
 	if proto == "tcp-tls" || proto == "tls" || proto == "https" {
 		inst.getTLSSessionCache()
 	}
 	return inst
+}
+
+func (u *UpstreamInstance) acquireStreamSlot(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u.streamSemOnce.Do(func() {
+		if u.streamSem == nil {
+			u.streamSem = make(chan struct{}, maxConcurrentStreamConns)
+		}
+	})
+	select {
+	case u.streamSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (u *UpstreamInstance) releaseStreamSlot() {
+	<-u.streamSem
 }
 
 func (u *UpstreamInstance) recordSuccess() {

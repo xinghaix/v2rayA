@@ -34,6 +34,7 @@ const loaded: Setting = {
   ipforward: true,
   portSharing: false,
   tproxyExcludedInterfaces: "docker*,veth*",
+  tproxyDisableBridgeNf: false,
   tunAutoRoute: true,
   tunRouteShellType: "bash",
   tunRouteShellPath: "/bin/bash",
@@ -365,5 +366,33 @@ describe("settings list", () => {
 
     await choose("Memory Optimization (GC)", "Low Memory (GOGC=25)");
     expect(wrapper.text()).toContain("under 256 MiB RAM");
+  });
+
+  test("toggles bridge-nf-call-iptables under TPROXY, shows Docker/sysctl guidance, and hides under Redirect", async () => {
+    await mountPage();
+    const label = "Disable bridge-nf-call-iptables in TPROXY";
+    expect(wrapper.find(`input[aria-label="${label}"]`).exists()).toBe(true);
+
+    await toggle(label, true);
+    expect(wrapper.text()).toContain("privileged: true");
+    expect(wrapper.text()).toContain(
+      "- /proc/sys/net/bridge:/proc/sys/net/bridge:rw",
+    );
+    expect(wrapper.text()).toContain(
+      "sysctl -w net.bridge.bridge-nf-call-iptables=0",
+    );
+    expect(wrapper.text()).toContain(
+      "sysctl -w net.bridge.bridge-nf-call-ip6tables=0",
+    );
+
+    await wrapper.get('button[type="submit"]').trigger("click");
+    await flushPromises();
+    expect(putSetting).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ tproxyDisableBridgeNf: true }),
+      { signal: expect.any(AbortSignal) },
+    );
+
+    await choose("Transparent Proxy/System Proxy Implementation", "redirect");
+    expect(wrapper.find(`input[aria-label="${label}"]`).exists()).toBe(false);
   });
 });

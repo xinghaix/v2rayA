@@ -169,6 +169,11 @@ func (m *UpstreamManager) exchangePooledStream(
 		return nil, 0, fmt.Errorf("dns pack: %w", err)
 	}
 
+	if err := upstream.acquireStreamSlot(ctx); err != nil {
+		return nil, 0, err
+	}
+	defer upstream.releaseStreamSlot()
+
 	if pooled := upstream.popIdleConn(target); pooled != nil {
 		start := time.Now()
 		resp, err := writeReadStreamDNS(ctx, pooled, packed, msg.Id)

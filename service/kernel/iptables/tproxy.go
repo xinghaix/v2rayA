@@ -60,29 +60,33 @@ func (t *legacyTproxy) GetSetupCommands(dnsHijack bool) Setter {
 		return NewErrorSetter(err)
 	}
 	lanClients := getTproxyLanClients()
+	proxyLocal := lanClients.ShouldProxyLocal()
 	tpPreGate4, tpPreTarget4 := legacyLanClientGate("iptables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
 	dnsMarkGate4, dnsMarkPreTarget4 := "", "DNS_MARK"
 	if dnsHijack {
 		dnsMarkGate4, dnsMarkPreTarget4 = legacyLanClientGate("iptables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
+	}
+	tpOutCreate4, tpOutHook4, tpOutRules4 := "", "", ""
+	if proxyLocal {
+		tpOutCreate4 = "iptables -w 2 -t mangle -N TP_OUT\n"
+		tpOutHook4 = "iptables -w 2 -t mangle -I OUTPUT -j TP_OUT\n"
+		tpOutRules4 = `
+iptables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
+iptables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
+iptables -w 2 -t mangle -A TP_OUT -p udp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
+`
 	}
 
 	commands := `
 ip rule add fwmark 0x40/0xc0 table 100
 ip route add local 0.0.0.0/0 dev lo table 100
 
-iptables -w 2 -t mangle -N TP_OUT
-iptables -w 2 -t mangle -N TP_PRE
+` + tpOutCreate4 + `iptables -w 2 -t mangle -N TP_PRE
 iptables -w 2 -t mangle -N TP_RULE
 ` + legacyDnsEarlyBypass("iptables", dnsHijack) + `
 iptables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("iptables", dnsHijack) + tpPreGate4 + dnsMarkGate4 + legacyDnsMarkHooksWithTarget("iptables", dnsHijack, dnsMarkPreTarget4) + `
-iptables -w 2 -t mangle -I OUTPUT -j TP_OUT
-iptables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget4 + `
-
-iptables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
-iptables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-iptables -w 2 -t mangle -A TP_OUT -p udp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-
+` + legacyDnsMarkChain("iptables", dnsHijack) + tpPreGate4 + dnsMarkGate4 + legacyDnsMarkHooksWithTarget("iptables", dnsHijack, dnsMarkPreTarget4, proxyLocal) + tpOutHook4 + `iptables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget4 + `
+` + tpOutRules4 + `
 iptables -w 2 -t mangle -A TP_PRE -i lo -m mark ! --mark 0x40/0xc0 -j RETURN
 iptables -w 2 -t mangle -A TP_PRE -p tcp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
 iptables -w 2 -t mangle -A TP_PRE -p udp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
@@ -116,23 +120,26 @@ iptables -w 2 -t mangle -A TP_RULE -j TP_MARK
 		if dnsHijack {
 			dnsMarkGate6, dnsMarkPreTarget6 = legacyLanClientGate("ip6tables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
 		}
+		tpOutCreate6, tpOutHook6, tpOutRules6 := "", "", ""
+		if proxyLocal {
+			tpOutCreate6 = "ip6tables -w 2 -t mangle -N TP_OUT\n"
+			tpOutHook6 = "ip6tables -w 2 -t mangle -I OUTPUT -j TP_OUT\n"
+			tpOutRules6 = `
+ip6tables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
+ip6tables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
+ip6tables -w 2 -t mangle -A TP_OUT -p udp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
+`
+		}
 		commands += `
 ip -6 rule add fwmark 0x40/0xc0 table 100
 ip -6 route add local ::/0 dev lo table 100
 
-ip6tables -w 2 -t mangle -N TP_OUT
-ip6tables -w 2 -t mangle -N TP_PRE
+` + tpOutCreate6 + `ip6tables -w 2 -t mangle -N TP_PRE
 ip6tables -w 2 -t mangle -N TP_RULE
 ` + legacyDnsEarlyBypass("ip6tables", dnsHijack) + `
 ip6tables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("ip6tables", dnsHijack) + tpPreGate6 + dnsMarkGate6 + legacyDnsMarkHooksWithTarget("ip6tables", dnsHijack, dnsMarkPreTarget6) + `
-ip6tables -w 2 -t mangle -I OUTPUT -j TP_OUT
-ip6tables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget6 + `
-
-ip6tables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
-ip6tables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-ip6tables -w 2 -t mangle -A TP_OUT -p udp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-
+` + legacyDnsMarkChain("ip6tables", dnsHijack) + tpPreGate6 + dnsMarkGate6 + legacyDnsMarkHooksWithTarget("ip6tables", dnsHijack, dnsMarkPreTarget6, proxyLocal) + tpOutHook6 + `ip6tables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget6 + `
+` + tpOutRules6 + `
 ip6tables -w 2 -t mangle -A TP_PRE -i lo -m mark ! --mark 0x40/0xc0 -j RETURN
 ip6tables -w 2 -t mangle -A TP_PRE -p tcp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
 ip6tables -w 2 -t mangle -A TP_PRE -p udp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
@@ -253,6 +260,7 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
 		return NewErrorSetter(err)
 	}
 	lanClients := getTproxyLanClients()
+	proxyLocal := lanClients.ShouldProxyLocal()
 	ipv6 := IsIPv6Supported()
 	lanClientSets, hasMAC, hasV4, hasV6 := nftLanClientSets(lanClients, ipv6)
 	tpPreTarget := "tp_pre"
@@ -265,6 +273,23 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
 			dnsMarkPreTarget = "dns_mark_pre_gate"
 			lanClientGates += nftLanClientGateChain("dns_mark_pre_gate", "dns_mark", lanClients, hasMAC, hasV4, hasV6)
 		}
+	}
+	tpOutChain := ""
+	outputChain := ""
+	if proxyLocal {
+		tpOutChain = `    chain tp_out {
+        meta mark & 0x80 == 0x80 return
+        meta l4proto { tcp, udp } fib saddr type local fib daddr type != local jump tp_rule
+    }
+
+`
+		outputChain = `    chain output {
+        type route hook output priority mangle - 5; policy accept;
+` + nftDnsMarkHooks(dnsHijack) + `
+        meta nfproto { ipv4, ipv6 } jump tp_out
+    }
+
+`
 	}
 
 	table := `
@@ -317,12 +342,7 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
         auto-merge
     }
 
-    chain tp_out {
-        meta mark & 0x80 == 0x80 return
-        meta l4proto { tcp, udp } fib saddr type local fib daddr type != local jump tp_rule
-    }
-
-    chain tp_pre {
+` + tpOutChain + `    chain tp_pre {
         iifname "lo" mark & 0xc0 != 0x40 return
         meta l4proto { tcp, udp } fib saddr type != local fib daddr type != local jump tp_rule
 ` + nftTproxyDNSBypass(dnsHijack) + `
@@ -331,13 +351,7 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
         meta l4proto { tcp, udp } mark & 0xc0 == 0x40 tproxy ip6 to [::1]:52345
     }
 
-` + nftTproxyDNSChains(dnsHijack) + lanClientGates + `    chain output {
-        type route hook output priority mangle - 5; policy accept;
-` + nftDnsMarkHooks(dnsHijack) + `
-        meta nfproto { ipv4, ipv6 } jump tp_out
-    }
-
-    chain prerouting {
+` + nftTproxyDNSChains(dnsHijack) + lanClientGates + outputChain + `    chain prerouting {
         type filter hook prerouting priority mangle - 5; policy accept;
 ` + nftDnsMarkHooksWithTarget(dnsHijack, dnsMarkPreTarget) + `
         meta nfproto { ipv4, ipv6 } jump ` + tpPreTarget + `

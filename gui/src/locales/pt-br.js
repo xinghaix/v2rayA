@@ -410,6 +410,7 @@ export default {
     preferModeWhenUpdate: "Modo ao atualizar assinaturas e GFWList",
     tproxyExcludedInterfaces: "Prefixos de interfaces excluídos",
     tproxyExcludedInterfacesPlaceholder: "docker*, veth*, wg*, ppp*",
+    tproxyDisableBridgeNf: "Desativar bridge-nf-call-iptables no TPROXY",
     tunAutoRoute: "Rota automática",
     ipForwardOn: "Encaminhamento de IP",
     portSharingOn: "Compartilhamento de portas",
@@ -472,6 +473,8 @@ export default {
         "★tproxy: suporta UDP, mas não Docker. ★redirect: compatível com Docker, mas não suporta UDP; quando a interceptação de DNS está ativada, também precisa ocupar a porta local 53 para evitar a poluição do DNS. ★tun: o núcleo abre um dispositivo TUN e assume a rota padrão; funciona em Linux, Windows e macOS, suporta UDP, exclui o v2rayA e o núcleo automaticamente e permite excluir outros processos pelo nome. No Windows e no macOS, aplicativos que consultam diretamente um resolvedor da rede local ainda o ignoram.",
       tproxyExcludedInterfaces:
         "Defina os prefixos das interfaces de rede que não devem passar pelo proxy transparente. O curinga * é aceito (convertido automaticamente em + no modo iptables). Por exemplo: docker*, veth*, wg*, ppp*. Separe vários prefixos com vírgulas. No OpenWrt, as pontes LAN passam pelo proxy por padrão; adicionar br-* aqui as exclui.",
+      tproxyDisableBridgeNf:
+        "Define temporariamente net.bridge.bridge-nf-call-iptables e bridge-nf-call-ip6tables como 0 enquanto o TPROXY está ativo (restaurado ao parar), evitando que o br_netfilter cause timeout em clientes LAN em ponte (ex.: roteadores com Docker). Requer permissão de escrita em /proc/sys/net/bridge (no Docker, adicione privileged: true ou monte - /proc/sys/net/bridge:/proc/sys/net/bridge:rw), ou execute no host: sysctl -w net.bridge.bridge-nf-call-iptables=0 e sysctl -w net.bridge.bridge-nf-call-ip6tables=0.",
       tunAutoRoute:
         "Quando ativado, o v2rayA instala as rotas por conta própria e altera as configurações de DNS do sistema quando a interceptação de DNS está ativada. Quando desativado, você deverá fornecer scripts de configuração e remoção que configurem o roteamento.",
       tunExcludeProcesses:
@@ -932,7 +935,7 @@ export default {
   tproxyLanClients: {
     title: "Controle de proxy por dispositivo LAN",
     subtitle:
-      "Filtra dispositivos encaminhados da LAN no nível do kernel (MAC, IP ou CIDR). Dispositivos ignorados pulam o núcleo e o desvio de DNS, preservando o NAT por hardware. O tráfego local do roteador não é afetado.",
+      "Filtra dispositivos encaminhados da LAN no nível do kernel (MAC, IP ou CIDR). Dispositivos ignorados pulam o núcleo e o desvio de DNS, preservando o NAT por hardware.",
     modeLabel: "Modo de filtragem",
     modes: {
       all: "Todos os dispositivos",
@@ -945,6 +948,10 @@ export default {
       denyDesc:
         "Lista de exclusão: os dispositivos ativos abaixo vão direto no kernel; os demais usam o proxy.",
     },
+    proxyLocal: {
+      title: "Aplicar proxy ao tráfego local do roteador / host",
+      hint: "Controla se o tráfego OUTPUT do host e /etc/resolv.conf são interceptados. Recomenda-se DESATIVADO no modo de lista de permissão em roteadores com dnsmasq para evitar que consultas DNS de clientes diretos entrem no v2raya_core ou gerem loops de PTR.",
+    },
     summary: {
       all: "Todos os dispositivos",
       allowCount: "{count} permitidos",
@@ -955,7 +962,7 @@ export default {
     alerts: {
       all: "Todos os dispositivos da LAN seguem a política de proxy transparente sem filtragem por origem.",
       allowEmpty:
-        "O modo de lista de permissão não tem dispositivos ativos. Após salvar, todos os dispositivos da LAN irão direto; apenas o tráfego local do roteador seguirá o proxy.",
+        "O modo de lista de permissão não tem dispositivos ativos. Após salvar, todos os dispositivos da LAN irão direto.",
       allowActive:
         "{count} regra(s) ativa(s): apenas os dispositivos correspondentes entram no proxy transparente e no módulo DNS; os demais saem direto no kernel.",
       denyActive:

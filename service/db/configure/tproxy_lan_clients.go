@@ -39,8 +39,9 @@ type LanClientEntry struct {
 }
 
 type TproxyLanClients struct {
-	Mode    LanClientFilterMode `json:"mode"`
-	Entries []LanClientEntry    `json:"entries"`
+	Mode       LanClientFilterMode `json:"mode"`
+	ProxyLocal *bool               `json:"proxyLocal,omitempty"`
+	Entries    []LanClientEntry    `json:"entries"`
 }
 
 func DefaultTproxyLanClients() TproxyLanClients {
@@ -52,6 +53,29 @@ func DefaultTproxyLanClients() TproxyLanClients {
 
 func (c TproxyLanClients) IsFilterActive() bool {
 	return c.Mode == LanClientFilterAllow || c.Mode == LanClientFilterDeny
+}
+
+// ShouldProxyLocal reports whether router/host-originated traffic (OUTPUT,
+// loopback, and /etc/resolv.conf hijack) should be transparently intercepted.
+// Mode "all" always intercepts host traffic. When a LAN client filter is
+// active, "allow" defaults to false (preventing host services such as dnsmasq
+// from leaking bypassed clients' DNS queries into v2raya_core) and "deny"
+// defaults to true.
+func (c TproxyLanClients) ShouldProxyLocal() bool {
+	switch c.Mode {
+	case LanClientFilterAllow:
+		if c.ProxyLocal != nil {
+			return *c.ProxyLocal
+		}
+		return false
+	case LanClientFilterDeny:
+		if c.ProxyLocal != nil {
+			return *c.ProxyLocal
+		}
+		return true
+	default:
+		return true
+	}
 }
 
 func (c TproxyLanClients) ActiveEntries() []LanClientEntry {
@@ -194,8 +218,14 @@ func NormalizeTproxyLanClients(in TproxyLanClients) (TproxyLanClients, error) {
 			Enabled: raw.Enabled,
 		})
 	}
+	var proxyLocal *bool
+	if mode == LanClientFilterAllow || mode == LanClientFilterDeny {
+		v := (TproxyLanClients{Mode: mode, ProxyLocal: in.ProxyLocal}).ShouldProxyLocal()
+		proxyLocal = &v
+	}
 	return TproxyLanClients{
-		Mode:    mode,
-		Entries: entries,
+		Mode:       mode,
+		ProxyLocal: proxyLocal,
+		Entries:    entries,
 	}, nil
 }

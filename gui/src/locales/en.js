@@ -404,6 +404,7 @@ export default {
     preferModeWhenUpdate: "Mode when Update Subscriptions and GFWList",
     tproxyExcludedInterfaces: "Excluded Interface Prefixes",
     tproxyExcludedInterfacesPlaceholder: "docker*, veth*, wg*, ppp*",
+    tproxyDisableBridgeNf: "Disable bridge-nf-call-iptables in TPROXY",
     tunAutoRoute: "Auto Route",
     ipForwardOn: "IP Forward",
     portSharingOn: "Port Sharing",
@@ -463,6 +464,8 @@ export default {
         "★tproxy: supports UDP, but not docker. ★redirect: friendly for docker, but does not support UDP; when DNS interception is on, it also uses local port 53 for DNS anti-pollution. ★tun: the core opens a TUN device and takes the default route; works on Linux, Windows and macOS, supports UDP, excludes v2rayA and the core by itself and lets you exclude other processes by name. On Windows and macOS, applications that query a LAN resolver directly still bypass it.",
       tproxyExcludedInterfaces:
         "Set the network interface prefixes that should not pass through the transparent proxy. Wildcard * is supported (automatically converted to + in iptables mode). For example: docker*, veth*, wg*, ppp*. Use commas to separate multiple prefixes. On OpenWrt, LAN bridges are included by default; adding br-* here excludes them.",
+      tproxyDisableBridgeNf:
+        "Temporarily sets net.bridge.bridge-nf-call-iptables and bridge-nf-call-ip6tables to 0 while TPROXY is running (restored on stop), preventing br_netfilter from causing bridged LAN clients (e.g. routers running Docker) to time out. Requires write access to /proc/sys/net/bridge (in Docker, add privileged: true or mount - /proc/sys/net/bridge:/proc/sys/net/bridge:rw), or run on the host: sysctl -w net.bridge.bridge-nf-call-iptables=0 and sysctl -w net.bridge.bridge-nf-call-ip6tables=0.",
       tunAutoRoute:
         "When enabled, v2rayA installs the routes itself and changes the system DNS settings when DNS interception is on. When disabled, you must provide setup/teardown scripts that configure routing yourself.",
       tunExcludeProcesses:
@@ -919,7 +922,7 @@ export default {
   tproxyLanClients: {
     title: "LAN Device Proxy Control",
     subtitle:
-      "Filter forwarded LAN devices at the kernel level (MAC, IP, or CIDR). Bypassed devices skip the core and DNS hijack, keeping native hardware NAT. Router-local traffic is unaffected.",
+      "Filter forwarded LAN devices at the kernel level (MAC, IP, or CIDR). Bypassed devices skip the core and DNS hijack, keeping native hardware NAT.",
     modeLabel: "Filter Mode",
     modes: {
       all: "All Devices",
@@ -931,6 +934,10 @@ export default {
       denyDesc:
         "Denylist: enabled devices below bypass the proxy in the kernel; all other LAN devices use the proxy.",
     },
+    proxyLocal: {
+      title: "Proxy Router / Host Local Traffic",
+      hint: "Controls whether host OUTPUT traffic and /etc/resolv.conf are intercepted. Recommended OFF in allowlist mode on routers running dnsmasq so bypassed LAN clients' DNS queries do not enter v2raya_core and local PTR loops are avoided.",
+    },
     summary: {
       all: "All devices",
       allowCount: "{count} allowed",
@@ -941,7 +948,7 @@ export default {
     alerts: {
       all: "All forwarded LAN devices follow the transparent proxy policy without client source filtering.",
       allowEmpty:
-        "Allowlist mode has no enabled devices. After saving, all LAN devices will bypass the proxy directly; only router-local traffic follows the proxy.",
+        "Allowlist mode has no enabled devices. After saving, all LAN devices will bypass the proxy directly.",
       allowActive:
         "{count} enabled rule(s): only matching LAN devices enter the transparent proxy and DNS module; other LAN devices bypass directly in the kernel.",
       denyActive:

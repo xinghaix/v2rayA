@@ -62,5 +62,7 @@
 
 **포트 공유**를 켜면 SOCKS, HTTP, 사용자 지정 인바운드가 `127.0.0.1` 대신 모든 인터페이스에서 수신하므로 다른 장치가 이 컴퓨터를 프록시로 사용할 수 있습니다. API 포트는 계속 루프백에서 수신합니다. 다른 장치의 트래픽에도 투명 프록시를 적용하려면 `redirect`, `tproxy` 또는 `tun`을 사용하고, **IP 포워딩**을 켜고, 트래픽이 들어오는 인터페이스가 제외 접두사에 포함되지 않게 한 다음, 해당 장치의 기본 게이트웨이를 이 컴퓨터로 지정하세요. 시스템 프록시 모드에서는 이 기능을 사용할 수 없습니다.
 
-`tproxy`와 `redirect` 모드에서는 **LAN 기기 프록시 제어**를 통해 커널 `PREROUTING` 규칙(`iptables` 또는 `nftables`)에서 소스 MAC, IPv4, CIDR 또는 IPv6 기준으로 전달되는 LAN 기기를 **모든 기기**, **지정 기기만 프록시**(허용 목록), **지정 기기 직접 연결**(제외 목록) 모드로 필터링할 수 있습니다. 우회된 LAN 기기는 프록시 코어와 53번 포트 DNS 가로채기를 모두 건너뛰어 라우터의 기본 하드웨어 포워딩을 유지하며, 라우터 자체 트래픽은 영향을 받지 않습니다. 저장 시 코어를 재시작하지 않고 방화벽 규칙만 즉시 다시 적용됩니다.
+`tproxy`와 `redirect` 모드에서는 **LAN 기기 프록시 제어**를 통해 커널 `PREROUTING` 규칙(`iptables` 또는 `nftables`)에서 소스 MAC, IPv4, CIDR 또는 IPv6 기준으로 전달되는 LAN 기기를 **모든 기기**, **지정 기기만 프록시**(허용 목록), **지정 기기 직접 연결**(제외 목록) 모드로 필터링할 수 있습니다. 우회된 LAN 기기는 프록시 코어와 53번 포트 DNS 가로채기를 모두 건너뛰어 라우터의 기본 하드웨어 포워딩을 유지합니다. 필터가 활성화된 상태에서는 **라우터/호스트 자체 트래픽도 프록시** 옵션으로 호스트 `OUTPUT` 트래픽과 `/etc/resolv.conf` 가로채기 여부를 선택할 수 있으며(허용 목록 모드에서는 기본 꺼짐으로, `dnsmasq`를 통해 제외된 기기의 DNS가 `v2raya_core`로 유입되거나 로컬 PTR 루프가 생기는 것을 방지합니다), 저장 시 코어를 재시작하지 않고 방화벽 규칙만 즉시 다시 적용됩니다.
+
+Linux의 `tproxy` 모드에서 **TPROXY에서 bridge-nf-call-iptables 임시 비활성화**를 켜면 TPROXY 실행 중 `net.bridge.bridge-nf-call-iptables`와 `net.bridge.bridge-nf-call-ip6tables`를 임시로 `0`으로 설정하고 종료 시 원래 값으로 복원해, `br_netfilter`가 켜진 환경(예: Docker 실행 라우터)에서 브리지 LAN 기기의 TPROXY 타임아웃을 방지합니다. Docker에서는 `privileged: true` 또는 `- /proc/sys/net/bridge:/proc/sys/net/bridge:rw` 마운트가 필요하며, 호스트에서 직접 `sysctl -w net.bridge.bridge-nf-call-iptables=0` 및 `sysctl -w net.bridge.bridge-nf-call-ip6tables=0`을 실행할 수도 있습니다.
 

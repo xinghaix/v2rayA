@@ -197,6 +197,7 @@ export type Setting = Record<string, unknown> & {
   subscriptionUserAgent?: string;
   subscriptionAutoRetryUA?: boolean;
   autoPinSkipCertVerify?: boolean;
+  tproxyDisableBridgeNf?: boolean;
   memoryMode?: string;
 };
 
@@ -296,6 +297,7 @@ export interface LanClientEntry {
 
 export interface TproxyLanClients {
   mode: LanClientFilterMode;
+  proxyLocal?: boolean;
   entries: LanClientEntry[];
 }
 

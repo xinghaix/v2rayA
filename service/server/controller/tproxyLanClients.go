@@ -19,8 +19,9 @@ var (
 func GetTproxyLanClients(ctx *gin.Context) {
 	cfg := configure.GetTproxyLanClients()
 	common.ResponseSuccess(ctx, gin.H{
-		"mode":    cfg.Mode,
-		"entries": cfg.Entries,
+		"mode":       cfg.Mode,
+		"proxyLocal": cfg.ShouldProxyLocal(),
+		"entries":    cfg.Entries,
 	})
 }
 
@@ -60,8 +61,9 @@ func PutTproxyLanClients(ctx *gin.Context) {
 	}
 
 	common.ResponseSuccess(ctx, gin.H{
-		"mode":    normalized.Mode,
-		"entries": normalized.Entries,
+		"mode":       normalized.Mode,
+		"proxyLocal": normalized.ShouldProxyLocal(),
+		"entries":    normalized.Entries,
 	})
 }
 

@@ -138,6 +138,7 @@ func TestLegacyDNSRedirectInstallsMarkExemptionBeforeRedirect(t *testing.T) {
 }
 
 func TestLegacyDNSRedirectWithLanClientFilter(t *testing.T) {
+	// Default allow mode has proxyLocal=false: no nat OUTPUT rules at all.
 	cfg := configure.TproxyLanClients{
 		Mode: configure.LanClientFilterAllow,
 		Entries: []configure.LanClientEntry{
@@ -147,22 +148,47 @@ func TestLegacyDNSRedirectWithLanClientFilter(t *testing.T) {
 	}
 	cmds := legacyDNSRedirectCommandsWithClients("52353", true, cfg)
 	for _, want := range []string{
-		"iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port 52353",
+		"iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN",
 		"iptables -w 2 -t nat -N DNS_PRE_DO_REDIRECT",
 		"iptables -w 2 -t nat -A DNS_PRE_DO_REDIRECT -m mark --mark 0x80/0x80 -j RETURN",
 		"iptables -w 2 -t nat -A DNS_PRE_DO_REDIRECT -p udp --dport 53 -j REDIRECT --to-port 52353",
+		"iptables -w 2 -t nat -A DNS_PRE_GATE -i lo -j RETURN",
 		"iptables -w 2 -t nat -A DNS_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g DNS_PRE_DO_REDIRECT",
 		"iptables -w 2 -t nat -A DNS_PRE_GATE -s 192.168.2.10 -g DNS_PRE_DO_REDIRECT",
 		"iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j DNS_PRE_GATE",
+		"ip6tables -w 2 -t nat -A DNS_PRE_GATE -i lo -j RETURN",
 		"ip6tables -w 2 -t nat -A DNS_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g DNS_PRE_DO_REDIRECT",
 		"ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE",
 	} {
 		if !strings.Contains(cmds, want) {
-			t.Fatalf("missing %q in filtered DNS redirect commands:\n%s", want, cmds)
+			t.Fatalf("missing %q in filtered DNS redirect (proxyLocal=false) commands:\n%s", want, cmds)
 		}
 	}
-	if strings.Contains(cmds, "iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT") {
-		t.Fatalf("filtered PREROUTING must go through DNS_PRE_GATE, not unconditional REDIRECT:\n%s", cmds)
+	for _, forbidden := range []string{
+		"iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT",
+		"iptables -w 2 -t nat -A OUTPUT",
+		"iptables -w 2 -t nat -I OUTPUT",
+		"ip6tables -w 2 -t nat -A OUTPUT",
+		"ip6tables -w 2 -t nat -I OUTPUT",
+	} {
+		if strings.Contains(cmds, forbidden) {
+			t.Fatalf("unexpected %q in filtered DNS redirect (proxyLocal=false) commands:\n%s", forbidden, cmds)
+		}
+	}
+
+	// Explicit proxyLocal=true re-enables nat OUTPUT rules.
+	proxyLocalTrue := true
+	cfg.ProxyLocal = &proxyLocalTrue
+	cmdsLocal := legacyDNSRedirectCommandsWithClients("52353", true, cfg)
+	for _, want := range []string{
+		"iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN",
+		"iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port 52353",
+		"iptables -w 2 -t nat -A DNS_PRE_GATE -i lo -g DNS_PRE_DO_REDIRECT",
+		"ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port 52353",
+	} {
+		if !strings.Contains(cmdsLocal, want) {
+			t.Fatalf("missing %q in filtered DNS redirect (proxyLocal=true) commands:\n%s", want, cmdsLocal)
+		}
 	}
 }
 

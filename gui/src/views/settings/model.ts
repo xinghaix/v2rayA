@@ -22,6 +22,7 @@ export const defaultForm = () => ({
   ipforward: false,
   portSharing: false,
   tproxyExcludedInterfaces: "",
+  tproxyDisableBridgeNf: false,
   tunAutoRoute: true,
   tunRouteShellType: "",
   tunRouteShellPath: "",

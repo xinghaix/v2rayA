@@ -38,6 +38,8 @@ const notify = useNotify();
 const loading = ref(true);
 const saving = ref(false);
 const mode = ref<LanClientFilterMode>("all");
+const proxyLocal = ref(true);
+const proxyLocalTouched = ref(false);
 const entries = ref<LanClientEntry[]>([]);
 
 const manualValue = ref("");
@@ -169,6 +171,13 @@ onMounted(async () => {
   try {
     const res = await getTproxyLanClients();
     mode.value = res.mode || "all";
+    const defaultLocal = mode.value !== "allow";
+    proxyLocal.value =
+      mode.value === "all" ? true : (res.proxyLocal ?? defaultLocal);
+    proxyLocalTouched.value =
+      mode.value !== "all" &&
+      res.proxyLocal !== undefined &&
+      res.proxyLocal !== defaultLocal;
     entries.value = (res.entries ?? []).map((e) => ({ ...e }));
   } catch (err) {
     notify.warning(errorText(err));
@@ -177,6 +186,17 @@ onMounted(async () => {
   }
   void loadNeighbors(true);
 });
+
+function selectMode(next: LanClientFilterMode) {
+  if (mode.value === next) return;
+  mode.value = next;
+  if (next === "all") {
+    proxyLocal.value = true;
+    proxyLocalTouched.value = false;
+  } else if (!proxyLocalTouched.value) {
+    proxyLocal.value = next !== "allow";
+  }
+}
 
 function addEntry(rawVal: string, rawNote = ""): boolean {
   manualError.value = "";
@@ -234,6 +254,7 @@ async function save() {
   try {
     await putTproxyLanClients({
       mode: mode.value,
+      proxyLocal: mode.value === "all" ? true : proxyLocal.value,
       entries: entries.value.map((e) => ({
         value: e.value,
         type: e.type,
@@ -288,7 +309,7 @@ async function save() {
             :aria-checked="mode === item.value"
             class="lan-clients__mode"
             :class="{ 'lan-clients__mode--active': mode === item.value }"
-            @click="mode = item.value"
+            @click="selectMode(item.value)"
           >
             <span class="md3-title-small d-block">{{ item.title }}</span>
             <span class="md3-body-small text-medium-emphasis d-block mt-1">
@@ -335,6 +356,27 @@ async function save() {
         </v-alert>
 
         <template v-if="mode !== 'all'">
+          <!-- Router/host local OUTPUT toggle -->
+          <div class="lan-clients__panel lan-clients__local mb-4">
+            <div class="lan-clients__local-text">
+              <div class="md3-title-small">
+                {{ t("tproxyLanClients.proxyLocal.title") }}
+              </div>
+              <div class="md3-body-small text-medium-emphasis mt-1">
+                {{ t("tproxyLanClients.proxyLocal.hint") }}
+              </div>
+            </div>
+            <v-switch
+              v-model="proxyLocal"
+              :aria-label="t('tproxyLanClients.proxyLocal.title')"
+              density="compact"
+              hide-details
+              color="primary"
+              class="flex-shrink-0"
+              @update:model-value="proxyLocalTouched = true"
+            />
+          </div>
+
           <!-- Manual add box -->
           <div class="lan-clients__panel mb-4">
             <div class="d-flex flex-wrap align-center justify-space-between ga-2 mb-2">
@@ -665,6 +707,15 @@ async function save() {
   border-radius: 16px;
   background: rgb(var(--v-theme-surface-container-low));
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+}
+.lan-clients__local {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.lan-clients__local-text {
+  min-width: 0;
 }
 .lan-clients__add-row {
   display: grid;

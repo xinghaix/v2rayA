@@ -47,7 +47,7 @@ func TestTproxyLanClientsCRUDReloadAndRollback(t *testing.T) {
 	if code, _ := codeOf(t, rec); code != common.SUCCESS {
 		t.Fatalf("GET failed: %s", rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), `"mode":"all"`) || !strings.Contains(rec.Body.String(), `"entries":[]`) {
+	if !strings.Contains(rec.Body.String(), `"mode":"all"`) || !strings.Contains(rec.Body.String(), `"proxyLocal":true`) || !strings.Contains(rec.Body.String(), `"entries":[]`) {
 		t.Fatalf("unexpected initial GET body: %s", rec.Body.String())
 	}
 
@@ -60,7 +60,7 @@ func TestTproxyLanClientsCRUDReloadAndRollback(t *testing.T) {
 		t.Fatalf("reload called on invalid payload: %d", reloadCalls)
 	}
 
-	// Valid PUT normalizes MAC/CIDR, persists, and triggers reload once.
+	// Valid PUT normalizes MAC/CIDR, defaults allow proxyLocal=false, persists, and triggers reload once.
 	rec = callLanClients(t, http.MethodPut, "/api/tproxyLanClients", `{
 		"mode":"allow",
 		"entries":[
@@ -71,27 +71,43 @@ func TestTproxyLanClientsCRUDReloadAndRollback(t *testing.T) {
 	if code, _ := codeOf(t, rec); code != common.SUCCESS {
 		t.Fatalf("valid PUT failed: %s", rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), `"proxyLocal":false`) {
+		t.Fatalf("expected allow default proxyLocal=false in response, got %s", rec.Body.String())
+	}
 	if reloadCalls != 1 {
 		t.Fatalf("reloadCalls = %d, want 1", reloadCalls)
 	}
 	stored := configure.GetTproxyLanClients()
-	if stored.Mode != configure.LanClientFilterAllow || len(stored.Entries) != 2 ||
+	if stored.Mode != configure.LanClientFilterAllow || stored.ShouldProxyLocal() || len(stored.Entries) != 2 ||
 		stored.Entries[0].Value != "A4:83:E7:2B:91:04" || stored.Entries[0].Type != configure.LanClientTypeMAC ||
 		stored.Entries[1].Value != "192.168.2.0/24" || stored.Entries[1].Type != configure.LanClientTypeCIDR {
 		t.Fatalf("unexpected stored config: %+v", stored)
 	}
 
+	// Explicit proxyLocal=true persists cleanly.
+	rec = callLanClients(t, http.MethodPut, "/api/tproxyLanClients", `{
+		"mode":"allow",
+		"proxyLocal":true,
+		"entries":[{"value":"A4:83:E7:2B:91:04","enabled":true}]
+	}`)
+	if code, _ := codeOf(t, rec); code != common.SUCCESS || !strings.Contains(rec.Body.String(), `"proxyLocal":true`) {
+		t.Fatalf("explicit proxyLocal=true failed: %s", rec.Body.String())
+	}
+	if !configure.GetTproxyLanClients().ShouldProxyLocal() {
+		t.Fatalf("expected stored proxyLocal=true")
+	}
+
 	// Reload failure rolls back DB and attempts rule rollback.
 	reloadErr = errors.New("xt_mac module missing")
-	rec = callLanClients(t, http.MethodPut, "/api/tproxyLanClients", `{"mode":"deny","entries":[{"value":"192.168.2.66","enabled":true}]}`)
+	rec = callLanClients(t, http.MethodPut, "/api/tproxyLanClients", `{"mode":"deny","proxyLocal":false,"entries":[{"value":"192.168.2.66","enabled":true}]}`)
 	if code, _ := codeOf(t, rec); code != common.FAIL {
 		t.Fatalf("expected FAIL on reload error, got %s", rec.Body.String())
 	}
-	if reloadCalls != 3 { // 1 prior + 1 failing apply + 1 rollback restore
-		t.Fatalf("reloadCalls = %d, want 3", reloadCalls)
+	if reloadCalls != 4 { // 2 prior + 1 failing apply + 1 rollback restore
+		t.Fatalf("reloadCalls = %d, want 4", reloadCalls)
 	}
 	rolledBack := configure.GetTproxyLanClients()
-	if rolledBack.Mode != configure.LanClientFilterAllow || len(rolledBack.Entries) != 2 {
+	if rolledBack.Mode != configure.LanClientFilterAllow || !rolledBack.ShouldProxyLocal() || len(rolledBack.Entries) != 1 {
 		t.Fatalf("config not rolled back: %+v", rolledBack)
 	}
 }

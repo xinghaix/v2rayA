@@ -368,6 +368,26 @@ defineExpose({
           </SettingRow>
         </v-expand-transition>
         <v-expand-transition>
+          <div v-if="transparentOn && form.transparentType === 'tproxy'">
+            <SettingRow
+              :title="t('setting.tproxyDisableBridgeNf')"
+              :hint="t('setting.messages.tproxyDisableBridgeNf')"
+            >
+              <v-switch
+                v-model="form.tproxyDisableBridgeNf"
+                :aria-label="t('setting.tproxyDisableBridgeNf')"
+                hide-details
+              />
+            </SettingRow>
+            <p
+              v-if="form.tproxyDisableBridgeNf"
+              class="px-4 pb-2 md3-body-small text-on-surface-variant"
+            >
+              {{ t("setting.messages.tproxyDisableBridgeNf") }}
+            </p>
+          </div>
+        </v-expand-transition>
+        <v-expand-transition>
           <div v-if="usesTun">
             <SettingRow
               :title="t('setting.tunAutoRoute')"

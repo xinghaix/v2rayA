@@ -330,6 +330,7 @@ func (m *UpstreamManager) exchangeDoHContext(parentCtx context.Context, upstream
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, 0, fmt.Errorf("doh %s: HTTP %d", upstream.Addr, resp.StatusCode)
 	}
 	buf := dohBodyBufPool.Get().(*bytes.Buffer)

@@ -20,12 +20,18 @@ func legacyDnsMarkChain(bin string, dnsHijack bool) string {
 // legacyDnsMarkHooks are the -I rules, inserted at the head of OUTPUT and
 // PREROUTING ahead of the generic transparent rules.
 func legacyDnsMarkHooks(bin string, dnsHijack bool) string {
-	return legacyDnsMarkHooksWithTarget(bin, dnsHijack, "DNS_MARK")
+	return legacyDnsMarkHooksWithTarget(bin, dnsHijack, "DNS_MARK", true)
 }
 
-func legacyDnsMarkHooksWithTarget(bin string, dnsHijack bool, preTarget string) string {
+func legacyDnsMarkHooksWithTarget(bin string, dnsHijack bool, preTarget string, proxyLocal bool) string {
 	if !dnsHijack {
 		return ""
+	}
+	if !proxyLocal {
+		return fmt.Sprintf(`# DNS 规则必须在透明代理规则之前插入（环路保护）
+%s -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j %s
+%s -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j %s
+`, bin, preTarget, bin, preTarget)
 	}
 	return fmt.Sprintf(`# DNS 规则必须在透明代理规则之前插入（环路保护）
 %s -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK

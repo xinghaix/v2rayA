@@ -627,3 +627,219 @@ func TestDnsModuleBootstrapIsolationAndLazyRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestPooledStreamConcurrencyBoundAndReuse(t *testing.T) {
+	x509Cert, tlsCert := selfSignedCert(t, []string{"dot-burst.dns.test"})
+	useTestRootCAs(t, x509Cert)
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{tlsCert}})
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var totalAccepted atomic.Int32
+	var activeConns atomic.Int32
+	var peakActive atomic.Int32
+	var inFlightQueries atomic.Int32
+	var peakInFlight atomic.Int32
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			totalAccepted.Add(1)
+			cur := activeConns.Add(1)
+			for {
+				prev := peakActive.Load()
+				if cur <= prev || peakActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			go func(c net.Conn) {
+				defer func() {
+					activeConns.Add(-1)
+					_ = c.Close()
+				}()
+				for {
+					var lenBuf [2]byte
+					if _, err := io.ReadFull(c, lenBuf[:]); err != nil {
+						return
+					}
+					n := int(lenBuf[0])<<8 | int(lenBuf[1])
+					payload := make([]byte, n)
+					if _, err := io.ReadFull(c, payload); err != nil {
+						return
+					}
+					req := new(dns.Msg)
+					if err := req.Unpack(payload); err != nil {
+						return
+					}
+					qCur := inFlightQueries.Add(1)
+					for {
+						prev := peakInFlight.Load()
+						if qCur <= prev || peakInFlight.CompareAndSwap(prev, qCur) {
+							break
+						}
+					}
+					time.Sleep(15 * time.Millisecond)
+					inFlightQueries.Add(-1)
+
+					resp := new(dns.Msg)
+					resp.SetReply(req)
+					resp.Answer = []dns.RR{&dns.A{
+						Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+						A:   net.ParseIP("192.0.2.77"),
+					}}
+					wire, err := resp.Pack()
+					if err != nil {
+						return
+					}
+					frame := make([]byte, 2+len(wire))
+					frame[0] = byte(len(wire) >> 8)
+					frame[1] = byte(len(wire))
+					copy(frame[2:], wire)
+					if _, err := c.Write(frame); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	mgr := NewUpstreamManager([]UpstreamConfig{{
+		ID:         "dot-burst",
+		Addr:       net.JoinHostPort("dot-burst.dns.test", port),
+		Protocol:   "tcp-tls",
+		ProxyTag:   "direct",
+		ServerName: "dot-burst.dns.test",
+	}})
+	t.Cleanup(mgr.Close)
+	mgr.SetBootstrapIPs(map[string]string{"dot-burst.dns.test": "127.0.0.1"})
+	up, ok := mgr.GetUpstream("dot-burst")
+	if !ok {
+		t.Fatal("upstream not found")
+	}
+
+	const burst = 48
+	var wg sync.WaitGroup
+	errs := make(chan error, burst)
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp, err := mgr.ExchangeContext(context.Background(), up, &DnsQuery{
+				Name:  fmt.Sprintf("q%d.burst.example", idx),
+				QType: TypeA,
+			}, 1)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(resp.Answer) == 0 || resp.Answer[0].(*dns.A).A.String() != "192.0.2.77" {
+				errs <- fmt.Errorf("unexpected answer %v", resp.Answer)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("burst query failed: %v", err)
+	}
+	if got := peakInFlight.Load(); got > maxConcurrentStreamConns {
+		t.Fatalf("peak in-flight DoT queries = %d, want <= %d", got, maxConcurrentStreamConns)
+	}
+	if got := totalAccepted.Load(); got > maxConcurrentStreamConns {
+		t.Fatalf("total TLS handshakes for %d burst queries = %d, want <= %d (pooled reuse)", burst, got, maxConcurrentStreamConns)
+	}
+
+	// Verify waiting on a full semaphore honors ctx cancellation cleanly without leaking slots.
+	for i := 0; i < maxConcurrentStreamConns; i++ {
+		if err := up.acquireStreamSlot(context.Background()); err != nil {
+			t.Fatalf("fill slot %d: %v", i, err)
+		}
+	}
+	waitCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := up.acquireStreamSlot(waitCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("full semaphore acquire err = %v, want DeadlineExceeded", err)
+	}
+	for i := 0; i < maxConcurrentStreamConns; i++ {
+		up.releaseStreamSlot()
+	}
+	// Slot must be usable again.
+	if err := up.acquireStreamSlot(context.Background()); err != nil {
+		t.Fatalf("re-acquire after release failed: %v", err)
+	}
+	up.releaseStreamSlot()
+}
+
+func TestDoHNon200DrainsBodyAndReusesConnection(t *testing.T) {
+	x509Cert, tlsCert := selfSignedCert(t, []string{"doh-drain.dns.test"})
+	useTestRootCAs(t, x509Cert)
+
+	var reqCount atomic.Int32
+	var newConns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if n == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(strings.Repeat("upstream error ", 32)))
+			return
+		}
+		req := new(dns.Msg)
+		if err := req.Unpack(body); err != nil {
+			http.Error(w, "bad dns", http.StatusBadRequest)
+			return
+		}
+		resp := new(dns.Msg)
+		resp.SetReply(req)
+		resp.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: req.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+			A:   net.ParseIP("192.0.2.88"),
+		}}
+		wire, _ := resp.Pack()
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(wire)
+	}))
+	// Force HTTP/1.1 keep-alive so connection reuse depends directly on draining non-200 bodies.
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, NextProtos: []string{"http/1.1"}}
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	mgr := NewUpstreamManager([]UpstreamConfig{{
+		ID:       "doh-drain",
+		Addr:     fmt.Sprintf("https://doh-drain.dns.test:%s/dns-query", port),
+		Protocol: "https",
+		ProxyTag: "direct",
+	}})
+	t.Cleanup(mgr.Close)
+	mgr.SetBootstrapIPs(map[string]string{"doh-drain.dns.test": "127.0.0.1"})
+	up, _ := mgr.GetUpstream("doh-drain")
+
+	// Request 1 returns HTTP 502 with body.
+	if _, err := mgr.ExchangeContext(context.Background(), up, &DnsQuery{Name: "err.example", QType: TypeA}, 1); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("first DoH err = %v, want HTTP 502", err)
+	}
+	// Request 2 returns HTTP 200 and must reuse the same keep-alive TLS connection.
+	resp, err := mgr.ExchangeContext(context.Background(), up, &DnsQuery{Name: "ok.example", QType: TypeA}, 1)
+	if err != nil {
+		t.Fatalf("second DoH failed: %v", err)
+	}
+	if resp.Answer[0].(*dns.A).A.String() != "192.0.2.88" {
+		t.Fatalf("second DoH answer = %v, want 192.0.2.88", resp.Answer)
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("HTTP/1.1 DoH opened %d connections across 502 -> 200, want 1 (body drained & connection reused)", got)
+	}
+}

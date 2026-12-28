@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -49,6 +50,19 @@ type boundPair struct {
 	tcpListener net.Listener
 }
 
+// listenerListenConfig sets SO_MARK=0x80 on Linux listener sockets (no-op on
+// macOS/Windows and ignored when unprivileged) so replies sent back to LAN
+// clients bypass transparent proxy OUTPUT chains unconditionally.
+func listenerListenConfig() net.ListenConfig {
+	return net.ListenConfig{
+		Control: func(network, address string, c syscall.RawConn) error {
+			return c.Control(func(fd uintptr) {
+				_ = setSocketMark(fd)
+			})
+		},
+	}
+}
+
 // Start binds all configured UDP and TCP sockets before serving and waits for
 // each dns.Server to enter its started state so Stop/Shutdown can never race
 // with ActivateAndServe.
@@ -70,6 +84,7 @@ func (l *DnsListener) Start() error {
 
 	// Bind every address up front so a late bind failure closes earlier sockets
 	// directly without racing ActivateAndServe/Shutdown.
+	listenCfg := listenerListenConfig()
 	bound := make([]boundPair, 0, len(allAddrs))
 	closeBound := func() {
 		for _, b := range bound {
@@ -78,12 +93,12 @@ func (l *DnsListener) Start() error {
 		}
 	}
 	for _, addr := range allAddrs {
-		udpConn, err := net.ListenPacket("udp", addr)
+		udpConn, err := listenCfg.ListenPacket(context.Background(), "udp", addr)
 		if err != nil {
 			closeBound()
 			return fmt.Errorf("dns listener: %s: listen udp: %w", addr, err)
 		}
-		tcpListener, err := net.Listen("tcp", addr)
+		tcpListener, err := listenCfg.Listen(context.Background(), "tcp", addr)
 		if err != nil {
 			_ = udpConn.Close()
 			closeBound()

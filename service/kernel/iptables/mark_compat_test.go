@@ -140,31 +140,30 @@ func TestLegacyTproxyConnmarkFallbackRules(t *testing.T) {
 		legacyUseConnmarkFallback = func(string) bool { return true }
 		rules := legacyTproxyRules(t, true)
 
-		if strings.Contains(rules, "-j MARK ") {
-			t.Fatalf("fallback rules must not contain -j MARK:\n%s", rules)
+		for _, forbidden := range []string{"-j MARK ", "DNS_MARK", "CONNMARK --save-mark", "--on-port 52353"} {
+			if strings.Contains(rules, forbidden) {
+				t.Fatalf("fallback rules must not contain %q:\n%s", forbidden, rules)
+			}
 		}
 		for _, want := range []string{
+			"iptables -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN",
+			"iptables -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j RETURN",
+			"iptables -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN",
+			"iptables -w 2 -t mangle -A TP_PRE -p udp --dport 52353 -j RETURN",
 			"iptables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j CONNMARK --set-xmark 0x40/0x40",
 			"iptables -w 2 -t mangle -A TP_MARK -p udp -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x40/0x40",
 			"iptables -w 2 -t mangle -A TP_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40",
-			"iptables -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN",
-			"iptables -w 2 -t mangle -A DNS_MARK -j CONNMARK --set-xmark 0x40/0x40",
-			"iptables -w 2 -t mangle -A DNS_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40",
-			"iptables -w 2 -t mangle -A DNS_MARK -j ACCEPT",
+			"ip6tables -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN",
+			"ip6tables -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j RETURN",
+			"ip6tables -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN",
+			"ip6tables -w 2 -t mangle -A TP_PRE -p udp --dport 52353 -j RETURN",
 			"ip6tables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j CONNMARK --set-xmark 0x40/0x40",
 			"ip6tables -w 2 -t mangle -A TP_MARK -p udp -m conntrack --ctstate NEW -j CONNMARK --set-xmark 0x40/0x40",
 			"ip6tables -w 2 -t mangle -A TP_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40",
-			"ip6tables -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN",
-			"ip6tables -w 2 -t mangle -A DNS_MARK -j CONNMARK --set-xmark 0x40/0x40",
-			"ip6tables -w 2 -t mangle -A DNS_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40",
-			"ip6tables -w 2 -t mangle -A DNS_MARK -j ACCEPT",
 		} {
 			if !strings.Contains(rules, want) {
 				t.Errorf("missing expected fallback rule %q in:\n%s", want, rules)
 			}
-		}
-		if strings.Contains(rules, "CONNMARK --save-mark") {
-			t.Errorf("unexpected CONNMARK --save-mark when CONNMARK fallback is active:\n%s", rules)
 		}
 	})
 
@@ -183,16 +182,18 @@ func TestLegacyTproxyConnmarkFallbackRules(t *testing.T) {
 		}
 	})
 
-	t.Run("fallback disabled keeps standard MARK rules", func(t *testing.T) {
+	t.Run("fallback disabled keeps standard MARK rules for TP_MARK without DNS_MARK", func(t *testing.T) {
 		legacyUseConnmarkFallback = func(string) bool { return false }
 		rules := legacyTproxyRules(t, true)
 
+		if strings.Contains(rules, "DNS_MARK") {
+			t.Fatalf("unexpected DNS_MARK in standard rules:\n%s", rules)
+		}
 		for _, want := range []string{
 			"iptables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j MARK --set-xmark 0x40/0x40",
 			"iptables -w 2 -t mangle -A TP_MARK -j CONNMARK --save-mark",
-			"iptables -w 2 -t mangle -A DNS_MARK -j MARK --set-xmark 0x40/0x40",
 			"ip6tables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j MARK --set-xmark 0x40/0x40",
-			"ip6tables -w 2 -t mangle -A DNS_MARK -j MARK --set-xmark 0x40/0x40",
+			"ip6tables -w 2 -t mangle -A TP_MARK -j CONNMARK --save-mark",
 		} {
 			if !strings.Contains(rules, want) {
 				t.Errorf("missing standard rule %q in:\n%s", want, rules)

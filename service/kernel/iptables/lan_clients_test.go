@@ -62,18 +62,16 @@ func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.10 -g TP_PRE",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.128/25 -g TP_PRE",
 		"iptables -w 2 -t mangle -I PREROUTING -j TP_PRE_GATE",
-		"iptables -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -i lo -j RETURN",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g TP_PRE",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -s 2408:824e:148:1e00::10 -g TP_PRE",
 		"ip6tables -w 2 -t mangle -I PREROUTING -j TP_PRE_GATE",
-		"ip6tables -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Fatalf("missing %q in legacy tproxy allow (proxyLocal=false) rules:\n%s", want, rules)
 		}
 	}
-	// Disabled entry, IPv6 in iptables, IPv4 in ip6tables, catch-all -g, and all OUTPUT hooks must be absent.
+	// Disabled entry, IPv6 in iptables, IPv4 in ip6tables, catch-all -g, all OUTPUT hooks, and mangle DNS_MARK must be absent.
 	for _, forbidden := range []string{
 		"192.168.2.99",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 2408:",
@@ -83,6 +81,7 @@ func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
 		"iptables -w 2 -t mangle -I OUTPUT",
 		"ip6tables -w 2 -t mangle -I OUTPUT",
 		"-A TP_PRE_GATE -i lo -g TP_PRE",
+		"DNS_MARK",
 	} {
 		if strings.Contains(rules, forbidden) {
 			t.Fatalf("unexpected %q in legacy tproxy allow (proxyLocal=false) rules:\n%s", forbidden, rules)
@@ -92,7 +91,7 @@ func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
 		t.Fatalf("TP_PRE_GATE must be created before PREROUTING hook")
 	}
 
-	// Explicit proxyLocal=true keeps OUTPUT hooks and local/lo passthrough.
+	// Explicit proxyLocal=true keeps OUTPUT hooks and local/lo passthrough without mangle DNS_MARK.
 	withMockLanClients(t, configure.TproxyLanClients{
 		Mode:       configure.LanClientFilterAllow,
 		ProxyLocal: boolPtr(true),
@@ -103,13 +102,14 @@ func TestLegacyTproxyLanClientsAllowMode(t *testing.T) {
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -i lo -g TP_PRE",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -m addrtype --src-type LOCAL -g TP_PRE",
 		"iptables -w 2 -t mangle -I OUTPUT -j TP_OUT",
-		"iptables -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK",
 		"ip6tables -w 2 -t mangle -I OUTPUT -j TP_OUT",
-		"ip6tables -w 2 -t mangle -I OUTPUT -p tcp --dport 53 -j DNS_MARK",
 	} {
 		if !strings.Contains(rulesLocal, want) {
 			t.Fatalf("missing %q in legacy tproxy allow (proxyLocal=true) rules:\n%s", want, rulesLocal)
 		}
+	}
+	if strings.Contains(rulesLocal, "DNS_MARK") {
+		t.Fatalf("legacy tproxy allow (proxyLocal=true) must not install mangle DNS_MARK:\n%s", rulesLocal)
 	}
 }
 
@@ -127,14 +127,15 @@ func TestLegacyTproxyAndRedirectLanClientsDenyMode(t *testing.T) {
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -s 192.168.2.10 -j RETURN",
 		"iptables -w 2 -t mangle -A TP_PRE_GATE -g TP_PRE",
 		"iptables -w 2 -t mangle -I OUTPUT -j TP_OUT",
-		"iptables -w 2 -t mangle -A DNS_MARK_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -j RETURN",
-		"iptables -w 2 -t mangle -A DNS_MARK_PRE_GATE -g DNS_MARK",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -s 2408:824e:148:1e00::10 -j RETURN",
 		"ip6tables -w 2 -t mangle -A TP_PRE_GATE -g TP_PRE",
 	} {
 		if !strings.Contains(tproxy, want) {
 			t.Fatalf("missing %q in legacy tproxy deny rules:\n%s", want, tproxy)
 		}
+	}
+	if strings.Contains(tproxy, "DNS_MARK") {
+		t.Fatalf("legacy tproxy deny rules must not install mangle DNS_MARK:\n%s", tproxy)
 	}
 
 	redirect := legacyRedirectRules(t, true)
@@ -276,7 +277,9 @@ func TestLegacyCleanCommandsDropGateChainsBeforeTargets(t *testing.T) {
 	if strings.Index(tproxyClean, "iptables -w 2 -t mangle -X TP_PRE_GATE") > strings.Index(tproxyClean, "iptables -w 2 -t mangle -X TP_PRE\n") {
 		t.Fatalf("TP_PRE_GATE must be removed before TP_PRE:\n%s", tproxyClean)
 	}
-	if strings.Index(tproxyClean, "iptables -w 2 -t mangle -X DNS_MARK_PRE_GATE") > strings.Index(tproxyClean, "iptables -w 2 -t mangle -X DNS_MARK\n") {
+	gateIdx := strings.Index(tproxyClean, "iptables -w 2 -t mangle -X DNS_MARK_PRE_GATE")
+	dnsMarkIdx := strings.Index(tproxyClean, "iptables -w 2 -t mangle -X DNS_MARK ")
+	if gateIdx < 0 || dnsMarkIdx < 0 || gateIdx > dnsMarkIdx {
 		t.Fatalf("DNS_MARK_PRE_GATE must be removed before DNS_MARK:\n%s", tproxyClean)
 	}
 

@@ -2,69 +2,12 @@ package iptables
 
 import "fmt"
 
-// The DNS fragments below are what the opt-out removes. Without it port 53 is
-// neither marked nor TPROXY'd to the DNS module, and it is returned from
-// TP_RULE so it never reaches the generic rules. Each takes the iptables
-// binary name, so IPv4 and IPv6 stay one set of rules.
-
-// legacyDnsMarkChain creates the chain the OUTPUT and PREROUTING hooks jump
-// into before the generic transparent rules.
-func legacyDnsMarkChain(bin string, dnsHijack bool) string {
-	if !dnsHijack {
-		return ""
-	}
-	return bin + ` -w 2 -t mangle -N DNS_MARK
-`
-}
-
-// legacyDnsMarkHooks are the -I rules, inserted at the head of OUTPUT and
-// PREROUTING ahead of the generic transparent rules.
-func legacyDnsMarkHooks(bin string, dnsHijack bool) string {
-	return legacyDnsMarkHooksWithTarget(bin, dnsHijack, "DNS_MARK", true)
-}
-
-func legacyDnsMarkHooksWithTarget(bin string, dnsHijack bool, preTarget string, proxyLocal bool) string {
-	if !dnsHijack {
-		return ""
-	}
-	if !proxyLocal {
-		return fmt.Sprintf(`# DNS 规则必须在透明代理规则之前插入（环路保护）
-%s -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j %s
-%s -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j %s
-`, bin, preTarget, bin, preTarget)
-	}
-	return fmt.Sprintf(`# DNS 规则必须在透明代理规则之前插入（环路保护）
-%s -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK
-%s -w 2 -t mangle -I OUTPUT -p tcp --dport 53 -j DNS_MARK
-%s -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j %s
-%s -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j %s
-`, bin, bin, bin, preTarget, bin, preTarget)
-}
-
-// legacyDnsMarkChainRules fills the chain: the loop guard and the mark the
-// TPROXY rules below test for.
-func legacyDnsMarkChainRules(bin string, dnsHijack bool) string {
-	return legacyDnsMarkChainRulesWithMode(bin, dnsHijack, false)
-}
-
-func legacyDnsMarkChainRulesWithMode(bin string, dnsHijack, useConnmark bool) string {
-	if !dnsHijack {
-		return ""
-	}
-	if useConnmark {
-		return fmt.Sprintf(`# DNS_MARK 链：环路保护 + 标记 DNS 流量
-%s -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN
-%s -w 2 -t mangle -A DNS_MARK -j CONNMARK --set-xmark 0x40/0x40
-%s -w 2 -t mangle -A DNS_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40
-%s -w 2 -t mangle -A DNS_MARK -j ACCEPT
-`, bin, bin, bin, bin)
-	}
-	return fmt.Sprintf(`# DNS_MARK 链：环路保护 + 标记 DNS 流量
-%s -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN
-%s -w 2 -t mangle -A DNS_MARK -j MARK --set-xmark 0x40/0x40
-%s -w 2 -t mangle -A DNS_MARK -j ACCEPT
-`, bin, bin, bin)
-}
+// The DNS fragments below keep port 53 out of the generic TPROXY rules and
+// let nat PREROUTING/OUTPUT REDIRECT hand queries to the DNS module's ordinary
+// sockets (preserving conntrack source un-NAT for LAN replies and avoiding
+// saving 0x40 on DNS conntrack entries under CONNMARK fallback). When DNS
+// interception is off, port 53 still returns early from TP_RULE and no nat
+// REDIRECT is installed, so queries pass through untouched.
 
 func legacyDnsRuleBypass(bin string) string {
 	return fmt.Sprintf(`%s -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN
@@ -72,49 +15,20 @@ func legacyDnsRuleBypass(bin string) string {
 `, bin, bin)
 }
 
-func legacyDnsRuleMark(bin string, dnsHijack bool) string {
+// legacyTproxyDNSBypass lets locally redirected port-52353 queries reach the
+// DNS listener and incoming port-53 queries reach nat PREROUTING REDIRECT
+// without being intercepted by the generic TPROXY rules on :52345.
+func legacyTproxyDNSBypass(bin string, dnsHijack bool) string {
 	if !dnsHijack {
 		return ""
 	}
-	return fmt.Sprintf(`%s -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j TP_MARK
-%s -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j TP_MARK
-`, bin, bin)
-}
-
-// legacyDnsEarlyBypass must precede connmark restoration. A connection that
-// was marked while DNS interception was on must not make port 53 reach the
-// generic TPROXY target after the setting is turned off.
-func legacyDnsEarlyBypass(bin string, dnsHijack bool) string {
-	if dnsHijack {
-		return ""
-	}
-	return legacyDnsRuleBypass(bin)
-}
-
-// legacyDnsLoopbackReturn lets a local query that the nat OUTPUT REDIRECT
-// already rewrote to the module's port through instead of being TPROXY'd to
-// 52345. It only exists while that REDIRECT is installed.
-func legacyDnsLoopbackReturn(bin string, dnsHijack bool) string {
-	if !dnsHijack {
-		return ""
-	}
-	return fmt.Sprintf(`# 本机 DNS 查询在 nat OUTPUT 已被 REDIRECT 改写端口（53→52353），经 lo 重入时
-# 带着 0x40 标记但端口不再是 53，必须放行，否则命中通用 TPROXY 规则被劫持到 52345
+	return fmt.Sprintf(`# 本机 DNS 查询在 nat OUTPUT 已被 REDIRECT 改写端口（53→52353），经 lo 重入时放行；
+# 入站 53 端口查询同样放行交由 nat PREROUTING REDIRECT 送到普通 socket 的 DNS 模块
 %s -w 2 -t mangle -A TP_PRE -p tcp --dport 52353 -j RETURN
 %s -w 2 -t mangle -A TP_PRE -p udp --dport 52353 -j RETURN
-`, bin, bin)
-}
-
-// legacyDnsTproxyToModule hands marked port-53 traffic to the DNS module,
-// ahead of the generic TPROXY rules.
-func legacyDnsTproxyToModule(bin string, dnsHijack bool, onIP string) string {
-	if !dnsHijack {
-		return ""
-	}
-	return fmt.Sprintf(`# DNS 流量重定向到新 DNS 模块端口 52353（必须在通用 TPROXY 规则之前）
-%s -w 2 -t mangle -A TP_PRE -p tcp -m mark --mark 0x40/0xc0 --dport 53 -j TPROXY --on-port 52353 --on-ip %s
-%s -w 2 -t mangle -A TP_PRE -p udp -m mark --mark 0x40/0xc0 --dport 53 -j TPROXY --on-port 52353 --on-ip %s
-`, bin, onIP, bin, onIP)
+%s -w 2 -t mangle -A TP_PRE -p tcp --dport 53 -j RETURN
+%s -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN
+`, bin, bin, bin, bin)
 }
 
 // nftDnsEarlyBypass must precede conntrack restoration for the same reason as

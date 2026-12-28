@@ -160,20 +160,49 @@ func TestNftRedirectLetsDNSPassWhenHijackIsOff(t *testing.T) {
 func TestLegacyTproxyInterceptsDNSByDefault(t *testing.T) {
 	rules := legacyTproxyRules(t, true)
 	for _, want := range []string{
-		"iptables -w 2 -t mangle -N DNS_MARK",
-		"iptables -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK",
-		"iptables -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j TP_MARK",
-		"ip6tables -w 2 -t mangle -A TP_PRE -p udp -m mark --mark 0x40/0xc0 --dport 53 -j TPROXY --on-port 52353 --on-ip ::1",
+		"iptables -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN",
+		"iptables -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j RETURN",
+		"iptables -w 2 -t mangle -A TP_PRE -p tcp --dport 52353 -j RETURN",
+		"iptables -w 2 -t mangle -A TP_PRE -p udp --dport 52353 -j RETURN",
+		"iptables -w 2 -t mangle -A TP_PRE -p tcp --dport 53 -j RETURN",
+		"iptables -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_RULE -p tcp --dport 53 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_PRE -p tcp --dport 52353 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_PRE -p udp --dport 52353 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_PRE -p tcp --dport 53 -j RETURN",
+		"ip6tables -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN",
 	} {
 		if !strings.Contains(rules, want) {
-			t.Fatalf("DNS interception is missing %q:\n%s", want, rules)
+			t.Fatalf("DNS bypass for nat REDIRECT is missing %q:\n%s", want, rules)
+		}
+	}
+	for _, forbidden := range []string{
+		"DNS_MARK",
+		"--dport 53 -j TP_MARK",
+		"--on-port 52353",
+	} {
+		if strings.Contains(rules, forbidden) {
+			t.Fatalf("legacy TPROXY must not mark or TPROXY port 53 (%q):\n%s", forbidden, rules)
+		}
+	}
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		bypass := strings.Index(rules, bin+" -w 2 -t mangle -A TP_RULE -p udp --dport 53 -j RETURN")
+		restore := strings.Index(rules, bin+" -w 2 -t mangle -A TP_RULE -j CONNMARK --restore-mark")
+		if bypass < 0 || restore < 0 || bypass > restore {
+			t.Fatalf("%s port 53 bypass must precede CONNMARK restore:\n%s", bin, rules)
+		}
+		preBypass := strings.Index(rules, bin+" -w 2 -t mangle -A TP_PRE -p udp --dport 53 -j RETURN")
+		preProxy := strings.Index(rules, bin+" -w 2 -t mangle -A TP_PRE -p tcp -m mark --mark 0x40/0xc0 -j TPROXY --on-port 52345")
+		if preBypass < 0 || preProxy < 0 || preBypass > preProxy {
+			t.Fatalf("%s TP_PRE port 53 bypass must precede generic TPROXY:\n%s", bin, rules)
 		}
 	}
 }
 
 func TestLegacyTproxyLetsDNSPassWhenHijackIsOff(t *testing.T) {
 	rules := legacyTproxyRules(t, false)
-	for _, gone := range []string{"DNS_MARK", "--on-port 52353", "--dport 52353"} {
+	for _, gone := range []string{"DNS_MARK", "--on-port 52353", "--dport 52353", "TP_PRE -p udp --dport 53"} {
 		if strings.Contains(rules, gone) {
 			t.Fatalf("%q must not be installed while interception is off:\n%s", gone, rules)
 		}

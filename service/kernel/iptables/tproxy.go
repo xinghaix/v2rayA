@@ -33,7 +33,8 @@ func init() {
 func (t *legacyTproxy) AddIPWhitelist(cidr string) {
 	// avoid duplication
 	t.RemoveIPWhitelist(cidr)
-	pos := 7
+	// TP_RULE starts with 4 fixed rules: udp/tcp dport 53 RETURN, CONNMARK restore, mark 0x40 RETURN.
+	pos := 5
 
 	var commands string
 	commands = fmt.Sprintf(`iptables -w 2 -t mangle -I TP_RULE %v -d %s -j RETURN`, pos, cidr)
@@ -62,10 +63,6 @@ func (t *legacyTproxy) GetSetupCommands(dnsHijack bool) Setter {
 	lanClients := getTproxyLanClients()
 	proxyLocal := lanClients.ShouldProxyLocal()
 	tpPreGate4, tpPreTarget4 := legacyLanClientGate("iptables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
-	dnsMarkGate4, dnsMarkPreTarget4 := "", "DNS_MARK"
-	if dnsHijack {
-		dnsMarkGate4, dnsMarkPreTarget4 = legacyLanClientGate("iptables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
-	}
 	tpOutCreate4, tpOutHook4, tpOutRules4 := "", "", ""
 	if proxyLocal {
 		tpOutCreate4 = "iptables -w 2 -t mangle -N TP_OUT\n"
@@ -83,14 +80,14 @@ ip route add local 0.0.0.0/0 dev lo table 100
 
 ` + tpOutCreate4 + `iptables -w 2 -t mangle -N TP_PRE
 iptables -w 2 -t mangle -N TP_RULE
-` + legacyDnsEarlyBypass("iptables", dnsHijack) + `
+` + legacyDnsRuleBypass("iptables") + `
 iptables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("iptables", dnsHijack) + tpPreGate4 + dnsMarkGate4 + legacyDnsMarkHooksWithTarget("iptables", dnsHijack, dnsMarkPreTarget4, proxyLocal) + tpOutHook4 + `iptables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget4 + `
+` + tpPreGate4 + tpOutHook4 + `iptables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget4 + `
 ` + tpOutRules4 + `
 iptables -w 2 -t mangle -A TP_PRE -i lo -m mark ! --mark 0x40/0xc0 -j RETURN
 iptables -w 2 -t mangle -A TP_PRE -p tcp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
 iptables -w 2 -t mangle -A TP_PRE -p udp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-` + legacyDnsLoopbackReturn("iptables", dnsHijack) + legacyDnsTproxyToModule("iptables", dnsHijack, "127.2.0.17") + `
+` + legacyTproxyDNSBypass("iptables", dnsHijack) + `
 # 通用 TPROXY 规则
 iptables -w 2 -t mangle -A TP_PRE -p tcp -m mark --mark 0x40/0xc0 -j TPROXY --on-port 52345 --on-ip 127.0.0.1
 iptables -w 2 -t mangle -A TP_PRE -p udp -m mark --mark 0x40/0xc0 -j TPROXY --on-port 52345 --on-ip 127.0.0.1
@@ -104,22 +101,15 @@ iptables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
 	for _, v := range excludedInterfaces {
 		commands += fmt.Sprintf("iptables -w 2 -t mangle -A TP_RULE -o %s -j RETURN\n", strings.ReplaceAll(v, "*", "+"))
 	}
-	commands += legacyDnsRuleMark("iptables", dnsHijack) + `
-iptables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
-`
 
 	commands += legacyWhitelist4Marker + "\n"
 	useConnmark4 := legacyUseConnmarkFallback("iptables")
 	commands += `
 iptables -w 2 -t mangle -A TP_RULE -j TP_MARK
 
-` + legacyTpMarkChainRules("iptables", useConnmark4) + legacyDnsMarkChainRulesWithMode("iptables", dnsHijack, useConnmark4)
+` + legacyTpMarkChainRules("iptables", useConnmark4)
 	if legacyIPv6Supported() {
 		tpPreGate6, tpPreTarget6 := legacyLanClientGate("ip6tables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
-		dnsMarkGate6, dnsMarkPreTarget6 := "", "DNS_MARK"
-		if dnsHijack {
-			dnsMarkGate6, dnsMarkPreTarget6 = legacyLanClientGate("ip6tables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
-		}
 		tpOutCreate6, tpOutHook6, tpOutRules6 := "", "", ""
 		if proxyLocal {
 			tpOutCreate6 = "ip6tables -w 2 -t mangle -N TP_OUT\n"
@@ -136,14 +126,14 @@ ip -6 route add local ::/0 dev lo table 100
 
 ` + tpOutCreate6 + `ip6tables -w 2 -t mangle -N TP_PRE
 ip6tables -w 2 -t mangle -N TP_RULE
-` + legacyDnsEarlyBypass("ip6tables", dnsHijack) + `
+` + legacyDnsRuleBypass("ip6tables") + `
 ip6tables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("ip6tables", dnsHijack) + tpPreGate6 + dnsMarkGate6 + legacyDnsMarkHooksWithTarget("ip6tables", dnsHijack, dnsMarkPreTarget6, proxyLocal) + tpOutHook6 + `ip6tables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget6 + `
+` + tpPreGate6 + tpOutHook6 + `ip6tables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget6 + `
 ` + tpOutRules6 + `
 ip6tables -w 2 -t mangle -A TP_PRE -i lo -m mark ! --mark 0x40/0xc0 -j RETURN
 ip6tables -w 2 -t mangle -A TP_PRE -p tcp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
 ip6tables -w 2 -t mangle -A TP_PRE -p udp -m addrtype ! --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
-` + legacyDnsLoopbackReturn("ip6tables", dnsHijack) + legacyDnsTproxyToModule("ip6tables", dnsHijack, "::1") + `
+` + legacyTproxyDNSBypass("ip6tables", dnsHijack) + `
 # 通用 TPROXY 规则
 ip6tables -w 2 -t mangle -A TP_PRE -p tcp -m mark --mark 0x40/0xc0 -j TPROXY --on-port 52345 --on-ip ::1
 ip6tables -w 2 -t mangle -A TP_PRE -p udp -m mark --mark 0x40/0xc0 -j TPROXY --on-port 52345 --on-ip ::1
@@ -157,15 +147,12 @@ ip6tables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
 		for _, v := range excludedInterfaces {
 			commands += fmt.Sprintf("ip6tables -w 2 -t mangle -A TP_RULE -o %s -j RETURN\n", strings.ReplaceAll(v, "*", "+"))
 		}
-		commands += legacyDnsRuleMark("ip6tables", dnsHijack) + `
-ip6tables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
-`
 		commands += legacyWhitelist6Marker + "\n"
 		useConnmark6 := legacyUseConnmarkFallback("ip6tables")
 		commands += `
 ip6tables -w 2 -t mangle -A TP_RULE -j TP_MARK
 
-` + legacyTpMarkChainRules("ip6tables", useConnmark6) + legacyDnsMarkChainRulesWithMode("ip6tables", dnsHijack, useConnmark6)
+` + legacyTpMarkChainRules("ip6tables", useConnmark6)
 	}
 	return newLegacyWhitelistSetter(withDnsModulePort(commands), "mangle", whiteIpv4List, whiteIpv6List)
 }
@@ -192,12 +179,12 @@ iptables -w 2 -t mangle -F TP_RULE
 iptables -w 2 -t mangle -X TP_RULE
 iptables -w 2 -t mangle -F TP_MARK
 iptables -w 2 -t mangle -X TP_MARK
-iptables -w 2 -t mangle -F DNS_MARK
-iptables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK
-iptables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK
-iptables -w 2 -t mangle -D OUTPUT -p udp --dport 53 -j DNS_MARK
-iptables -w 2 -t mangle -D OUTPUT -p tcp --dport 53 -j DNS_MARK
-iptables -w 2 -t mangle -X DNS_MARK
+iptables -w 2 -t mangle -F DNS_MARK 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
+iptables -w 2 -t mangle -D OUTPUT -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
+iptables -w 2 -t mangle -D OUTPUT -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
+iptables -w 2 -t mangle -X DNS_MARK 2>/dev/null || true
 `
 	if IsIPv6Supported() {
 		commands += `
@@ -221,12 +208,12 @@ ip6tables -w 2 -t mangle -F TP_RULE
 ip6tables -w 2 -t mangle -X TP_RULE
 ip6tables -w 2 -t mangle -F TP_MARK
 ip6tables -w 2 -t mangle -X TP_MARK
-ip6tables -w 2 -t mangle -F DNS_MARK
-ip6tables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK
-ip6tables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK
-ip6tables -w 2 -t mangle -D OUTPUT -p udp --dport 53 -j DNS_MARK
-ip6tables -w 2 -t mangle -D OUTPUT -p tcp --dport 53 -j DNS_MARK
-ip6tables -w 2 -t mangle -X DNS_MARK
+ip6tables -w 2 -t mangle -F DNS_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -D OUTPUT -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -D OUTPUT -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -X DNS_MARK 2>/dev/null || true
 `
 	}
 	commands += `conntrack -D --mark 0x40 2>/dev/null || true

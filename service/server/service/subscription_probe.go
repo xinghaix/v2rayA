@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,27 +24,74 @@ import (
 
 const subscriptionProbeTimeout = 5 * time.Second
 
+var (
+	errSubscriptionProbeSkipped = errors.New("probe skipped after healthy candidate")
+	probeSubscriptionNodeFn     = probeSubscriptionServerWithContext
+)
+
 func probeSubscription(servers []serverObj.ServerObj, probeURL string) []subscriptionProbeResult {
 	return probeSubscriptionWithContext(context.Background(), servers, probeURL)
 }
 
 func probeSubscriptionWithContext(ctx context.Context, servers []serverObj.ServerObj, probeURL string) []subscriptionProbeResult {
-	servers = cloneProbeNodes(servers)
+	if len(servers) == 0 {
+		return nil
+	}
 	results := make([]subscriptionProbeResult, len(servers))
-	// Limit extra core processes on routers; still wait for the entire subscription.
+	for i := range results {
+		results[i].err = errSubscriptionProbeSkipped
+	}
+
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
+
+	probeOne := func(i int) bool {
+		if probeCtx.Err() != nil {
+			return false
+		}
+		node := cloneProbeNode(servers[i])
+		latency, err := probeSubscriptionNodeFn(probeCtx, node, probeURL, subscriptionProbeTimeout)
+		results[i] = subscriptionProbeResult{latency: latency, err: err}
+		if err == nil {
+			cancelProbe()
+			return true
+		}
+		return false
+	}
+
+	// Probe the highest-priority candidate with a single temporary core first.
+	// Healthy subscriptions (the common case) finish without spawning a second
+	// concurrent core or scanning the remaining nodes.
+	if probeOne(0) || len(servers) == 1 || probeCtx.Err() != nil {
+		return results
+	}
+
+	// Only fan out when the first candidate failed; stop immediately once any
+	// remaining candidate proves the subscription is still healthy.
 	jobs := make(chan int)
 	var wg sync.WaitGroup
-	for worker := 0; worker < 2; worker++ {
+	workers := min(2, len(servers)-1)
+	for worker := 0; worker < workers; worker++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				results[i].latency, results[i].err = probeSubscriptionServerWithContext(ctx, servers[i], probeURL, subscriptionProbeTimeout)
+				if probeCtx.Err() != nil {
+					return
+				}
+				if probeOne(i) {
+					return
+				}
 			}
 		}()
 	}
-	for i := range servers {
-		jobs <- i
+dispatch:
+	for i := 1; i < len(servers); i++ {
+		select {
+		case <-probeCtx.Done():
+			break dispatch
+		case jobs <- i:
+		}
 	}
 	close(jobs)
 	wg.Wait()
@@ -54,19 +102,24 @@ func probeSubscriptionWithContext(ctx context.Context, servers []serverObj.Serve
 // objects reconstructed from their links instead of pointers stored in the
 // catalog. Plugin-managed nodes are deliberately left nil: configuring one can
 // run an external process that cannot be cancelled by this worker.
+func cloneProbeNode(server serverObj.ServerObj) serverObj.ServerObj {
+	if server == nil {
+		return nil
+	}
+	if _, plugin := server.(*serverObj.Plugin); plugin {
+		return nil
+	}
+	clone, err := ResolveURL(server.ExportToURL())
+	if err != nil {
+		return nil
+	}
+	return clone
+}
+
 func cloneProbeNodes(servers []serverObj.ServerObj) []serverObj.ServerObj {
 	clones := make([]serverObj.ServerObj, len(servers))
 	for i, server := range servers {
-		if server == nil {
-			continue
-		}
-		if _, plugin := server.(*serverObj.Plugin); plugin {
-			continue
-		}
-		clone, err := ResolveURL(server.ExportToURL())
-		if err == nil {
-			clones[i] = clone
-		}
+		clones[i] = cloneProbeNode(server)
 	}
 	return clones
 }

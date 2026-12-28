@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -460,5 +461,145 @@ func TestAutomationHealthPanicKeepsDeadline(t *testing.T) {
 	next := a.step(context.Background())
 	if !next.Equal(now.Add(2*time.Minute)) || state.nextUpdate != regular || state.retryFromOutage || *requests != 1 {
 		t.Fatalf("health panic changed the recovery policy: next=%v, state=%+v, requests=%d", next, state, *requests)
+	}
+}
+
+func TestProbeSubscriptionShortCircuitsOnFirstHealthy(t *testing.T) {
+	orig := probeSubscriptionNodeFn
+	t.Cleanup(func() { probeSubscriptionNodeFn = orig })
+
+	nodes := make([]serverObj.ServerObj, 20)
+	for i := range nodes {
+		nodes[i] = testServer(t, 20001+i)
+	}
+
+	t.Run("first-candidate-healthy-runs-single-probe", func(t *testing.T) {
+		var attempts atomic.Int32
+		probeSubscriptionNodeFn = func(_ context.Context, server serverObj.ServerObj, _ string, _ time.Duration) (time.Duration, error) {
+			attempts.Add(1)
+			return 25 * time.Millisecond, nil
+		}
+		results := probeSubscriptionWithContext(context.Background(), nodes, "http://probe.invalid/check")
+		if !anyHealthy(results) {
+			t.Fatal("expected healthy result")
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("probed %d nodes when first candidate succeeded, want 1", got)
+		}
+	})
+
+	t.Run("fanout-cancels-sibling-and-stops-remaining", func(t *testing.T) {
+		var attempts atomic.Int32
+		siblingCancelled := make(chan struct{}, 1)
+		probeSubscriptionNodeFn = func(ctx context.Context, server serverObj.ServerObj, _ string, _ time.Duration) (time.Duration, error) {
+			attempts.Add(1)
+			switch server.GetPort() {
+			case 20001:
+				return 0, errors.New("first candidate down")
+			case 20002:
+				<-ctx.Done()
+				select {
+				case siblingCancelled <- struct{}{}:
+				default:
+				}
+				return 0, ctx.Err()
+			case 20003:
+				return 15 * time.Millisecond, nil
+			default:
+				return 0, errors.New("unexpected extra probe")
+			}
+		}
+		start := time.Now()
+		results := probeSubscriptionWithContext(context.Background(), nodes, "http://probe.invalid/check")
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("short-circuit took too long: %v", time.Since(start))
+		}
+		if !anyHealthy(results) {
+			t.Fatal("expected healthy result")
+		}
+		select {
+		case <-siblingCancelled:
+		default:
+			t.Fatal("in-flight sibling probe was not cancelled after healthy candidate")
+		}
+		if got := attempts.Load(); got > 4 {
+			t.Fatalf("probed %d/20 nodes after healthy candidate, expected early stop", got)
+		}
+	})
+
+	t.Run("all-fail-probes-all-candidates", func(t *testing.T) {
+		var attempts atomic.Int32
+		probeSubscriptionNodeFn = func(_ context.Context, _ serverObj.ServerObj, _ string, _ time.Duration) (time.Duration, error) {
+			attempts.Add(1)
+			return 0, errors.New("unreachable")
+		}
+		subset := nodes[:5]
+		results := probeSubscriptionWithContext(context.Background(), subset, "http://probe.invalid/check")
+		if anyHealthy(results) {
+			t.Fatal("expected unavailable result when all nodes fail")
+		}
+		if got := attempts.Load(); got != 5 {
+			t.Fatalf("probed %d/5 nodes on full outage, want 5", got)
+		}
+	})
+
+	t.Run("cancelled-parent-never-reports-healthy", func(t *testing.T) {
+		var attempts atomic.Int32
+		probeSubscriptionNodeFn = func(_ context.Context, _ serverObj.ServerObj, _ string, _ time.Duration) (time.Duration, error) {
+			attempts.Add(1)
+			return time.Millisecond, nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		results := probeSubscriptionWithContext(ctx, nodes[:5], "http://probe.invalid/check")
+		if anyHealthy(results) {
+			t.Fatal("cancelled probe reported healthy")
+		}
+		if got := attempts.Load(); got != 0 {
+			t.Fatalf("cancelled probe ran %d attempts, want 0", got)
+		}
+	})
+}
+
+func TestSubscriptionUnavailablePrioritizesConnectedNodes(t *testing.T) {
+	resetSubscription(t)
+	sub := configure.GetSubscription(0)
+	sub.Servers = []configure.ServerRaw{
+		{ServerObj: testServer(t, 21001)},
+		{ServerObj: testServer(t, 21002)},
+		{ServerObj: testServer(t, 21003)},
+		{ServerObj: testServer(t, 21004)},
+	}
+	if err := configure.SetSubscription(0, sub); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.SubscriptionServerType, Sub: 0, ID: 3, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	sub = configure.GetSubscription(0)
+
+	var seenPorts []int
+	a := newAutomation()
+	a.probe = func(_ context.Context, nodes []serverObj.ServerObj, _ string) []subscriptionProbeResult {
+		for _, n := range nodes {
+			seenPorts = append(seenPorts, n.GetPort())
+		}
+		return make([]subscriptionProbeResult, len(nodes))
+	}
+	unavailable, err := a.subscriptionUnavailable(context.Background(), sub, "http://probe.invalid/check", &subscriptionSchedule{})
+	if err != nil || unavailable {
+		t.Fatalf("subscriptionUnavailable = (%v, %v), want (false, nil)", unavailable, err)
+	}
+	want := []int{21003, 21001, 21002, 21004}
+	if len(seenPorts) != len(want) {
+		t.Fatalf("probe ports = %v, want %v", seenPorts, want)
+	}
+	for i := range want {
+		if seenPorts[i] != want[i] {
+			t.Fatalf("probe ports = %v, want %v", seenPorts, want)
+		}
 	}
 }

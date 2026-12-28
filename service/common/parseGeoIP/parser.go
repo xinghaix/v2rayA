@@ -1,7 +1,9 @@
 package parseGeoIP
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -9,7 +11,6 @@ import (
 
 	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 )
 
 type parserResult struct {
@@ -55,12 +56,13 @@ func Parser(filename string, countryCode string) ([]string, []string, error) {
 		}
 	}
 
-	data, err := os.ReadFile(realpath)
+	f, err := os.Open(realpath)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer f.Close()
 
-	ipv4List, ipv6List, err := parseGeoIP(data, countryCode)
+	ipv4List, ipv6List, err := parseGeoIPReader(f, countryCode)
 	if err != nil {
 		return ipv4List, ipv6List, err
 	}
@@ -70,55 +72,147 @@ func Parser(filename string, countryCode string) ([]string, []string, error) {
 }
 
 func parseGeoIP(data []byte, countryCode string) ([]string, []string, error) {
-	var ipv4List []string
-	var ipv6List []string
+	return parseGeoIPReader(bytes.NewReader(data), countryCode)
+}
 
-	// GeoIPList contains repeated GeoIP messages in field 1. Decoding the
-	// complete list expands a roughly 22 MiB asset to hundreds of MiB in
-	// memory. Decode one entry at a time and stop at the requested country.
-	for len(data) > 0 {
-		number, wireType, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			return ipv4List, ipv6List, protowire.ParseError(n)
+func parseGeoIPReader(r io.Reader, countryCode string) ([]string, []string, error) {
+	// GeoIPList contains repeated GeoIP messages in field 1. Stream one entry at
+	// a time, skipping non-matching countries without decoding their CIDRs, and
+	// stop immediately once the requested country is read.
+	sr := newProtoStreamReader(r)
+	var ccBacking, cidrBacking [64]byte
+	ccBuf := ccBacking[:0]
+	cidrBuf := cidrBacking[:0]
+
+	for {
+		number, wireType, ok, err := sr.readTag()
+		if err != nil {
+			return nil, nil, err
 		}
-		data = data[n:]
+		if !ok {
+			break
+		}
 
 		if number == 1 && wireType == protowire.BytesType {
-			entryData, consumed := protowire.ConsumeBytes(data)
-			if consumed < 0 {
-				return ipv4List, ipv6List, protowire.ParseError(consumed)
+			entryLen, err := sr.readLength()
+			if err != nil {
+				return nil, nil, err
 			}
-			data = data[consumed:]
-
-			var geo GeoIP
-			if err := proto.Unmarshal(entryData, &geo); err != nil {
-				return ipv4List, ipv6List, err
+			sub := sr.subReader(entryLen)
+			ipv4List, ipv6List, matched, err := parseGeoIPEntryStream(sub, countryCode, &ccBuf, &cidrBuf)
+			if err != nil {
+				return nil, nil, err
 			}
-			if geo.CountryCode != countryCode {
-				continue
+			if matched {
+				return ipv4List, ipv6List, nil
 			}
-
-			for _, c := range geo.Cidr {
-				ip := net.IP(c.Ip)
-				if strings.Contains(ip.String(), ":") {
-					ipv6List = append(ipv6List, fmt.Sprintf("%s/%d", ip.String(), c.Prefix))
-				} else {
-					if strings.Contains(ip.String(), "198.18.0.0") {
-						// 跳过fakeip
-						continue
-					}
-					ipv4List = append(ipv4List, fmt.Sprintf("%s/%d", ip.String(), c.Prefix))
-				}
-			}
-			return ipv4List, ipv6List, nil
+			continue
 		}
 
-		consumed := protowire.ConsumeFieldValue(number, wireType, data)
-		if consumed < 0 {
-			return ipv4List, ipv6List, protowire.ParseError(consumed)
+		if err := sr.skipValue(number, wireType); err != nil {
+			return nil, nil, err
 		}
-		data = data[consumed:]
 	}
 
-	return ipv4List, ipv6List, nil
+	return nil, nil, nil
+}
+
+func parseGeoIPEntryStream(sub *protoStreamReader, countryCode string, ccBuf, cidrBuf *[]byte) ([]string, []string, bool, error) {
+	var ipv4List, ipv6List []string
+	matched := false
+
+	for {
+		number, wireType, ok, err := sub.readTag()
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if !ok {
+			break
+		}
+
+		switch {
+		case number == 1 && wireType == protowire.BytesType:
+			n, err := sub.readLength()
+			if err != nil {
+				return nil, nil, false, err
+			}
+			*ccBuf, err = sub.readBytesInto(*ccBuf, n)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			matched = string(*ccBuf) == countryCode
+			if !matched {
+				return nil, nil, false, sub.skipRemaining()
+			}
+		case number == 2 && wireType == protowire.BytesType:
+			n, err := sub.readLength()
+			if err != nil {
+				return nil, nil, false, err
+			}
+			*cidrBuf, err = sub.readBytesInto(*cidrBuf, n)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			ipBytes, prefixLen, err := decodeCIDRRaw(*cidrBuf)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			ip := net.IP(ipBytes)
+			ipStr := ip.String()
+			if strings.Contains(ipStr, ":") {
+				ipv6List = append(ipv6List, fmt.Sprintf("%s/%d", ipStr, prefixLen))
+			} else {
+				if strings.Contains(ipStr, "198.18.0.0") {
+					// 跳过fakeip
+					continue
+				}
+				ipv4List = append(ipv4List, fmt.Sprintf("%s/%d", ipStr, prefixLen))
+			}
+		default:
+			if err := sub.skipValue(number, wireType); err != nil {
+				return nil, nil, false, err
+			}
+		}
+	}
+
+	if !matched {
+		return nil, nil, false, nil
+	}
+	return ipv4List, ipv6List, true, nil
+}
+
+func decodeCIDRRaw(cidrBytes []byte) ([]byte, uint32, error) {
+	var ipBytes []byte
+	var prefixLen uint64
+	b := cidrBytes
+	for len(b) > 0 {
+		number, wireType, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, 0, protowire.ParseError(n)
+		}
+		b = b[n:]
+		switch {
+		case number == 1 && wireType == protowire.BytesType:
+			raw, consumed := protowire.ConsumeBytes(b)
+			if consumed < 0 {
+				return nil, 0, protowire.ParseError(consumed)
+			}
+			ipBytes = raw
+			b = b[consumed:]
+		case number == 2 && wireType == protowire.VarintType:
+			v, consumed := protowire.ConsumeVarint(b)
+			if consumed < 0 {
+				return nil, 0, protowire.ParseError(consumed)
+			}
+			prefixLen = v
+			b = b[consumed:]
+		default:
+			consumed := protowire.ConsumeFieldValue(number, wireType, b)
+			if consumed < 0 {
+				return nil, 0, protowire.ParseError(consumed)
+			}
+			b = b[consumed:]
+		}
+	}
+	return ipBytes, uint32(prefixLen), nil
 }

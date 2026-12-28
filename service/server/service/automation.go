@@ -174,6 +174,45 @@ func isIntervalMode(mode configure.SubscriptionUpdateMode) bool {
 	return mode == configure.SubscriptionUpdateAtInterval || mode == configure.SubscriptionUpdateIntervalFailsafe
 }
 
+func prioritizeSubscriptionProbeNodes(sub *configure.SubscriptionRaw, nodes []serverObj.ServerObj) []serverObj.ServerObj {
+	if len(nodes) <= 1 || sub == nil {
+		return nodes
+	}
+	subIndex, _ := findSubscriptionByDatabaseID(sub.DatabaseID)
+	if subIndex < 0 {
+		return nodes
+	}
+	connected := configure.GetConnectedServers()
+	if connected == nil || connected.Len() == 0 {
+		return nodes
+	}
+	preferred := make([]bool, len(nodes))
+	hasPreferred := false
+	for _, ref := range connected.Get() {
+		if ref.TYPE == configure.SubscriptionServerType && ref.Sub == subIndex && ref.ID >= 1 && ref.ID <= len(nodes) {
+			if !preferred[ref.ID-1] {
+				preferred[ref.ID-1] = true
+				hasPreferred = true
+			}
+		}
+	}
+	if !hasPreferred {
+		return nodes
+	}
+	ordered := make([]serverObj.ServerObj, 0, len(nodes))
+	for i, node := range nodes {
+		if preferred[i] {
+			ordered = append(ordered, node)
+		}
+	}
+	for i, node := range nodes {
+		if !preferred[i] {
+			ordered = append(ordered, node)
+		}
+	}
+	return ordered
+}
+
 func (a *automation) subscriptionUnavailable(ctx context.Context, sub *configure.SubscriptionRaw, probeURL string, state *subscriptionSchedule) (bool, error) {
 	nodes := cloneProbeNodes(subscriptionNodes(sub))
 	for _, node := range nodes {
@@ -188,6 +227,7 @@ func (a *automation) subscriptionUnavailable(ctx context.Context, sub *configure
 		}
 	}
 	state.warnedUnprobeable = false
+	nodes = prioritizeSubscriptionProbeNodes(sub, nodes)
 	results := a.probe(ctx, nodes, probeURL)
 	return !anyHealthy(results), ctx.Err()
 }

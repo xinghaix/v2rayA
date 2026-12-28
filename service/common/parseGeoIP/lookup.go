@@ -1,6 +1,8 @@
 package parseGeoIP
 
 import (
+	"bytes"
+	"io"
 	"net/netip"
 	"os"
 	"strings"
@@ -52,7 +54,7 @@ func LookupCountry(filename string, addr netip.Addr) (string, error) {
 }
 
 // LookupCountries resolves multiple IP addresses in a single streaming scan of
-// the GeoIP protobuf asset without expanding the full dataset into memory.
+// the GeoIP protobuf asset without reading the full file into memory.
 func LookupCountries(filename string, addrs []netip.Addr) (map[netip.Addr]string, error) {
 	result := make(map[netip.Addr]string, len(addrs))
 	if len(addrs) == 0 {
@@ -103,11 +105,13 @@ func LookupCountries(filename string, addrs []netip.Addr) (map[netip.Addr]string
 		return result, nil
 	}
 
-	data, err := os.ReadFile(realpath)
+	f, err := os.Open(realpath)
 	if err != nil {
 		return result, err
 	}
-	matched, err := lookupCountriesInData(data, misses)
+	defer f.Close()
+
+	matched, err := lookupCountriesInReader(f, misses)
 	if err != nil {
 		return result, err
 	}
@@ -137,41 +141,50 @@ func LookupCountries(filename string, addrs []netip.Addr) (map[netip.Addr]string
 }
 
 func lookupCountriesInData(data []byte, targets []netip.Addr) (map[netip.Addr]string, error) {
+	return lookupCountriesInReader(bytes.NewReader(data), targets)
+}
+
+func lookupCountriesInReader(r io.Reader, targets []netip.Addr) (map[netip.Addr]string, error) {
 	out := make(map[netip.Addr]string, len(targets))
 	if len(targets) == 0 {
 		return out, nil
 	}
 	bestBits := make([]int, len(targets))
 	bestCode := make([]string, len(targets))
+	entryBestBits := make([]int, len(targets))
 	for i := range bestBits {
 		bestBits[i] = -1
 	}
 
-	for len(data) > 0 {
-		number, wireType, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			return out, protowire.ParseError(n)
+	sr := newProtoStreamReader(r)
+	var ccBacking, cidrBacking [64]byte
+	ccBuf := ccBacking[:0]
+	cidrBuf := cidrBacking[:0]
+
+	for {
+		number, wireType, ok, err := sr.readTag()
+		if err != nil {
+			return out, err
 		}
-		data = data[n:]
+		if !ok {
+			break
+		}
 
 		if number == 1 && wireType == protowire.BytesType {
-			entryData, consumed := protowire.ConsumeBytes(data)
-			if consumed < 0 {
-				return out, protowire.ParseError(consumed)
+			entryLen, err := sr.readLength()
+			if err != nil {
+				return out, err
 			}
-			data = data[consumed:]
-
-			if err := scanGeoIPEntry(entryData, targets, bestBits, bestCode); err != nil {
+			sub := sr.subReader(entryLen)
+			if err := scanGeoIPEntryStream(sub, targets, bestBits, bestCode, entryBestBits, &ccBuf, &cidrBuf); err != nil {
 				return out, err
 			}
 			continue
 		}
 
-		consumed := protowire.ConsumeFieldValue(number, wireType, data)
-		if consumed < 0 {
-			return out, protowire.ParseError(consumed)
+		if err := sr.skipValue(number, wireType); err != nil {
+			return out, err
 		}
-		data = data[consumed:]
 	}
 
 	for i, target := range targets {
@@ -182,86 +195,82 @@ func lookupCountriesInData(data []byte, targets []netip.Addr) (map[netip.Addr]st
 	return out, nil
 }
 
-func scanGeoIPEntry(entry []byte, targets []netip.Addr, bestBits []int, bestCode []string) error {
-	// First pass finds country_code (field 1) so non-country entries (PRIVATE,
-	// CLOUDFLARE, etc.) are skipped without scanning their CIDR lists.
-	cc, err := extractGeoIPCountryCode(entry)
-	if err != nil || cc == "" {
-		return err
+func scanGeoIPEntryStream(sub *protoStreamReader, targets []netip.Addr, bestBits []int, bestCode []string, entryBestBits []int, ccBuf, cidrBuf *[]byte) error {
+	for i := range entryBestBits {
+		entryBestBits[i] = -1
 	}
+	var cc string
+	seenCC := false
+	hasMatch := false
 
-	// Second pass checks each CIDR (field 2) against target addresses using
-	// longest-prefix match.
-	b := entry
-	for len(b) > 0 {
-		number, wireType, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return protowire.ParseError(n)
+	for {
+		number, wireType, ok, err := sub.readTag()
+		if err != nil {
+			return err
 		}
-		b = b[n:]
+		if !ok {
+			break
+		}
 
-		if number == 2 && wireType == protowire.BytesType {
-			cidrBytes, consumed := protowire.ConsumeBytes(b)
-			if consumed < 0 {
-				return protowire.ParseError(consumed)
-			}
-			b = b[consumed:]
-
-			prefix, ok, err := decodeCIDRPrefix(cidrBytes)
+		switch {
+		case number == 1 && wireType == protowire.BytesType:
+			n, err := sub.readLength()
 			if err != nil {
 				return err
 			}
-			if !ok {
+			*ccBuf, err = sub.readBytesInto(*ccBuf, n)
+			if err != nil {
+				return err
+			}
+			cc = strings.ToUpper(strings.TrimSpace(string(*ccBuf)))
+			seenCC = true
+			if !IsISO2CountryCode(cc) {
+				// Non-country entries (PRIVATE, CLOUDFLARE, etc.) can skip
+				// their entire CIDR payload without decoding it.
+				return sub.skipRemaining()
+			}
+		case number == 2 && wireType == protowire.BytesType:
+			n, err := sub.readLength()
+			if err != nil {
+				return err
+			}
+			*cidrBuf, err = sub.readBytesInto(*cidrBuf, n)
+			if err != nil {
+				return err
+			}
+			prefix, valid, err := decodeCIDRPrefix(*cidrBuf)
+			if err != nil {
+				return err
+			}
+			if !valid {
 				continue
 			}
 			bits := prefix.Bits()
 			for i, target := range targets {
-				if bits <= bestBits[i] || target.Is6() != prefix.Addr().Is6() {
+				if bits <= bestBits[i] || bits <= entryBestBits[i] || target.Is6() != prefix.Addr().Is6() {
 					continue
 				}
 				if prefix.Contains(target) {
-					bestBits[i] = bits
-					bestCode[i] = cc
+					entryBestBits[i] = bits
+					hasMatch = true
 				}
 			}
-			continue
+		default:
+			if err := sub.skipValue(number, wireType); err != nil {
+				return err
+			}
 		}
+	}
 
-		consumed := protowire.ConsumeFieldValue(number, wireType, b)
-		if consumed < 0 {
-			return protowire.ParseError(consumed)
+	if hasMatch && seenCC && IsISO2CountryCode(cc) {
+		for i, bits := range entryBestBits {
+			if bits > bestBits[i] {
+				bestBits[i] = bits
+				bestCode[i] = cc
+			}
 		}
-		b = b[consumed:]
 	}
 	return nil
-}
-
-func extractGeoIPCountryCode(entry []byte) (string, error) {
-	b := entry
-	for len(b) > 0 {
-		number, wireType, n := protowire.ConsumeTag(b)
-		if n < 0 {
-			return "", protowire.ParseError(n)
-		}
-		b = b[n:]
-		if number == 1 && wireType == protowire.BytesType {
-			raw, consumed := protowire.ConsumeString(b)
-			if consumed < 0 {
-				return "", protowire.ParseError(consumed)
-			}
-			cc := strings.ToUpper(strings.TrimSpace(raw))
-			if IsISO2CountryCode(cc) {
-				return cc, nil
-			}
-			return "", nil
-		}
-		consumed := protowire.ConsumeFieldValue(number, wireType, b)
-		if consumed < 0 {
-			return "", protowire.ParseError(consumed)
-		}
-		b = b[consumed:]
-	}
-	return "", nil
 }
 
 func decodeCIDRPrefix(cidrBytes []byte) (netip.Prefix, bool, error) {

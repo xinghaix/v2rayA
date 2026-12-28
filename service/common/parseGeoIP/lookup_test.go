@@ -1,13 +1,16 @@
 package parseGeoIP
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -128,5 +131,105 @@ func TestIsISO2CountryCode(t *testing.T) {
 		if IsISO2CountryCode(invalid) {
 			t.Errorf("IsISO2CountryCode(%q) = true, want false", invalid)
 		}
+	}
+}
+
+func TestLookupCountriesStreamOutOfOrderAndMalformed(t *testing.T) {
+	// Build a GeoIP entry with CIDR (field 2) encoded before country_code (field 1).
+	var cidr []byte
+	cidr = protowire.AppendTag(cidr, 1, protowire.BytesType)
+	cidr = protowire.AppendBytes(cidr, net.ParseIP("198.51.100.0").To4())
+	cidr = protowire.AppendTag(cidr, 2, protowire.VarintType)
+	cidr = protowire.AppendVarint(cidr, 24)
+
+	var entryDE []byte
+	entryDE = protowire.AppendTag(entryDE, 2, protowire.BytesType)
+	entryDE = protowire.AppendBytes(entryDE, cidr)
+	entryDE = protowire.AppendTag(entryDE, 1, protowire.BytesType)
+	entryDE = protowire.AppendString(entryDE, "de")
+
+	var entryPrivate []byte
+	entryPrivate = protowire.AppendTag(entryPrivate, 2, protowire.BytesType)
+	entryPrivate = protowire.AppendBytes(entryPrivate, cidr)
+	entryPrivate = protowire.AppendTag(entryPrivate, 1, protowire.BytesType)
+	entryPrivate = protowire.AppendString(entryPrivate, "PRIVATE")
+
+	var list []byte
+	list = protowire.AppendTag(list, 1, protowire.BytesType)
+	list = protowire.AppendBytes(list, entryPrivate)
+	list = protowire.AppendTag(list, 1, protowire.BytesType)
+	list = protowire.AppendBytes(list, entryDE)
+
+	ip := netip.MustParseAddr("198.51.100.42")
+	got, err := lookupCountriesInData(list, []netip.Addr{ip})
+	if err != nil {
+		t.Fatalf("lookupCountriesInData() error = %v", err)
+	}
+	if got[ip] != "DE" {
+		t.Fatalf("out-of-order lookup = %q, want DE", got[ip])
+	}
+
+	// Truncated entry must be rejected even if country_code is non-ISO2 and skipped early.
+	var truncated []byte
+	truncated = protowire.AppendTag(truncated, 1, protowire.BytesType)
+	truncated = protowire.AppendVarint(truncated, 100)
+	truncated = protowire.AppendTag(truncated, 1, protowire.BytesType)
+	truncated = protowire.AppendString(truncated, "PRIVATE")
+	if _, err := lookupCountriesInData(truncated, []netip.Addr{ip}); err == nil {
+		t.Fatal("expected error on truncated entry")
+	}
+}
+
+func TestLookupCountriesStreamBoundedAllocations(t *testing.T) {
+	// Construct a >1 MiB GeoIP stream with many CIDRs and verify streaming lookup
+	// allocates a small constant amount instead of buffering the entire file.
+	cidrs := make([]*CIDR, 0, 120000)
+	for i := 0; i < 120000; i++ {
+		cidrs = append(cidrs, &CIDR{
+			Ip:     []byte{byte(1 + (i >> 16)), byte((i >> 8) & 0xff), byte(i & 0xff), 0},
+			Prefix: 24,
+		})
+	}
+	raw, err := proto.Marshal(&GeoIPList{Entry: []*GeoIP{
+		{CountryCode: "PRIVATE", Cidr: cidrs[:20000]},
+		{CountryCode: "US", Cidr: cidrs[20000:]},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) < 1<<20 {
+		t.Fatalf("expected >=1 MiB fixture, got %d bytes", len(raw))
+	}
+
+	target := netip.MustParseAddr("2.10.20.5")
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := lookupCountriesInReader(bytes.NewReader(raw), []netip.Addr{target})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("lookupCountriesInReader() error = %v", err)
+	}
+	if got[target] != "US" {
+		t.Fatalf("lookup = %q, want US", got[target])
+	}
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if allocated > 256<<10 {
+		t.Fatalf("streaming lookup allocated %d bytes for %d-byte asset (want <= 256 KiB)", allocated, len(raw))
+	}
+
+	// Skipping non-matching countries in parseGeoIPReader should also stay bounded.
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	v4, v6, err := parseGeoIPReader(bytes.NewReader(raw), "ZZ_MISSING")
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("parseGeoIPReader() error = %v", err)
+	}
+	if len(v4) != 0 || len(v6) != 0 {
+		t.Fatalf("unexpected match for missing country: v4=%d v6=%d", len(v4), len(v6))
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 256<<10 {
+		t.Fatalf("streaming parser allocated %d bytes skipping %d-byte asset (want <= 256 KiB)", alloc, len(raw))
 	}
 }

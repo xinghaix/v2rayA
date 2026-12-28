@@ -43,7 +43,15 @@ func NewDnsListener(config *DnsListenerConfig, handler Handler) *DnsListener {
 	}
 }
 
-// Start starts UDP and TCP listeners for the primary address and all extra addresses.
+type boundPair struct {
+	addr        string
+	udpConn     net.PacketConn
+	tcpListener net.Listener
+}
+
+// Start binds all configured UDP and TCP sockets before serving and waits for
+// each dns.Server to enter its started state so Stop/Shutdown can never race
+// with ActivateAndServe.
 func (l *DnsListener) Start() error {
 	if l.config == nil {
 		return fmt.Errorf("dns listener: config is nil")
@@ -55,61 +63,85 @@ func (l *DnsListener) Start() error {
 		return fmt.Errorf("dns listener: invalid config: %w", err)
 	}
 
-	l.ctx, l.cancel = context.WithCancel(context.Background())
-
 	// Collect all listen addresses (primary + extras).
-	allAddrs := []string{l.config.ListenAddr}
+	allAddrs := make([]string, 0, 1+len(l.config.ExtraListenAddrs))
+	allAddrs = append(allAddrs, l.config.ListenAddr)
 	allAddrs = append(allAddrs, l.config.ExtraListenAddrs...)
 
-	for _, addr := range allAddrs {
-		pair, err := l.startPair(addr)
-		if err != nil {
-			// Clean up already started listeners.
-			l.Stop()
-			return fmt.Errorf("dns listener: %s: %w", addr, err)
+	// Bind every address up front so a late bind failure closes earlier sockets
+	// directly without racing ActivateAndServe/Shutdown.
+	bound := make([]boundPair, 0, len(allAddrs))
+	closeBound := func() {
+		for _, b := range bound {
+			_ = b.udpConn.Close()
+			_ = b.tcpListener.Close()
 		}
-		l.servers = append(l.servers, *pair)
+	}
+	for _, addr := range allAddrs {
+		udpConn, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			closeBound()
+			return fmt.Errorf("dns listener: %s: listen udp: %w", addr, err)
+		}
+		tcpListener, err := net.Listen("tcp", addr)
+		if err != nil {
+			_ = udpConn.Close()
+			closeBound()
+			return fmt.Errorf("dns listener: %s: listen tcp: %w", addr, err)
+		}
+		bound = append(bound, boundPair{
+			addr:        addr,
+			udpConn:     udpConn,
+			tcpListener: tcpListener,
+		})
+	}
+
+	l.ctx, l.cancel = context.WithCancel(context.Background())
+	timeout := time.Duration(l.config.Timeout) * time.Second
+
+	for _, b := range bound {
+		pair := l.serveBoundPair(b, timeout)
+		l.servers = append(l.servers, pair)
 	}
 
 	return nil
 }
 
-// startPair starts UDP and TCP listeners for a single address.
-func (l *DnsListener) startPair(addr string) (*serverPair, error) {
-	timeout := time.Duration(l.config.Timeout) * time.Second
-
-	udpConn, err := net.ListenPacket("udp", addr)
-	if err != nil {
-		return nil, fmt.Errorf("listen udp: %w", err)
-	}
+// serveBoundPair activates UDP and TCP dns.Servers for an already-bound pair
+// and waits until both servers report started (or exit early).
+func (l *DnsListener) serveBoundPair(b boundPair, timeout time.Duration) serverPair {
+	udpStarted := make(chan struct{})
+	udpExited := make(chan struct{})
+	var udpOnce sync.Once
 	udpSrv := &dns.Server{
-		Addr:         addr,
-		Net:          "udp",
-		PacketConn:   udpConn,
-		Handler:      dns.HandlerFunc(l.handlePacket),
-		UDPSize:      1452,
-		ReadTimeout:  timeout,
-		WriteTimeout: timeout,
+		Addr:              b.addr,
+		Net:               "udp",
+		PacketConn:        b.udpConn,
+		Handler:           dns.HandlerFunc(l.handlePacket),
+		UDPSize:           1452,
+		ReadTimeout:       timeout,
+		WriteTimeout:      timeout,
+		NotifyStartedFunc: func() { udpOnce.Do(func() { close(udpStarted) }) },
 	}
 
-	tcpListener, err := net.Listen("tcp", addr)
-	if err != nil {
-		_ = udpConn.Close()
-		return nil, fmt.Errorf("listen tcp: %w", err)
-	}
+	tcpStarted := make(chan struct{})
+	tcpExited := make(chan struct{})
+	var tcpOnce sync.Once
 	tcpSrv := &dns.Server{
-		Addr:         addr,
-		Net:          "tcp",
-		Listener:     tcpListener,
-		Handler:      dns.HandlerFunc(l.handlePacket),
-		ReadTimeout:  timeout,
-		WriteTimeout: timeout,
+		Addr:              b.addr,
+		Net:               "tcp",
+		Listener:          b.tcpListener,
+		Handler:           dns.HandlerFunc(l.handlePacket),
+		ReadTimeout:       timeout,
+		WriteTimeout:      timeout,
+		NotifyStartedFunc: func() { tcpOnce.Do(func() { close(tcpStarted) }) },
 	}
 
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		log.Printf("[dns] UDP listener starting on %s", addr)
+		defer close(udpExited)
+		log.Printf("[dns] UDP listener starting on %s", b.addr)
 		if err := udpSrv.ActivateAndServe(); err != nil {
 			log.Printf("[dns] UDP listener stopped: %v", err)
 		}
@@ -118,13 +150,23 @@ func (l *DnsListener) startPair(addr string) (*serverPair, error) {
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		log.Printf("[dns] TCP listener starting on %s", addr)
+		defer close(tcpExited)
+		log.Printf("[dns] TCP listener starting on %s", b.addr)
 		if err := tcpSrv.ActivateAndServe(); err != nil {
 			log.Printf("[dns] TCP listener stopped: %v", err)
 		}
 	}()
 
-	return &serverPair{udp: udpSrv, tcp: tcpSrv}, nil
+	select {
+	case <-udpStarted:
+	case <-udpExited:
+	}
+	select {
+	case <-tcpStarted:
+	case <-tcpExited:
+	}
+
+	return serverPair{udp: udpSrv, tcp: tcpSrv}
 }
 
 // Stop gracefully shuts down all listeners.
@@ -283,7 +325,7 @@ func dropSigs(rrs []dns.RR) []dns.RR {
 
 // Healthy returns true if all listeners are active.
 func (l *DnsListener) Healthy() bool {
-	if len(l.servers) == 0 {
+	if len(l.servers) == 0 || l.ctx == nil {
 		return false
 	}
 	select {

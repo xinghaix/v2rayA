@@ -81,6 +81,7 @@ type Configure struct {
 	RoutingASource      RoutingASource      `json:"routingASource"`
 	DomainsExcluded     *string             `json:"domainsExcluded"`
 	TproxyWhiteIpGroups TproxyWhiteIpGroups `json:"tproxyWhiteIpGroups"`
+	TproxyLanClients    TproxyLanClients    `json:"tproxyLanClients"`
 }
 
 func New() *Configure {
@@ -405,6 +406,51 @@ func GetDomainsExcluded() (r string) {
 func GetTproxyWhiteIpGroups() (r TproxyWhiteIpGroups) {
 	db.Get("system", "tproxyWhiteIpGroups", &r)
 	return r
+}
+func SetTproxyLanClients(cfg TproxyLanClients) error {
+	normalized, err := NormalizeTproxyLanClients(cfg)
+	if err != nil {
+		return err
+	}
+	return db.Set("system", "tproxyLanClients", normalized)
+}
+func GetTproxyLanClients() TproxyLanClients {
+	var raw TproxyLanClients
+	if err := db.Get("system", "tproxyLanClients", &raw); err != nil {
+		return DefaultTproxyLanClients()
+	}
+	mode := raw.Mode
+	switch mode {
+	case LanClientFilterAll, LanClientFilterAllow, LanClientFilterDeny:
+	default:
+		mode = LanClientFilterAll
+	}
+	entries := make([]LanClientEntry, 0, len(raw.Entries))
+	seen := make(map[string]struct{}, len(raw.Entries))
+	for _, e := range raw.Entries {
+		val, typ, err := ParseLanClientValue(e.Value)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[val]; dup {
+			continue
+		}
+		seen[val] = struct{}{}
+		note, err := sanitizeLanClientNote(e.Note)
+		if err != nil {
+			note = ""
+		}
+		entries = append(entries, LanClientEntry{
+			Value:   val,
+			Type:    typ,
+			Note:    note,
+			Enabled: e.Enabled,
+		})
+	}
+	return TproxyLanClients{
+		Mode:    mode,
+		Entries: entries,
+	}
 }
 func GetConnectedServers() (wts *NodeRefs) {
 	outbounds := GetOutbounds()

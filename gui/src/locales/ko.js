@@ -330,6 +330,7 @@ export default {
     no: "아니요",
     name: "작업",
     tproxyWhiteIpGroups: "직접 연결 허용 IP 그룹",
+    tproxyLanClients: "LAN 기기 프록시 제어",
     update: "업데이트",
     autoUpdate: "자동 업데이트",
     manualUpdate: "수동 업데이트",
@@ -904,6 +905,81 @@ export default {
     private: "사설 네트워크",
     us: "미국",
     cloudflare: "Cloudflare",
+  },
+  tproxyLanClients: {
+    title: "LAN 기기 프록시 제어",
+    subtitle:
+      "커널 수준에서 전달되는 LAN 기기를 소스 MAC, IP 또는 CIDR로 필터링합니다. 우회된 기기는 코어와 DNS 하이재킹을 거치지 않고 라우터 하드웨어 NAT를 유지합니다. 라우터 자체 트래픽에는 영향을 주지 않습니다.",
+    modeLabel: "필터 모드",
+    modes: {
+      all: "모든 기기",
+      allDesc: "기본값: 모든 LAN 기기에 투명 프록시 규칙이 적용됩니다.",
+      allow: "지정 기기만 프록시",
+      allowDesc:
+        "허용 목록: 아래 활성화된 기기만 프록시와 DNS 분기를 사용하고 나머지 LAN 기기는 직접 연결합니다.",
+      deny: "지정 기기 직접 연결",
+      denyDesc:
+        "제외 목록: 아래 활성화된 기기는 커널에서 직접 연결하고 나머지 LAN 기기는 프록시를 사용합니다.",
+    },
+    summary: {
+      all: "모든 기기",
+      allowCount: "{count}대 허용",
+      allowEmpty: "허용 목록 비어 있음(전체 직결)",
+      denyCount: "{count}대 직결 제외",
+      denyEmpty: "제외된 기기 없음",
+    },
+    alerts: {
+      all: "클라이언트 소스 필터링 없이 모든 LAN 기기가 투명 프록시 정책을 따릅니다.",
+      allowEmpty:
+        "허용 목록에 활성화된 기기가 없습니다. 저장하면 모든 LAN 기기가 직접 연결되며 라우터 자체 트래픽만 프록시를 따릅니다.",
+      allowActive:
+        "활성 규칙 {count}개: 일치하는 LAN 기기만 투명 프록시 및 DNS 모듈을 사용하며, 그 외 기기는 커널에서 바로 직결됩니다.",
+      denyActive:
+        "활성 규칙 {count}개: 일치하는 LAN 기기는 커널에서 직접 연결하고 DNS 하이재킹을 건너뛰며, 그 외 기기는 프록시를 사용합니다.",
+    },
+    manualAdd: {
+      title: "기기 수동 추가",
+      hint: "MAC 권장: DHCP IP가 바뀌어도 유지되며 IPv4와 IPv6를 동시에 적용합니다.",
+      addressLabel: "MAC, IPv4, CIDR 또는 IPv6",
+      addressPlaceholder: "AA:BB:CC:DD:EE:FF 또는 192.168.2.10",
+      noteLabel: "메모 (선택)",
+      notePlaceholder: "예: 거실 Apple TV",
+      add: "추가",
+      invalidAddress: "유효한 유니캐스트 MAC, IPv4, CIDR 또는 IPv6 주소를 입력하세요",
+      duplicate: "이미 목록에 있는 기기입니다",
+      noteTooLong: "메모는 최대 64자까지 입력할 수 있습니다",
+    },
+    list: {
+      allowTitle: "허용 기기 (프록시 사용)",
+      denyTitle: "제외 기기 (직접 연결)",
+      empty:
+        "등록된 기기가 없습니다. 위에 MAC/IP를 입력하거나 아래 LAN 기기에서 선택하세요.",
+      clear: "비우기",
+      online: "온라인 ({ip})",
+      toggleAria: "기기 규칙 {value} 전환",
+      deleteAria: "기기 {value} 삭제",
+    },
+    neighbors: {
+      title: "LAN 기기",
+      show: "LAN 기기에서 선택",
+      hide: "LAN 기기 숨기기",
+      refresh: "새로고침",
+      searchPlaceholder: "이름, IP 또는 MAC 검색",
+      empty: "로컬 브리지에서 발견된 LAN 기기가 없습니다.",
+      unsupported: "자동 LAN 기기 검색은 Linux에서만 지원됩니다.",
+      addMac: "+ MAC",
+      addedMac: "MAC 추가됨",
+      addIp: "+ IP",
+      addedIp: "IP 추가됨",
+      stateReachable: "활성",
+      stateStale: "유휴",
+      stateLease: "DHCP",
+      randomizedMacHint:
+        "팁: 휴대폰이나 워치가 순환 랜덤 Wi-Fi MAC을 사용하는 경우, 가정용 Wi-Fi 설정에서 고정 비공개 주소 또는 기기 MAC으로 변경하세요.",
+    },
+    saved: "LAN 기기 프록시 규칙이 저장 및 적용되었습니다",
+    saveFailed: "LAN 기기 규칙 저장 실패: {message}",
+    loadNeighborsFailed: "LAN 기기 검색 실패: {message}",
   },
   domainsExcluded: {
     title: "제외된 도메인",

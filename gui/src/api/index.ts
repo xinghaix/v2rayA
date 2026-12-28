@@ -16,12 +16,14 @@ import type {
   DnsRule,
   DnsRulesResponse,
   EgressResponse,
+  LanNeighborsResponse,
   OutboundsResponse,
   Ports,
   Setting,
   SettingResponse,
   SubscriptionSnapshotMeta,
   TouchResponse,
+  TproxyLanClients,
   VersionResponse,
   Which,
 } from "./types";
@@ -290,6 +292,19 @@ export const putTproxyWhiteIpGroups = (body: {
   countryCodes: string[];
   customIps: string[];
 }) => call<unknown>({ url: "tproxyWhiteIpGroups", method: "put", data: body });
+export const getTproxyLanClients = () =>
+  call<TproxyLanClients>({ url: "tproxyLanClients", method: "get" });
+export const putTproxyLanClients = (body: TproxyLanClients) =>
+  call<TproxyLanClients>({
+    url: "tproxyLanClients",
+    method: "put",
+    data: body,
+  });
+export const getTproxyLanNeighbors = () =>
+  call<LanNeighborsResponse>({
+    url: "tproxyLanClients/neighbors",
+    method: "get",
+  });
 export const getRemoteGFWListVersion = () =>
   call<{ remoteGFWListVersion: string }>({
     url: "remoteGFWListVersion",

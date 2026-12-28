@@ -8,6 +8,7 @@ import {
   getOutbounds,
   getRemoteGFWListVersion,
   getSetting,
+  getTproxyLanClients,
   putSetting,
 } from "@/api";
 import type { Setting, VersionResponse } from "@/api/types";
@@ -20,6 +21,7 @@ import SettingsView from "../SettingsView.vue";
 vi.mock("@/api", () => ({
   getSetting: vi.fn(),
   getRemoteGFWListVersion: vi.fn(),
+  getTproxyLanClients: vi.fn(),
   putSetting: vi.fn(),
   getDnsRules: vi.fn(),
   getOutbounds: vi.fn(),
@@ -74,6 +76,10 @@ beforeEach(() => {
   });
   vi.mocked(getRemoteGFWListVersion).mockResolvedValue({
     remoteGFWListVersion: "2026-09-15",
+  });
+  vi.mocked(getTproxyLanClients).mockResolvedValue({
+    mode: "all",
+    entries: [],
   });
   vi.mocked(putSetting).mockResolvedValue(undefined);
   vi.mocked(getDnsRules).mockResolvedValue({ rules: [] });

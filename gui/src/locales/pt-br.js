@@ -339,6 +339,7 @@ export default {
     no: "Não",
     name: "Operações",
     tproxyWhiteIpGroups: "Grupos de IPs na lista branca direta",
+    tproxyLanClients: "Controle de proxy por dispositivo LAN",
     update: "Atualizar",
     autoUpdate: "Atualização automática",
     manualUpdate: "Atualização manual",
@@ -927,6 +928,83 @@ export default {
     private: "Privado",
     us: "Estados Unidos",
     cloudflare: "Cloudflare",
+  },
+  tproxyLanClients: {
+    title: "Controle de proxy por dispositivo LAN",
+    subtitle:
+      "Filtra dispositivos encaminhados da LAN no nível do kernel (MAC, IP ou CIDR). Dispositivos ignorados pulam o núcleo e o desvio de DNS, preservando o NAT por hardware. O tráfego local do roteador não é afetado.",
+    modeLabel: "Modo de filtragem",
+    modes: {
+      all: "Todos os dispositivos",
+      allDesc:
+        "Padrão: todos os dispositivos da LAN seguem as regras do proxy transparente.",
+      allow: "Apenas dispositivos selecionados",
+      allowDesc:
+        "Lista de permissão: apenas os dispositivos ativos abaixo entram no proxy; os demais vão direto.",
+      deny: "Excluir dispositivos selecionados",
+      denyDesc:
+        "Lista de exclusão: os dispositivos ativos abaixo vão direto no kernel; os demais usam o proxy.",
+    },
+    summary: {
+      all: "Todos os dispositivos",
+      allowCount: "{count} permitidos",
+      allowEmpty: "Lista vazia (tudo direto)",
+      denyCount: "{count} diretos",
+      denyEmpty: "Nenhum excluído",
+    },
+    alerts: {
+      all: "Todos os dispositivos da LAN seguem a política de proxy transparente sem filtragem por origem.",
+      allowEmpty:
+        "O modo de lista de permissão não tem dispositivos ativos. Após salvar, todos os dispositivos da LAN irão direto; apenas o tráfego local do roteador seguirá o proxy.",
+      allowActive:
+        "{count} regra(s) ativa(s): apenas os dispositivos correspondentes entram no proxy transparente e no módulo DNS; os demais saem direto no kernel.",
+      denyActive:
+        "{count} regra(s) ativa(s): os dispositivos correspondentes ignoram o proxy transparente e o desvio de DNS no kernel; os demais continuam usando o proxy.",
+    },
+    manualAdd: {
+      title: "Adicionar dispositivo manualmente",
+      hint: "MAC recomendado: continua válido se o IP DHCP mudar e cobre IPv4 e IPv6.",
+      addressLabel: "MAC, IPv4, CIDR ou IPv6",
+      addressPlaceholder: "AA:BB:CC:DD:EE:FF ou 192.168.2.10",
+      noteLabel: "Nota (opcional)",
+      notePlaceholder: "ex.: Apple TV da sala",
+      add: "Adicionar",
+      invalidAddress: "Informe um endereço MAC unicast, IPv4, CIDR ou IPv6 válido",
+      duplicate: "Este dispositivo já está na lista",
+      noteTooLong: "A nota deve ter no máximo 64 caracteres",
+    },
+    list: {
+      allowTitle: "Dispositivos permitidos (usam proxy)",
+      denyTitle: "Dispositivos excluídos (conexão direta)",
+      empty:
+        "Nenhum dispositivo configurado. Digite um MAC/IP acima ou selecione nos dispositivos LAN abaixo.",
+      clear: "Limpar",
+      online: "Online ({ip})",
+      toggleAria: "Alternar regra do dispositivo {value}",
+      deleteAria: "Remover dispositivo {value}",
+    },
+    neighbors: {
+      title: "Dispositivos LAN",
+      show: "Escolher nos dispositivos LAN",
+      hide: "Ocultar dispositivos LAN",
+      refresh: "Atualizar",
+      searchPlaceholder: "Buscar nome, IP ou MAC",
+      empty: "Nenhum dispositivo encontrado nas bridges locais.",
+      unsupported:
+        "A descoberta automática de dispositivos LAN está disponível apenas no Linux.",
+      addMac: "+ MAC",
+      addedMac: "MAC adicionado",
+      addIp: "+ IP",
+      addedIp: "IP adicionado",
+      stateReachable: "Ativo",
+      stateStale: "Inativo",
+      stateLease: "DHCP",
+      randomizedMacHint:
+        "Dica: se um celular ou relógio usar MAC Wi-Fi aleatório rotativo, altere no Wi-Fi doméstico para Endereço Privado Fixo ou MAC do dispositivo.",
+    },
+    saved: "Regras de dispositivos LAN salvas e aplicadas",
+    saveFailed: "Falha ao salvar regras de dispositivos LAN: {message}",
+    loadNeighborsFailed: "Falha ao buscar dispositivos LAN: {message}",
   },
   domainsExcluded: {
     title: "Domínios excluídos",

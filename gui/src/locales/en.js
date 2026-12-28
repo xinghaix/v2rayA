@@ -334,6 +334,7 @@ export default {
     no: "No",
     name: "Operations",
     tproxyWhiteIpGroups: "Direct Whitelist IP Groups",
+    tproxyLanClients: "LAN Device Proxy Control",
     update: "Update",
     autoUpdate: "Auto Update",
     manualUpdate: "Manual Update",
@@ -914,6 +915,82 @@ export default {
     private: "Private",
     us: "United States",
     cloudflare: "Cloudflare",
+  },
+  tproxyLanClients: {
+    title: "LAN Device Proxy Control",
+    subtitle:
+      "Filter forwarded LAN devices at the kernel level (MAC, IP, or CIDR). Bypassed devices skip the core and DNS hijack, keeping native hardware NAT. Router-local traffic is unaffected.",
+    modeLabel: "Filter Mode",
+    modes: {
+      all: "All Devices",
+      allDesc: "Default: every LAN device follows transparent proxy rules.",
+      allow: "Selected Devices Only",
+      allowDesc:
+        "Allowlist: only enabled devices below enter the proxy; all other LAN devices go direct.",
+      deny: "Exclude Selected Devices",
+      denyDesc:
+        "Denylist: enabled devices below bypass the proxy in the kernel; all other LAN devices use the proxy.",
+    },
+    summary: {
+      all: "All devices",
+      allowCount: "{count} allowed",
+      allowEmpty: "Allowlist empty (all direct)",
+      denyCount: "{count} direct",
+      denyEmpty: "No devices excluded",
+    },
+    alerts: {
+      all: "All forwarded LAN devices follow the transparent proxy policy without client source filtering.",
+      allowEmpty:
+        "Allowlist mode has no enabled devices. After saving, all LAN devices will bypass the proxy directly; only router-local traffic follows the proxy.",
+      allowActive:
+        "{count} enabled rule(s): only matching LAN devices enter the transparent proxy and DNS module; other LAN devices bypass directly in the kernel.",
+      denyActive:
+        "{count} enabled rule(s): matching LAN devices bypass the transparent proxy and DNS hijack directly in the kernel; other devices continue to use the proxy.",
+    },
+    manualAdd: {
+      title: "Add Device Manually",
+      hint: "MAC is recommended: survives DHCP IP changes and covers both IPv4 and IPv6.",
+      addressLabel: "MAC, IPv4, CIDR, or IPv6",
+      addressPlaceholder: "AA:BB:CC:DD:EE:FF or 192.168.2.10",
+      noteLabel: "Note (optional)",
+      notePlaceholder: "e.g. Living Room Apple TV",
+      add: "Add",
+      invalidAddress: "Enter a valid unicast MAC, IPv4, CIDR, or IPv6 address",
+      duplicate: "This device is already in the list",
+      noteTooLong: "Note must be at most 64 characters",
+    },
+    list: {
+      allowTitle: "Allowed Devices (Use Proxy)",
+      denyTitle: "Excluded Devices (Direct Only)",
+      empty:
+        "No devices configured yet. Enter a MAC or IP above, or pick from online LAN devices below.",
+      clear: "Clear",
+      online: "Online ({ip})",
+      toggleAria: "Toggle device rule {value}",
+      deleteAria: "Remove device {value}",
+    },
+    neighbors: {
+      title: "LAN Devices",
+      show: "Pick from LAN devices",
+      hide: "Hide LAN devices",
+      refresh: "Refresh",
+      searchPlaceholder: "Search name, IP, or MAC",
+      empty: "No LAN devices discovered on local bridges.",
+      unsupported:
+        "Automatic LAN device discovery is only available on Linux.",
+      addMac: "+ MAC",
+      addedMac: "MAC added",
+      addIp: "+ IP",
+      addedIp: "IP added",
+      stateReachable: "Active",
+      stateStale: "Idle",
+      stateLease: "DHCP",
+      randomizedMacHint:
+        "Tip: if a phone or watch uses a rotating random Wi-Fi MAC, switch its home Wi-Fi setting to Fixed Private Address or Device MAC.",
+    },
+    saved: "LAN device proxy rules saved and applied",
+    saveFailed: "Failed to save LAN device rules: {message}",
+    loadNeighborsFailed: "Failed to scan LAN devices: {message}",
   },
   domainsExcluded: {
     title: "Domains Excluded",

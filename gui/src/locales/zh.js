@@ -322,6 +322,7 @@ export default {
     yes: "是",
     no: "否",
     tproxyWhiteIpGroups: "直通白名单IP组",
+    tproxyLanClients: "局域网设备代理控制",
     name: "操作",
     update: "更新",
     autoUpdate: "自动更新",
@@ -887,6 +888,81 @@ export default {
     private: "私网网段",
     us: "美国",
     cloudflare: "Cloudflare",
+  },
+  tproxyLanClients: {
+    title: "局域网设备代理控制",
+    subtitle:
+      "在内核层按源 MAC、IP 或网段过滤局域网转发设备。被放行的设备不经过核心与 DNS 劫持，保留路由器硬件加速；路由器本机出站不受影响。",
+    modeLabel: "过滤模式",
+    modes: {
+      all: "全部设备",
+      allDesc: "默认行为：所有局域网设备均按透明代理规则处理。",
+      allow: "仅指定设备走代理",
+      allowDesc:
+        "白名单模式：仅下方已启用设备进入代理与 DNS 分流，其余局域网设备全部内核直连。",
+      deny: "排除指定设备直连",
+      denyDesc:
+        "黑名单模式：下方已启用设备在内核层直接放行，其余局域网设备照常代理。",
+    },
+    summary: {
+      all: "全部设备",
+      allowCount: "仅指定 {count} 台",
+      allowEmpty: "白名单为空（全部直连）",
+      denyCount: "排除 {count} 台直连",
+      denyEmpty: "未排除设备",
+    },
+    alerts: {
+      all: "当前为全部设备模式：所有局域网设备均遵循透明代理策略，不注入额外客户端源过滤规则。",
+      allowEmpty:
+        "白名单模式下当前没有已启用的设备：保存后所有局域网设备都将直接直连，仅路由器本机按代理策略运行。",
+      allowActive:
+        "已启用 {count} 条白名单规则：仅匹配设备进入透明代理与 DNS 分流，其他局域网设备在内核层直接放行并保留硬件加速。",
+      denyActive:
+        "已启用 {count} 条排除规则：匹配设备在内核层直接直连并跳过 DNS 劫持，其他局域网设备照常代理。",
+    },
+    manualAdd: {
+      title: "手动添加设备",
+      hint: "推荐填 MAC：换 IP 不失效，且同时覆盖 IPv4 与 IPv6。",
+      addressLabel: "MAC、IPv4、CIDR 或 IPv6",
+      addressPlaceholder: "AA:BB:CC:DD:EE:FF 或 192.168.2.10",
+      noteLabel: "备注（可选）",
+      notePlaceholder: "例如：客厅 Apple TV",
+      add: "添加",
+      invalidAddress: "请输入有效的单播 MAC、IPv4、CIDR 或 IPv6 地址",
+      duplicate: "该设备已在列表中",
+      noteTooLong: "备注长度不能超过 64 个字符",
+    },
+    list: {
+      allowTitle: "白名单设备（允许走代理）",
+      denyTitle: "黑名单设备（排除直接直连）",
+      empty:
+        "暂未添加设备。可在上方输入 MAC/IP，或从下方局域网设备中一键点选。",
+      clear: "清空",
+      online: "在线 ({ip})",
+      toggleAria: "切换设备规则 {value}",
+      deleteAria: "删除设备 {value}",
+    },
+    neighbors: {
+      title: "局域网设备",
+      show: "从局域网设备选择",
+      hide: "收起局域网设备",
+      refresh: "刷新",
+      searchPlaceholder: "搜索设备名、IP 或 MAC",
+      empty: "暂未在局域网网桥上发现设备。",
+      unsupported: "自动发现局域网设备仅在 Linux 上可用。",
+      addMac: "+ MAC",
+      addedMac: "已加 MAC",
+      addIp: "+ IP",
+      addedIp: "已加 IP",
+      stateReachable: "在线",
+      stateStale: "空闲",
+      stateLease: "租约",
+      randomizedMacHint:
+        "提示：如果手机或手表开启了“轮换随机 MAC”，建议将该设备连接家庭 Wi-Fi 的私有地址改为“固定”或“设备 MAC”。",
+    },
+    saved: "局域网设备代理规则已保存并生效",
+    saveFailed: "无法保存局域网设备规则：{message}",
+    loadNeighborsFailed: "扫描局域网设备失败：{message}",
   },
   domainsExcluded: {
     title: "排除域名",

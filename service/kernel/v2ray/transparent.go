@@ -93,6 +93,27 @@ func startBoundDeviceGuard() error {
 func cleanupResidualTransparentProxyRules() error {
 	tunCleanupResidual()
 	commands := `
+# 清理 LAN 客户端过滤门链（TProxy / Redirect / DNS 模式）
+iptables -w 2 -t mangle -F TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -j TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -X TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -F DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -X DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp -j TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F DNS_PRE_DO_REDIRECT 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_PRE_DO_REDIRECT 2>/dev/null || true
 # 清理 DNS_MARK 链（TProxy 模式）
 iptables -w 2 -t mangle -F DNS_MARK 2>/dev/null || true
 iptables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
@@ -112,6 +133,26 @@ iptables -w 2 -t mangle -X DNS_MARK 2>/dev/null || true
 	iptables -w 2 -t nat -D OUTPUT -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
 	iptables -w 2 -t nat -D PREROUTING -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
 # IPv6 清理
+ip6tables -w 2 -t mangle -F TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -j TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -F DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp -j TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F DNS_PRE_DO_REDIRECT 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_PRE_DO_REDIRECT 2>/dev/null || true
 ip6tables -w 2 -t mangle -F DNS_MARK 2>/dev/null || true
 ip6tables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK 2>/dev/null || true
 ip6tables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
@@ -211,6 +252,18 @@ func dnsRedirectDeleteCommands() string {
 // fails. Idempotent (2>/dev/null || true).
 func cleanDnsRedirectRules() {
 	commands := dnsRedirectDeleteCommands() + `
+iptables -w 2 -t nat -F DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F DNS_PRE_DO_REDIRECT 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_PRE_DO_REDIRECT 2>/dev/null || true
+ip6tables -w 2 -t nat -F DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F DNS_PRE_DO_REDIRECT 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_PRE_DO_REDIRECT 2>/dev/null || true
 iptables -w 2 -t nat -D OUTPUT -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
 iptables -w 2 -t nat -D PREROUTING -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
 ip6tables -w 2 -t nat -D OUTPUT -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
@@ -303,7 +356,12 @@ func runDNSRedirect(setter iptables.Setter, nft, required bool, cleanLegacy func
 // any REDIRECT rules so v2raya_core's own outbound DNS queries are never
 // hijacked back into the DNS module during rule installation.
 func legacyDNSRedirectCommands(dnsPort string, ipv6 bool) string {
-	dnsRedirect := `
+	return legacyDNSRedirectCommandsWithClients(dnsPort, ipv6, configure.DefaultTproxyLanClients())
+}
+
+func legacyDNSRedirectCommandsWithClients(dnsPort string, ipv6 bool, lanClients configure.TproxyLanClients) string {
+	if !lanClients.IsFilterActive() {
+		dnsRedirect := `
 iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
 iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
 iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
@@ -311,8 +369,8 @@ iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPo
 iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
 iptables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
 `
-	if ipv6 {
-		dnsRedirect += `
+		if ipv6 {
+			dnsRedirect += `
 ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
 ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
 ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
@@ -320,8 +378,36 @@ ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsP
 ip6tables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
 ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
 `
+		}
+		return dnsRedirect
+	}
+	dnsRedirect := `
+iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
+iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
+iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+` + iptables.LegacyNatDnsPreroutingCommands("iptables", dnsPort, lanClients)
+	if ipv6 {
+		dnsRedirect += `
+ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
+ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
+ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+` + iptables.LegacyNatDnsPreroutingCommands("ip6tables", dnsPort, lanClients)
 	}
 	return dnsRedirect
+}
+
+func wrapMissingIptablesMacErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "--mac-source") &&
+		(strings.Contains(msg, "Extension mac") || strings.Contains(msg, "Couldn't load match `mac'") || strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "No chain/target/match")) {
+		return fmt.Errorf("the kernel has no xt_mac module; load xt_mac, use IP/CIDR entries instead of MAC, or switch to nftables: %w", err)
+	}
+	return err
 }
 
 func writeTransparentProxyRules(tmpl *Template) (err error) {
@@ -354,6 +440,8 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 		if err = iptables.Tproxy.GetSetupCommands(dnsInterceptionEnabled(setting)).Run(true); err != nil {
 			if strings.Contains(err.Error(), "TPROXY") && strings.Contains(err.Error(), "No chain") {
 				err = fmt.Errorf("the kernel has no xt_TPROXY module; load it or switch transparent proxy to redirect mode")
+			} else {
+				err = wrapMissingIptablesMacErr(err)
 			}
 			return fmt.Errorf("could not set up transparent proxy in tproxy mode: %w", err)
 		}
@@ -365,6 +453,7 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 			}
 		}
 		if err = iptables.Redirect.GetSetupCommands(dnsInterceptionEnabled(setting)).Run(true); err != nil {
+			err = wrapMissingIptablesMacErr(err)
 			return fmt.Errorf("could not set up transparent proxy in redirect mode: %w", err)
 		}
 		iptables.SetWatcher(iptables.Redirect)
@@ -392,7 +481,11 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 	if installDNS && ShouldLocalDnsListen() {
 		dnsPort := dnsModulePort(setting)
 		rememberDnsRedirectPort(dnsPort)
-		dnsSetter := iptables.Setter{Cmds: legacyDNSRedirectCommands(dnsPort, iptables.IsIPv6Supported())}
+		lanClients := configure.DefaultTproxyLanClients()
+		if setting.TransparentType == configure.TransparentTproxy || setting.TransparentType == configure.TransparentRedirect {
+			lanClients = configure.GetTproxyLanClients()
+		}
+		dnsSetter := iptables.Setter{Cmds: legacyDNSRedirectCommandsWithClients(dnsPort, iptables.IsIPv6Supported(), lanClients)}
 		if iptables.IsNft() {
 			// OpenWrt nftables installations need not provide iptables NAT.
 			dnsSetter = iptables.NftDNSRedirect(dnsPort, iptables.IsIPv6Supported())
@@ -403,7 +496,7 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 
 		if couldListenLocalhost, e := CouldLocalDnsListen(); couldListenLocalhost {
 			if e != nil {
-				log.Warn("only listen at 127.2.0.17: %v", e)
+				log.Warn("only listen at 127.0.0.17: %v", e)
 			}
 			resetResolvHijacker()
 		} else {

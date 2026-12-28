@@ -123,6 +123,30 @@ func (m *CoreProcessManager) CheckAndSetupTransparentProxy(checkRunning bool, se
 	return m.setupTransparentProxy(p, generation, setting, tmpl)
 }
 
+// ReloadTransparentProxyRules reapplies active TPROXY or Redirect host rules
+// without restarting the running core process.
+func (m *CoreProcessManager) ReloadTransparentProxyRules() error {
+	m.mu.Lock()
+	p, generation := m.p, m.generation
+	if p == nil || m.testing || m.networkPaused || !m.transparentOn.Load() {
+		m.mu.Unlock()
+		return nil
+	}
+	tmpl := p.template
+	if tmpl == nil || tmpl.Setting == nil || !IsTransparentOn(tmpl.Setting) {
+		m.mu.Unlock()
+		return nil
+	}
+	if tmpl.Setting.TransparentType != configure.TransparentTproxy &&
+		tmpl.Setting.TransparentType != configure.TransparentRedirect {
+		m.mu.Unlock()
+		return nil
+	}
+	setting := tmpl.Setting
+	m.mu.Unlock()
+	return m.setupTransparentProxy(p, generation, setting, tmpl)
+}
+
 func (m *CoreProcessManager) setupTransparentProxy(p *Process, generation uint64, setting *configure.Setting, tmpl *Template) (err error) {
 	if setting != nil {
 		setting.FillEmpty()

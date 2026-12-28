@@ -3,7 +3,9 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import dayjs from "dayjs";
+import { getTproxyLanClients } from "@/api";
 import { errorText } from "@/api/errors";
+import type { TproxyLanClients } from "@/api/types";
 import {
   useDialog,
   useHotkeys,
@@ -18,6 +20,7 @@ import GeoAssetsDialog from "@/dialogs/settings/GeoAssets.vue";
 import GfwListDialog from "@/dialogs/settings/GfwList.vue";
 import PortsDialog from "@/dialogs/settings/Ports.vue";
 import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
+import TproxyLanClientsDialog from "@/dialogs/settings/TproxyLanClients.vue";
 import TproxyWhiteIpsDialog from "@/dialogs/settings/TproxyWhiteIps.vue";
 import TunProcessesDialog from "@/dialogs/settings/TunProcesses.vue";
 import TunRouteScriptDialog, {
@@ -69,9 +72,37 @@ function probeURLRule(value: string): true | string {
 }
 const formRef = ref<{ validate(): Promise<{ valid: boolean }> } | null>(null);
 
+const lanClients = ref<TproxyLanClients>({ mode: "all", entries: [] });
+async function loadLanClients() {
+  try {
+    const res = await getTproxyLanClients();
+    lanClients.value = {
+      mode: res.mode || "all",
+      entries: res.entries ?? [],
+    };
+  } catch {
+    /* keep default summary if endpoint fails */
+  }
+}
+const lanClientsSummary = computed(() => {
+  const enabled = lanClients.value.entries.filter((e) => e.enabled).length;
+  if (lanClients.value.mode === "allow") {
+    return enabled > 0
+      ? t("tproxyLanClients.summary.allowCount", { count: enabled })
+      : t("tproxyLanClients.summary.allowEmpty");
+  }
+  if (lanClients.value.mode === "deny") {
+    return enabled > 0
+      ? t("tproxyLanClients.summary.denyCount", { count: enabled })
+      : t("tproxyLanClients.summary.denyEmpty");
+  }
+  return t("tproxyLanClients.summary.all");
+});
+
 onMounted(() => {
   settings.load().catch((err) => notify.warning(errorText(err)));
   settings.loadRemoteVersion().catch(() => {});
+  void loadLanClients();
 });
 // Ctrl/Cmd+S saves what changed
 useHotkeys((event) => {
@@ -136,6 +167,14 @@ async function openTunScript() {
   form.tunTeardownScript = value.teardownScript;
 }
 const openWhiteIps = () => open(TproxyWhiteIpsDialog, {}, { width: 520 });
+async function openLanClients() {
+  const changed = await open<boolean>(
+    TproxyLanClientsDialog,
+    {},
+    { width: 680 },
+  ).result;
+  if (changed) void loadLanClients();
+}
 
 // ---- the choices -------------------------------------------------------------
 
@@ -249,7 +288,12 @@ async function save() {
     saving.value = false;
   }
 }
-defineExpose({ sync: () => settings.load() });
+defineExpose({
+  sync: () => {
+    void loadLanClients();
+    return settings.load();
+  },
+});
 </script>
 
 <template>
@@ -304,6 +348,24 @@ defineExpose({ sync: () => settings.load() });
             action
             @click="openWhiteIps"
           />
+        </v-expand-transition>
+        <v-expand-transition>
+          <SettingRow
+            v-if="usesTproxy"
+            :title="t('operations.tproxyLanClients')"
+            :hint="t('tproxyLanClients.subtitle')"
+            action
+            @click="openLanClients"
+          >
+            <v-chip
+              size="small"
+              variant="tonal"
+              :color="lanClients.mode === 'all' ? undefined : 'primary'"
+              class="me-2"
+            >
+              {{ lanClientsSummary }}
+            </v-chip>
+          </SettingRow>
         </v-expand-transition>
         <v-expand-transition>
           <div v-if="usesTun">

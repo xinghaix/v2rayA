@@ -20,15 +20,19 @@ func legacyDnsMarkChain(bin string, dnsHijack bool) string {
 // legacyDnsMarkHooks are the -I rules, inserted at the head of OUTPUT and
 // PREROUTING ahead of the generic transparent rules.
 func legacyDnsMarkHooks(bin string, dnsHijack bool) string {
+	return legacyDnsMarkHooksWithTarget(bin, dnsHijack, "DNS_MARK")
+}
+
+func legacyDnsMarkHooksWithTarget(bin string, dnsHijack bool, preTarget string) string {
 	if !dnsHijack {
 		return ""
 	}
 	return fmt.Sprintf(`# DNS 规则必须在透明代理规则之前插入（环路保护）
 %s -w 2 -t mangle -I OUTPUT -p udp --dport 53 -j DNS_MARK
 %s -w 2 -t mangle -I OUTPUT -p tcp --dport 53 -j DNS_MARK
-%s -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j DNS_MARK
-%s -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j DNS_MARK
-`, bin, bin, bin, bin)
+%s -w 2 -t mangle -I PREROUTING -p udp --dport 53 -j %s
+%s -w 2 -t mangle -I PREROUTING -p tcp --dport 53 -j %s
+`, bin, bin, bin, preTarget, bin, preTarget)
 }
 
 // legacyDnsMarkChainRules fills the chain: the loop guard and the mark the
@@ -128,12 +132,16 @@ func nftTproxyDNSChains(dnsHijack bool) string {
 // nftDnsMarkHooks are the statements that jump into dns_mark ahead of the
 // generic transparent proxy rules.
 func nftDnsMarkHooks(dnsHijack bool) string {
+	return nftDnsMarkHooksWithTarget(dnsHijack, "dns_mark")
+}
+
+func nftDnsMarkHooksWithTarget(dnsHijack bool, target string) string {
 	if !dnsHijack {
 		return ""
 	}
-	return `        # DNS 规则必须在透明代理规则之前匹配
-        meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 jump dns_mark
-`
+	return fmt.Sprintf(`        # DNS 规则必须在透明代理规则之前匹配
+        meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 jump %s
+`, target)
 }
 
 // Let incoming queries reach prerouting NAT and locally redirected queries

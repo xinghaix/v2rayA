@@ -59,6 +59,12 @@ func (t *legacyTproxy) GetSetupCommands(dnsHijack bool) Setter {
 	if err != nil {
 		return NewErrorSetter(err)
 	}
+	lanClients := getTproxyLanClients()
+	tpPreGate4, tpPreTarget4 := legacyLanClientGate("iptables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
+	dnsMarkGate4, dnsMarkPreTarget4 := "", "DNS_MARK"
+	if dnsHijack {
+		dnsMarkGate4, dnsMarkPreTarget4 = legacyLanClientGate("iptables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
+	}
 
 	commands := `
 ip rule add fwmark 0x40/0xc0 table 100
@@ -69,9 +75,9 @@ iptables -w 2 -t mangle -N TP_PRE
 iptables -w 2 -t mangle -N TP_RULE
 ` + legacyDnsEarlyBypass("iptables", dnsHijack) + `
 iptables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("iptables", dnsHijack) + legacyDnsMarkHooks("iptables", dnsHijack) + `
+` + legacyDnsMarkChain("iptables", dnsHijack) + tpPreGate4 + dnsMarkGate4 + legacyDnsMarkHooksWithTarget("iptables", dnsHijack, dnsMarkPreTarget4) + `
 iptables -w 2 -t mangle -I OUTPUT -j TP_OUT
-iptables -w 2 -t mangle -I PREROUTING -j TP_PRE
+iptables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget4 + `
 
 iptables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
 iptables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
@@ -107,6 +113,11 @@ iptables -w 2 -t mangle -A TP_MARK -p udp -m conntrack --ctstate NEW -j MARK --s
 iptables -w 2 -t mangle -A TP_MARK -j CONNMARK --save-mark
 ` + legacyDnsMarkChainRules("iptables", dnsHijack)
 	if legacyIPv6Supported() {
+		tpPreGate6, tpPreTarget6 := legacyLanClientGate("ip6tables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
+		dnsMarkGate6, dnsMarkPreTarget6 := "", "DNS_MARK"
+		if dnsHijack {
+			dnsMarkGate6, dnsMarkPreTarget6 = legacyLanClientGate("ip6tables", "mangle", "DNS_MARK_PRE_GATE", "DNS_MARK", lanClients)
+		}
 		commands += `
 ip -6 rule add fwmark 0x40/0xc0 table 100
 ip -6 route add local ::/0 dev lo table 100
@@ -116,9 +127,9 @@ ip6tables -w 2 -t mangle -N TP_PRE
 ip6tables -w 2 -t mangle -N TP_RULE
 ` + legacyDnsEarlyBypass("ip6tables", dnsHijack) + `
 ip6tables -w 2 -t mangle -N TP_MARK
-` + legacyDnsMarkChain("ip6tables", dnsHijack) + legacyDnsMarkHooks("ip6tables", dnsHijack) + `
+` + legacyDnsMarkChain("ip6tables", dnsHijack) + tpPreGate6 + dnsMarkGate6 + legacyDnsMarkHooksWithTarget("ip6tables", dnsHijack, dnsMarkPreTarget6) + `
 ip6tables -w 2 -t mangle -I OUTPUT -j TP_OUT
-ip6tables -w 2 -t mangle -I PREROUTING -j TP_PRE
+ip6tables -w 2 -t mangle -I PREROUTING -j ` + tpPreTarget6 + `
 
 ip6tables -w 2 -t mangle -A TP_OUT -m mark --mark 0x80/0x80 -j RETURN
 ip6tables -w 2 -t mangle -A TP_OUT -p tcp -m addrtype --src-type LOCAL ! --dst-type LOCAL -j TP_RULE
@@ -161,6 +172,13 @@ func (t *legacyTproxy) GetCleanCommands() Setter {
 ip rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip route del local 0.0.0.0/0 dev lo table 100 2>/dev/null || true
 
+iptables -w 2 -t mangle -F TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -j TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -X TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -F DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t mangle -X DNS_MARK_PRE_GATE 2>/dev/null || true
 iptables -w 2 -t mangle -F TP_OUT
 iptables -w 2 -t mangle -D OUTPUT -j TP_OUT
 iptables -w 2 -t mangle -X TP_OUT
@@ -183,6 +201,13 @@ iptables -w 2 -t mangle -X DNS_MARK
 ip -6 rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip -6 route del local ::/0 dev lo table 100 2>/dev/null || true
 
+ip6tables -w 2 -t mangle -F TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -j TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -F DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p udp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -p tcp --dport 53 -j DNS_MARK_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X DNS_MARK_PRE_GATE 2>/dev/null || true
 ip6tables -w 2 -t mangle -F TP_OUT
 ip6tables -w 2 -t mangle -D OUTPUT -j TP_OUT
 ip6tables -w 2 -t mangle -X TP_OUT
@@ -231,6 +256,20 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
 	if err != nil {
 		return NewErrorSetter(err)
 	}
+	lanClients := getTproxyLanClients()
+	ipv6 := IsIPv6Supported()
+	lanClientSets, hasMAC, hasV4, hasV6 := nftLanClientSets(lanClients, ipv6)
+	tpPreTarget := "tp_pre"
+	dnsMarkPreTarget := "dns_mark"
+	lanClientGates := ""
+	if lanClients.IsFilterActive() {
+		tpPreTarget = "tp_pre_gate"
+		lanClientGates += nftLanClientGateChain("tp_pre_gate", "tp_pre", lanClients, hasMAC, hasV4, hasV6)
+		if dnsHijack {
+			dnsMarkPreTarget = "dns_mark_pre_gate"
+			lanClientGates += nftLanClientGateChain("dns_mark_pre_gate", "dns_mark", lanClients, hasMAC, hasV4, hasV6)
+		}
+	}
 
 	table := `
 	table inet v2raya {
@@ -263,6 +302,7 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
     }
 `
 	}
+	table += lanClientSets
 
 	// 198.18.0.0/15 and fc00::/7 are reserved for private use but used by fakedns
 
@@ -295,8 +335,7 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
         meta l4proto { tcp, udp } mark & 0xc0 == 0x40 tproxy ip6 to [::1]:52345
     }
 
-` + nftTproxyDNSChains(dnsHijack) + `
-    chain output {
+` + nftTproxyDNSChains(dnsHijack) + lanClientGates + `    chain output {
         type route hook output priority mangle - 5; policy accept;
 ` + nftDnsMarkHooks(dnsHijack) + `
         meta nfproto { ipv4, ipv6 } jump tp_out
@@ -304,8 +343,8 @@ func (t *nftTproxy) GetSetupCommands(dnsHijack bool) Setter {
 
     chain prerouting {
         type filter hook prerouting priority mangle - 5; policy accept;
-` + nftDnsMarkHooks(dnsHijack) + `
-        meta nfproto { ipv4, ipv6 } jump tp_pre
+` + nftDnsMarkHooksWithTarget(dnsHijack, dnsMarkPreTarget) + `
+        meta nfproto { ipv4, ipv6 } jump ` + tpPreTarget + `
     }
 
     chain tp_rule {

@@ -61,3 +61,6 @@ Salvar grava as regras e o modo em duas requisições, e a caixa de diálogo inf
 ## Compartilhamento com a rede local
 
 **Compartilhamento de portas** faz as entradas SOCKS, HTTP e personalizadas escutarem em todas as interfaces em vez de `127.0.0.1`, para que outros dispositivos possam usar esta máquina como proxy; a porta da API permanece no loopback. Para rotear o tráfego desses dispositivos também pelo proxy transparente, use `redirect`, `tproxy` ou `tun`, ative **Encaminhamento de IP**, mantenha a interface pela qual o tráfego chega fora dos prefixos excluídos e direcione o gateway padrão dos dispositivos para esta máquina; os modos de proxy do sistema não podem fazer isso.
+
+Nos modos `tproxy` e `redirect`, o **Controle de proxy por dispositivo LAN** filtra dispositivos encaminhados da LAN nas regras `PREROUTING` do kernel (`iptables` ou `nftables`) por MAC, IPv4, CIDR ou IPv6 de origem nos modos **Todos os dispositivos**, **Apenas dispositivos selecionados** (lista de permissão) ou **Excluir dispositivos selecionados** (lista de exclusão). Os dispositivos ignorados pulam tanto o núcleo do proxy quanto a interceptação de DNS na porta 53, mantendo o encaminhamento nativo por hardware do roteador, enquanto o tráfego local do próprio roteador permanece inalterado. Salvar reaplica as regras de firewall na hora sem reiniciar o núcleo.
+

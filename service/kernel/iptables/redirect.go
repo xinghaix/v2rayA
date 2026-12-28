@@ -56,12 +56,18 @@ func (r *legacyRedirect) GetSetupCommands(dnsHijack bool) Setter {
 	if err != nil {
 		return NewErrorSetter(err)
 	}
+	lanClients := getTproxyLanClients()
+	tpPreGate4, tpPreTarget4 := legacyLanClientGate("iptables", "nat", "TP_PRE_GATE", "TP_PRE", lanClients)
+	dnsRedirGate4, dnsRedirPreTarget4 := "", "DNS_REDIRECT"
+	if dnsHijack {
+		dnsRedirGate4, dnsRedirPreTarget4 = legacyLanClientGate("iptables", "nat", "DNS_REDIRECT_PRE_GATE", "DNS_REDIRECT", lanClients)
+	}
 
 	commands := `
 iptables -w 2 -t nat -N TP_OUT
 iptables -w 2 -t nat -N TP_PRE
 iptables -w 2 -t nat -N TP_RULE
-` + legacyDnsRedirectChain("iptables", dnsHijack) + `
+` + legacyDnsRedirectChain("iptables", dnsHijack) + tpPreGate4 + dnsRedirGate4 + `
 iptables -w 2 -t nat -A TP_RULE -d 0.0.0.0/32 -j RETURN
 iptables -w 2 -t nat -A TP_RULE -d 10.0.0.0/8 -j RETURN
 iptables -w 2 -t nat -A TP_RULE -d 100.64.0.0/10 -j RETURN
@@ -91,17 +97,22 @@ iptables -w 2 -t nat -A TP_RULE -m mark --mark 0x80/0x80 -j RETURN
 	commands += `
 iptables -w 2 -t nat -A TP_RULE -p tcp -j REDIRECT --to-ports 52345
 
-iptables -w 2 -t nat -I PREROUTING -p tcp -j TP_PRE
+iptables -w 2 -t nat -I PREROUTING -p tcp -j ` + tpPreTarget4 + `
 iptables -w 2 -t nat -I OUTPUT -p tcp -j TP_OUT
 iptables -w 2 -t nat -A TP_PRE -j TP_RULE
 iptables -w 2 -t nat -A TP_OUT -j TP_RULE
-` + legacyDnsRedirectHooks("iptables", dnsHijack)
+` + legacyDnsRedirectHooksWithTarget("iptables", dnsHijack, dnsRedirPreTarget4)
 	if legacyIPv6Supported() {
+		tpPreGate6, tpPreTarget6 := legacyLanClientGate("ip6tables", "nat", "TP_PRE_GATE", "TP_PRE", lanClients)
+		dnsRedirGate6, dnsRedirPreTarget6 := "", "DNS_REDIRECT"
+		if dnsHijack {
+			dnsRedirGate6, dnsRedirPreTarget6 = legacyLanClientGate("ip6tables", "nat", "DNS_REDIRECT_PRE_GATE", "DNS_REDIRECT", lanClients)
+		}
 		commands += `
 ip6tables -w 2 -t nat -N TP_OUT
 ip6tables -w 2 -t nat -N TP_PRE
 ip6tables -w 2 -t nat -N TP_RULE
-` + legacyDnsRedirectChain("ip6tables", dnsHijack) + legacyDnsRedirectChainRules("ip6tables", dnsHijack) + `
+` + legacyDnsRedirectChain("ip6tables", dnsHijack) + tpPreGate6 + dnsRedirGate6 + legacyDnsRedirectChainRules("ip6tables", dnsHijack) + `
 ip6tables -w 2 -t nat -A TP_RULE -d ::/128 -j RETURN
 ip6tables -w 2 -t nat -A TP_RULE -d ::1/128 -j RETURN
 ip6tables -w 2 -t nat -A TP_RULE -d 64:ff9b::/96 -j RETURN
@@ -127,17 +138,24 @@ ip6tables -w 2 -t nat -A TP_RULE -m mark --mark 0x80/0x80 -j RETURN
 		commands += `
 ip6tables -w 2 -t nat -A TP_RULE -p tcp -j REDIRECT --to-ports 52345
 
-ip6tables -w 2 -t nat -I PREROUTING -p tcp -j TP_PRE
+ip6tables -w 2 -t nat -I PREROUTING -p tcp -j ` + tpPreTarget6 + `
 ip6tables -w 2 -t nat -I OUTPUT -p tcp -j TP_OUT
 ip6tables -w 2 -t nat -A TP_PRE -j TP_RULE
 ip6tables -w 2 -t nat -A TP_OUT -j TP_RULE
-` + legacyDnsRedirectHooks("ip6tables", dnsHijack)
+` + legacyDnsRedirectHooksWithTarget("ip6tables", dnsHijack, dnsRedirPreTarget6)
 	}
 	return newLegacyWhitelistSetter(withDnsModulePort(commands), "nat", whiteIpv4List, whiteIpv6List)
 }
 
 func (r *legacyRedirect) GetCleanCommands() Setter {
 	commands := `
+iptables -w 2 -t nat -F DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -F TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -D PREROUTING -p tcp -j TP_PRE_GATE 2>/dev/null || true
+iptables -w 2 -t nat -X TP_PRE_GATE 2>/dev/null || true
 iptables -w 2 -t nat -F DNS_REDIRECT
 iptables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT
 iptables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT
@@ -155,6 +173,13 @@ iptables -w 2 -t nat -X TP_RULE
 `
 	if IsIPv6Supported() {
 		commands += `
+ip6tables -w 2 -t nat -F DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X DNS_REDIRECT_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -F TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -p tcp -j TP_PRE_GATE 2>/dev/null || true
+ip6tables -w 2 -t nat -X TP_PRE_GATE 2>/dev/null || true
 ip6tables -w 2 -t nat -F DNS_REDIRECT
 ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT
 ip6tables -w 2 -t nat -D PREROUTING -p tcp --dport 53 -j DNS_REDIRECT
@@ -199,6 +224,20 @@ func (r *nftRedirect) GetSetupCommands(dnsHijack bool) Setter {
 	excludedInterfaces, whiteIpv4List, whiteIpv6List, err := getTproxySetupValues()
 	if err != nil {
 		return NewErrorSetter(err)
+	}
+	lanClients := getTproxyLanClients()
+	ipv6 := IsIPv6Supported()
+	lanClientSets, hasMAC, hasV4, hasV6 := nftLanClientSets(lanClients, ipv6)
+	tpRulePreTarget := "tp_rule"
+	dnsRedirPreTarget := "dns_redirect"
+	lanClientGates := ""
+	if lanClients.IsFilterActive() {
+		tpRulePreTarget = "tp_rule_pre_gate"
+		lanClientGates += nftLanClientGateChain("tp_rule_pre_gate", "tp_rule", lanClients, hasMAC, hasV4, hasV6)
+		if dnsHijack {
+			dnsRedirPreTarget = "dns_redirect_pre_gate"
+			lanClientGates += nftLanClientGateChain("dns_redirect_pre_gate", "dns_redirect", lanClients, hasMAC, hasV4, hasV6)
+		}
 	}
 
 	// Prepare white IP group elements
@@ -252,7 +291,7 @@ table inet v2raya {
             ff00::/8` + whiteIpv6Elements + `
         }
     }
-
+` + lanClientSets + `
     # 用于记录本机网卡 IP 地址（由 watcher 动态维护），
     # 避免发往本机地址的流量被重定向造成环路
     set local_ips {
@@ -285,10 +324,10 @@ table inet v2raya {
         meta l4proto tcp redirect to :52345
     }
 
-    chain tp_pre {
+` + lanClientGates + `    chain tp_pre {
         type nat hook prerouting priority dstnat - 5
-` + nftRedirectHook(dnsHijack) + `
-        meta nfproto { ipv4, ipv6 } meta l4proto tcp jump tp_rule
+` + nftRedirectHookWithTarget(dnsHijack, dnsRedirPreTarget) + `
+        meta nfproto { ipv4, ipv6 } meta l4proto tcp jump ` + tpRulePreTarget + `
     }
 
     chain tp_out {
@@ -298,7 +337,7 @@ table inet v2raya {
     }
 }
 `
-	if !IsIPv6Supported() {
+	if !ipv6 {
 		table = strings.ReplaceAll(table, "meta nfproto { ipv4, ipv6 }", "meta nfproto ipv4")
 	}
 

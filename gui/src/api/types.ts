@@ -283,3 +283,34 @@ export interface Param {
   default: string;
   desc: string;
 }
+
+export type LanClientFilterMode = "all" | "allow" | "deny";
+export type LanClientMatchType = "mac" | "ipv4" | "cidr" | "ipv6";
+
+export interface LanClientEntry {
+  value: string;
+  type: LanClientMatchType;
+  note?: string;
+  enabled: boolean;
+}
+
+export interface TproxyLanClients {
+  mode: LanClientFilterMode;
+  entries: LanClientEntry[];
+}
+
+export interface LanNeighbor {
+  ip: string;
+  ipv6?: string;
+  mac: string;
+  hostname?: string;
+  iface?: string;
+  state: "reachable" | "stale" | "lease";
+  source: "neighbor" | "lease" | "both";
+}
+
+export interface LanNeighborsResponse {
+  neighbors: LanNeighbor[];
+  supported: boolean;
+}
+

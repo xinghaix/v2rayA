@@ -47,17 +47,21 @@ func legacyDnsBypass(bin string, dnsHijack bool) string {
 // local or LAN TCP query would hit TP_OUT/TP_PRE first, be redirected to
 // 52345 and miss the DNS module.
 func legacyDnsRedirectHooks(bin string, dnsHijack bool) string {
+	return legacyDnsRedirectHooksWithTarget(bin, dnsHijack, "DNS_REDIRECT")
+}
+
+func legacyDnsRedirectHooksWithTarget(bin string, dnsHijack bool, preTarget string) string {
 	if !dnsHijack {
 		return ""
 	}
 	return fmt.Sprintf(`# DNS 跳转在 TP_PRE/TP_OUT 之后插入：-I 总是插到链首，后插入者排在前面，
 # 因此 DNS 规则实际位于通用透明代理规则之前（否则本机/局域网 TCP DNS 会
 # 先命中 TP_OUT/TP_PRE 被重定向到 52345，绕过 DNS 模块）。
-%s -w 2 -t nat -I PREROUTING -p udp --dport 53 -j DNS_REDIRECT
-%s -w 2 -t nat -I PREROUTING -p tcp --dport 53 -j DNS_REDIRECT
+%s -w 2 -t nat -I PREROUTING -p udp --dport 53 -j %s
+%s -w 2 -t nat -I PREROUTING -p tcp --dport 53 -j %s
 %s -w 2 -t nat -I OUTPUT -p udp --dport 53 -j DNS_REDIRECT
 %s -w 2 -t nat -I OUTPUT -p tcp --dport 53 -j DNS_REDIRECT
-`, bin, bin, bin, bin)
+`, bin, preTarget, bin, preTarget, bin, bin)
 }
 
 // nftRedirectChain is the chain the prerouting and output hooks jump into to
@@ -77,12 +81,16 @@ func nftRedirectChain(dnsHijack bool) string {
 // nftRedirectHook is the statement that jumps into the chain, ahead of the
 // generic transparent rule.
 func nftRedirectHook(dnsHijack bool) string {
+	return nftRedirectHookWithTarget(dnsHijack, "dns_redirect")
+}
+
+func nftRedirectHookWithTarget(dnsHijack bool, target string) string {
 	if !dnsHijack {
 		return ""
 	}
-	return `        # DNS 重定向到 52353（优先于通用透明代理）
-        meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 jump dns_redirect
-`
+	return fmt.Sprintf(`        # DNS 重定向到 52353（优先于通用透明代理）
+        meta nfproto { ipv4, ipv6 } meta l4proto { tcp, udp } th dport 53 jump %s
+`, target)
 }
 
 // nftRedirectBypass returns port 53 from tp_rule. The rule below it redirects

@@ -61,3 +61,6 @@ Saving writes the rules and the mode as two requests, and the dialog reports whi
 ## Sharing with the LAN
 
 **Port Sharing** makes the SOCKS, HTTP and custom inbounds listen on all interfaces instead of `127.0.0.1`, so other devices can use this machine as their proxy; the API port stays on loopback. To route their traffic through the transparent proxy as well, use `redirect`, `tproxy` or `tun`, turn on **IP Forward**, keep the interface they arrive on out of the excluded prefixes, and point their default gateway at this machine; the system proxy modes cannot do this.
+
+Under `tproxy` and `redirect`, **LAN Device Proxy Control** filters forwarded LAN devices in kernel `PREROUTING` rules (`iptables` or `nftables`) by source MAC, IPv4, CIDR, or IPv6 in **All Devices**, **Selected Devices Only** (allowlist), or **Exclude Selected Devices** (denylist) mode. Bypassed LAN devices skip both the proxy core and port-53 DNS interception so they keep native router hardware forwarding, while router-local outbound traffic stays unaffected. Saving reapplies the firewall rules live without restarting the core.
+

@@ -137,3 +137,33 @@ func TestLegacyDNSRedirectInstallsMarkExemptionBeforeRedirect(t *testing.T) {
 	}
 }
 
+func TestLegacyDNSRedirectWithLanClientFilter(t *testing.T) {
+	cfg := configure.TproxyLanClients{
+		Mode: configure.LanClientFilterAllow,
+		Entries: []configure.LanClientEntry{
+			{Value: "A4:83:E7:2B:91:04", Type: configure.LanClientTypeMAC, Enabled: true},
+			{Value: "192.168.2.10", Type: configure.LanClientTypeIPv4, Enabled: true},
+		},
+	}
+	cmds := legacyDNSRedirectCommandsWithClients("52353", true, cfg)
+	for _, want := range []string{
+		"iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port 52353",
+		"iptables -w 2 -t nat -N DNS_PRE_DO_REDIRECT",
+		"iptables -w 2 -t nat -A DNS_PRE_DO_REDIRECT -m mark --mark 0x80/0x80 -j RETURN",
+		"iptables -w 2 -t nat -A DNS_PRE_DO_REDIRECT -p udp --dport 53 -j REDIRECT --to-port 52353",
+		"iptables -w 2 -t nat -A DNS_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g DNS_PRE_DO_REDIRECT",
+		"iptables -w 2 -t nat -A DNS_PRE_GATE -s 192.168.2.10 -g DNS_PRE_DO_REDIRECT",
+		"iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j DNS_PRE_GATE",
+		"ip6tables -w 2 -t nat -A DNS_PRE_GATE -m mac --mac-source A4:83:E7:2B:91:04 -g DNS_PRE_DO_REDIRECT",
+		"ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j DNS_PRE_GATE",
+	} {
+		if !strings.Contains(cmds, want) {
+			t.Fatalf("missing %q in filtered DNS redirect commands:\n%s", want, cmds)
+		}
+	}
+	if strings.Contains(cmds, "iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT") {
+		t.Fatalf("filtered PREROUTING must go through DNS_PRE_GATE, not unconditional REDIRECT:\n%s", cmds)
+	}
+}
+
+

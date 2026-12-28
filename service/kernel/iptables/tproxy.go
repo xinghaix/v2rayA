@@ -105,13 +105,11 @@ iptables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
 `
 
 	commands += legacyWhitelist4Marker + "\n"
+	useConnmark4 := legacyUseConnmarkFallback("iptables")
 	commands += `
 iptables -w 2 -t mangle -A TP_RULE -j TP_MARK
 
-iptables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j MARK --set-xmark 0x40/0x40
-iptables -w 2 -t mangle -A TP_MARK -p udp -m conntrack --ctstate NEW -j MARK --set-xmark 0x40/0x40
-iptables -w 2 -t mangle -A TP_MARK -j CONNMARK --save-mark
-` + legacyDnsMarkChainRules("iptables", dnsHijack)
+` + legacyTpMarkChainRules("iptables", useConnmark4) + legacyDnsMarkChainRulesWithMode("iptables", dnsHijack, useConnmark4)
 	if legacyIPv6Supported() {
 		tpPreGate6, tpPreTarget6 := legacyLanClientGate("ip6tables", "mangle", "TP_PRE_GATE", "TP_PRE", lanClients)
 		dnsMarkGate6, dnsMarkPreTarget6 := "", "DNS_MARK"
@@ -156,13 +154,11 @@ ip6tables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
 ip6tables -w 2 -t mangle -A TP_RULE -m mark --mark 0x40/0xc0 -j RETURN
 `
 		commands += legacyWhitelist6Marker + "\n"
+		useConnmark6 := legacyUseConnmarkFallback("ip6tables")
 		commands += `
 ip6tables -w 2 -t mangle -A TP_RULE -j TP_MARK
 
-ip6tables -w 2 -t mangle -A TP_MARK -p tcp -m tcp --syn -j MARK --set-xmark 0x40/0x40
-ip6tables -w 2 -t mangle -A TP_MARK -p udp -m conntrack --ctstate NEW -j MARK --set-xmark 0x40/0x40
-ip6tables -w 2 -t mangle -A TP_MARK -j CONNMARK --save-mark
-` + legacyDnsMarkChainRules("ip6tables", dnsHijack)
+` + legacyTpMarkChainRules("ip6tables", useConnmark6) + legacyDnsMarkChainRulesWithMode("ip6tables", dnsHijack, useConnmark6)
 	}
 	return newLegacyWhitelistSetter(withDnsModulePort(commands), "mangle", whiteIpv4List, whiteIpv6List)
 }

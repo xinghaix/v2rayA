@@ -38,8 +38,20 @@ func legacyDnsMarkHooksWithTarget(bin string, dnsHijack bool, preTarget string) 
 // legacyDnsMarkChainRules fills the chain: the loop guard and the mark the
 // TPROXY rules below test for.
 func legacyDnsMarkChainRules(bin string, dnsHijack bool) string {
+	return legacyDnsMarkChainRulesWithMode(bin, dnsHijack, false)
+}
+
+func legacyDnsMarkChainRulesWithMode(bin string, dnsHijack, useConnmark bool) string {
 	if !dnsHijack {
 		return ""
+	}
+	if useConnmark {
+		return fmt.Sprintf(`# DNS_MARK 链：环路保护 + 标记 DNS 流量
+%s -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN
+%s -w 2 -t mangle -A DNS_MARK -j CONNMARK --set-xmark 0x40/0x40
+%s -w 2 -t mangle -A DNS_MARK -j CONNMARK --restore-mark --nfmask 0x40 --ctmask 0x40
+%s -w 2 -t mangle -A DNS_MARK -j ACCEPT
+`, bin, bin, bin, bin)
 	}
 	return fmt.Sprintf(`# DNS_MARK 链：环路保护 + 标记 DNS 流量
 %s -w 2 -t mangle -A DNS_MARK -m mark --mark 0x80/0x80 -j RETURN

@@ -31,15 +31,17 @@ var NoConnectedServerErr = common.Coded("NO_SERVER_SELECTED", fmt.Errorf("no sel
 // Process is a v2ray-core process
 type Process struct {
 	// mutex protect the proc
-	mutex          sync.Mutex
-	proc           *os.Process
-	procCancel     func() // cancel func for proc
-	template       *Template
-	tag2WhichIndex map[string]int
-	isolatedMu     sync.RWMutex
-	isolatedByLink map[string]string
-	done           chan struct{}
-	expectedStop   atomic.Bool
+	mutex           sync.Mutex
+	proc            *os.Process
+	procCancel      func() // cancel func for proc
+	template        *Template
+	tag2WhichIndex  map[string]int
+	outboundTag2Ref map[string]map[string]configure.NodeRef
+	tag2Ref         map[string]configure.NodeRef
+	isolatedMu      sync.RWMutex
+	isolatedByLink  map[string]string
+	done            chan struct{}
+	expectedStop    atomic.Bool
 }
 
 func (p *Process) recordIsolated(link, reason string) {
@@ -107,15 +109,7 @@ func NewProcess(tmpl *Template,
 		log.Info("DNS module config written to v2raya-core config")
 	}
 	if tmpl.MultiObservatory != nil {
-		// NOTICE: tag2WhichIndex is reliable because once connected servers are changed when v2ray is running,
-		// the func UpdateV2RayConfig should be invoked and tag2WhichIndex will be regenerated.
-		tag2WhichIndex := make(map[string]int)
-		for i, tag := range tmpl.OutboundTags {
-			if tag != "" {
-				tag2WhichIndex[tag] = i
-			}
-		}
-		process.tag2WhichIndex = tag2WhichIndex
+		process.initObservedRefs(tmpl)
 	}
 	err = WriteV2rayConfig(tmpl.ToConfigBytes())
 	if err != nil {
@@ -453,6 +447,63 @@ func findAvailablePluginPorts(vms []serverObj.ServerObj) (pluginPortMap map[int]
 // certificate pins for connected skip-cert-verify nodes before starting the core.
 var EnsureCertPinsHook func(targets []serverObj.CertPinTarget)
 
+func (p *Process) initObservedRefs(tmpl *Template) {
+	if p == nil || tmpl == nil {
+		return
+	}
+	tag2WhichIndex := make(map[string]int, len(tmpl.OutboundTags))
+	outboundTag2Ref := make(map[string]map[string]configure.NodeRef)
+	tag2Ref := make(map[string]configure.NodeRef, len(tmpl.OutboundTags))
+	for i, tag := range tmpl.OutboundTags {
+		if tag == "" {
+			continue
+		}
+		tag2WhichIndex[tag] = i
+		if i < len(tmpl.OutboundRefs) && tmpl.OutboundRefs[i].ID > 0 {
+			ref := tmpl.OutboundRefs[i]
+			outboundName := ref.Outbound
+			if outboundName == "" {
+				outboundName = configure.DefaultOutboundName
+			}
+			ref.Outbound = outboundName
+			if outboundTag2Ref[outboundName] == nil {
+				outboundTag2Ref[outboundName] = make(map[string]configure.NodeRef)
+			}
+			outboundTag2Ref[outboundName][tag] = ref
+			tag2Ref[tag] = ref
+		}
+	}
+	p.tag2WhichIndex = tag2WhichIndex
+	if len(tag2Ref) > 0 {
+		p.outboundTag2Ref = outboundTag2Ref
+		p.tag2Ref = tag2Ref
+	}
+}
+
+func (p *Process) resolveObservedRef(outboundName, tag string, cachedRefs []*configure.NodeRef) (configure.NodeRef, bool) {
+	if p == nil || tag == "" {
+		return configure.NodeRef{}, false
+	}
+	if len(p.outboundTag2Ref) > 0 || len(p.tag2Ref) > 0 {
+		if outboundName != "" {
+			if byTag := p.outboundTag2Ref[outboundName]; byTag != nil {
+				if ref, ok := byTag[tag]; ok {
+					return ref, true
+				}
+			}
+		}
+		if ref, ok := p.tag2Ref[tag]; ok {
+			return ref, true
+		}
+		return configure.NodeRef{}, false
+	}
+	index, ok := p.tag2WhichIndex[tag]
+	if !ok || index < 0 || index >= len(cachedRefs) || cachedRefs[index] == nil {
+		return configure.NodeRef{}, false
+	}
+	return *cachedRefs[index], true
+}
+
 func getConnectedServerObjs() ([]serverObj.ServerObj, []serverInfo, error) {
 	return getConnectedServerObjsWithSetting(nil)
 }
@@ -501,6 +552,7 @@ func getConnectedServerObjsWithSetting(setting *configure.Setting) ([]serverObj.
 		serverInfos = append(serverInfos, serverInfo{
 			Info:           sr.ServerObj,
 			OutboundName:   cs.Outbound,
+			Ref:            *cs,
 			NodeDns:        nodeDns,
 			AutoPinEnabled: configure.EffectiveAutoPinCert(setting, sub),
 		})

@@ -303,6 +303,8 @@ func TestBurstSamplingWindowMarksDeadAfterThreeFailures(t *testing.T) {
 	child.Check([]string{"node-only"})
 	if s := statusOf(); s == nil || s.Alive {
 		t.Fatalf("expected dead after %d consecutive failures, got %+v", defaultBurstSamplingCount, s)
+	} else if hp := s.GetHealthPing(); hp == nil || hp.GetAll() != defaultBurstSamplingCount || hp.GetFail() != defaultBurstSamplingCount {
+		t.Fatalf("expected HealthPing all=%d fail=%d on dead burst status, got %+v", defaultBurstSamplingCount, defaultBurstSamplingCount, hp)
 	}
 
 	// A single successful probe restores alive immediately.

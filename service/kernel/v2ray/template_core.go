@@ -37,6 +37,7 @@ type Template struct {
 	Variant           where.Variant          `json:"-"`
 	CoreVersion       string                 `json:"-"`
 	OutboundTags      []string               `json:"-"`
+	OutboundRefs      []configure.NodeRef    `json:"-"`
 	EffectiveOutbound string                 `json:"-"`
 	IsolatedByLink    map[string]string      `json:"-"`
 	Tag2Link          map[string]string      `json:"-"`
@@ -152,6 +153,15 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	} else {
 		t.OutboundTags = validTags
 	}
+	outboundRefs := make([]configure.NodeRef, len(serverInfos))
+	for i, info := range serverInfos {
+		ref := info.Ref
+		if ref.Outbound == "" {
+			ref.Outbound = info.OutboundName
+		}
+		outboundRefs[i] = ref
+	}
+	t.OutboundRefs = outboundRefs
 	t.resolveEffectiveOutbound()
 
 	//set inbound ports according to the setting

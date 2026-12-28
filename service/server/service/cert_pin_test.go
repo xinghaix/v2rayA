@@ -602,3 +602,374 @@ func TestRefreshNodeCertPinRejectsDisabledSubscription(t *testing.T) {
 		t.Fatalf("CertPinList failed: %v", err)
 	}
 }
+
+func TestCertPinMonitorHealsBurstObserverZeroLastTryTime(t *testing.T) {
+	setupFreshSubscriptionDB(t)
+
+	origProbe := probeCertTargetFn
+	origReload := certPinReloadCoreFn
+	origRunning := certPinIsRunningFn
+	origTmpl := certPinRunningTemplateFn
+	origNow := certPinNow
+	t.Cleanup(func() {
+		probeCertTargetFn = origProbe
+		certPinReloadCoreFn = origReload
+		certPinIsRunningFn = origRunning
+		certPinRunningTemplateFn = origTmpl
+		certPinNow = origNow
+	})
+
+	const hash1 = "1010101010101010101010101010101010101010101010101010101010101010"
+	const hash2 = "2020202020202020202020202020202020202020202020202020202020202020"
+
+	now := time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
+	certPinNow = func() time.Time { return now }
+	certPinIsRunningFn = func() bool { return true }
+	certPinRunningTemplateFn = func() *v2ray.Template { return nil }
+
+	probeCalls := 0
+	probeCertTargetFn = func(_ context.Context, _ serverObj.CertPinTarget) (*CertProbeResult, error) {
+		probeCalls++
+		return &CertProbeResult{LeafSHA256: hash2, ChainSHA256: hash2, SystemValid: false}, nil
+	}
+	reloadCalls := 0
+	certPinReloadCoreFn = func() error {
+		reloadCalls++
+		return nil
+	}
+
+	obj, err := serverObj.NewFromLink("trojan", "trojan://pw@iepl-jp.example.com:10151?sni=m.ctrip.com&allowInsecure=1#IEPL-JP-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: obj}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := configure.NodeRef{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"}
+	if err := configure.AddConnect(ref); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := serverObj.ShouldAutoPin(obj)
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey: target.Key(),
+		SHA256: hash1,
+		Status: configure.CertPinStatusPinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mon := newCertPinMonitor()
+
+	// Unprobed/expired burst entry (LastTryTime=0, ProbeAll=0, ProbeFail=0) must NOT trigger probing.
+	mon.handleBatch(context.Background(), []v2ray.OutboundStatus{{
+		Alive:       false,
+		LastTryTime: 0,
+		ProbeAll:    0,
+		ProbeFail:   0,
+		Which:       &configure.Which{NodeRef: ref},
+	}})
+	if probeCalls != 0 || reloadCalls != 0 {
+		t.Fatalf("expired/unprobed batch triggered probe=%d reload=%d, want 0/0", probeCalls, reloadCalls)
+	}
+
+	// Real xray-core burst observer failure: LastTryTime=0 with ProbeAll=3, ProbeFail=3 MUST auto-heal immediately.
+	mon.handleBatch(context.Background(), []v2ray.OutboundStatus{{
+		Alive:       false,
+		LastTryTime: 0,
+		ProbeAll:    3,
+		ProbeFail:   3,
+		Which:       &configure.Which{NodeRef: ref},
+	}})
+	if probeCalls != 1 || reloadCalls != 1 {
+		t.Fatalf("burst dead batch: probeCalls=%d reloadCalls=%d, want 1/1", probeCalls, reloadCalls)
+	}
+	if rec, ok := configure.GetCertPin(target.Key()); !ok || rec.SHA256 != hash2 {
+		t.Fatalf("stored pin after burst self-heal = %+v, want %s", rec, hash2)
+	}
+}
+
+func TestCertPinMonitorDetectsRunningCorePinDrift(t *testing.T) {
+	setupFreshSubscriptionDB(t)
+
+	origProbe := probeCertTargetFn
+	origReload := certPinReloadCoreFn
+	origRunning := certPinIsRunningFn
+	origTmpl := certPinRunningTemplateFn
+	origNow := certPinNow
+	t.Cleanup(func() {
+		probeCertTargetFn = origProbe
+		certPinReloadCoreFn = origReload
+		certPinIsRunningFn = origRunning
+		certPinRunningTemplateFn = origTmpl
+		certPinNow = origNow
+	})
+
+	const hash1 = "3131313131313131313131313131313131313131313131313131313131313131"
+	const hash2 = "4242424242424242424242424242424242424242424242424242424242424242"
+
+	now := time.Date(2026, 12, 28, 4, 0, 0, 0, time.UTC)
+	certPinNow = func() time.Time { return now }
+	certPinIsRunningFn = func() bool { return true }
+
+	obj, err := serverObj.NewFromLink("trojan", "trojan://pw@drift.example.com:443?sni=m.ctrip.com&allowInsecure=1#drift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: obj}}); err != nil {
+		t.Fatal(err)
+	}
+	ref := configure.NodeRef{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"}
+	if err := configure.AddConnect(ref); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := serverObj.ShouldAutoPin(obj)
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey: target.Key(),
+		SHA256: hash1,
+		Status: configure.CertPinStatusPinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a template with hash1 baked in (representing the running core).
+	cfg := configure.NewSetting()
+	cfg.DnsMode = configure.DnsModeOff
+	runningTmpl, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runningTmpl.Close()
+	certPinRunningTemplateFn = func() *v2ray.Template { return runningTmpl }
+
+	// Simulate SQLite already updated to hash2 (e.g. via TestHttpLatency or after a failed reload)
+	// while the running core still holds hash1.
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey: target.Key(),
+		SHA256: hash2,
+		Status: configure.CertPinStatusPinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	probeCertTargetFn = func(_ context.Context, _ serverObj.CertPinTarget) (*CertProbeResult, error) {
+		return &CertProbeResult{LeafSHA256: hash2, ChainSHA256: hash2, SystemValid: false}, nil
+	}
+	reloadCalls := 0
+	certPinReloadCoreFn = func() error {
+		reloadCalls++
+		return nil
+	}
+
+	mon := newCertPinMonitor()
+	mon.handleBatch(context.Background(), []v2ray.OutboundStatus{{
+		Alive:     false,
+		ProbeAll:  3,
+		ProbeFail: 3,
+		Which:     &configure.Which{NodeRef: ref},
+	}})
+	if reloadCalls != 1 {
+		t.Fatalf("expected running-core drift reload=1, got %d", reloadCalls)
+	}
+
+	// Once running template also has hash2, an unchanged dead node must NOT reload again.
+	reloadedTmpl, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloadedTmpl.Close()
+	certPinRunningTemplateFn = func() *v2ray.Template { return reloadedTmpl }
+	mon.resetKeys(target.Key())
+
+	mon.handleBatch(context.Background(), []v2ray.OutboundStatus{{
+		Alive:     false,
+		ProbeAll:  3,
+		ProbeFail: 3,
+		Which:     &configure.Which{NodeRef: ref},
+	}})
+	if reloadCalls != 1 {
+		t.Fatalf("expected no reload when running template already matches hash2, got %d", reloadCalls)
+	}
+}
+
+func TestCertPinMonitorPinnedMultiNodeGroupCoveredBySingleNodeTicker(t *testing.T) {
+	setupFreshSubscriptionDB(t)
+
+	origProbe := probeCertTargetFn
+	origReload := certPinReloadCoreFn
+	origRunning := certPinIsRunningFn
+	origTmpl := certPinRunningTemplateFn
+	origNow := certPinNow
+	origRecheck := certPinSingleNodeRecheck
+	t.Cleanup(func() {
+		probeCertTargetFn = origProbe
+		certPinReloadCoreFn = origReload
+		certPinIsRunningFn = origRunning
+		certPinRunningTemplateFn = origTmpl
+		certPinNow = origNow
+		certPinSingleNodeRecheck = origRecheck
+	})
+
+	const hash1 = "5151515151515151515151515151515151515151515151515151515151515151"
+	const hash2 = "6262626262626262626262626262626262626262626262626262626262626262"
+
+	now := time.Date(2026, 12, 28, 5, 0, 0, 0, time.UTC)
+	certPinNow = func() time.Time { return now }
+	certPinIsRunningFn = func() bool { return true }
+	certPinRunningTemplateFn = func() *v2ray.Template { return nil }
+	certPinSingleNodeRecheck = 10 * time.Minute
+
+	ieplObj, err := serverObj.NewFromLink("trojan", "trojan://pw@pinned-iepl.example.com:443?sni=m.ctrip.com&allowInsecure=1#pinned-iepl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherObj, err := serverObj.NewFromLink("trojan", "trojan://pw@other.example.com:443?sni=m.ctrip.com&allowInsecure=1#other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: ieplObj}, {ServerObj: otherObj}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddOutbound("PROXY-JP"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []configure.NodeRef{
+		{TYPE: configure.ServerType, ID: 1, Outbound: "PROXY-JP"},
+		{TYPE: configure.ServerType, ID: 2, Outbound: "PROXY-JP"},
+	} {
+		if err := configure.AddConnect(ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Pin ieplObj inside the 2-member PROXY-JP group -> no Observatory runs for PROXY-JP.
+	outSetting := configure.GetOutboundSetting("PROXY-JP")
+	outSetting.Selected = ieplObj.ExportToURL()
+	if err := configure.SetOutboundSetting("PROXY-JP", outSetting); err != nil {
+		t.Fatal(err)
+	}
+
+	target, _ := serverObj.ShouldAutoPin(ieplObj)
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey:    target.Key(),
+		SHA256:    hash1,
+		Status:    configure.CertPinStatusPinned,
+		UpdatedAt: now.Add(-15 * time.Minute).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	probed := make(map[string]int)
+	probeCertTargetFn = func(_ context.Context, tgt serverObj.CertPinTarget) (*CertProbeResult, error) {
+		probed[tgt.Address]++
+		return &CertProbeResult{LeafSHA256: hash2, ChainSHA256: hash2, SystemValid: false}, nil
+	}
+	reloadCalls := 0
+	certPinReloadCoreFn = func() error {
+		reloadCalls++
+		return nil
+	}
+
+	mon := newCertPinMonitor()
+	mon.checkSingleNodeGroups(context.Background())
+	if probed["pinned-iepl.example.com"] != 1 || probed["other.example.com"] != 0 || reloadCalls != 1 {
+		t.Fatalf("pinned multi-node group check: probed=%+v reloadCalls=%d, want only pinned-iepl=1 reload=1", probed, reloadCalls)
+	}
+	if rec, ok := configure.GetCertPin(target.Key()); !ok || rec.SHA256 != hash2 {
+		t.Fatalf("stored pin = %+v, want %s", rec, hash2)
+	}
+}
+
+func TestCertPinNeedsProbeReprobesExpiredNotAfterOnce(t *testing.T) {
+	notAfter := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	rec := &configure.CertPinRecord{
+		Status:    configure.CertPinStatusPinned,
+		SHA256:    strings.Repeat("a", 64),
+		NotAfter:  notAfter.Format(time.RFC3339),
+		UpdatedAt: notAfter.Add(-24 * time.Hour).Format(time.RFC3339),
+	}
+	// Still valid before NotAfter.
+	if certPinNeedsProbe(rec, false, notAfter.Add(-time.Minute)) {
+		t.Fatal("valid pinned cert must not need probe before NotAfter")
+	}
+	// Expired since UpdatedAt: must re-probe.
+	if !certPinNeedsProbe(rec, false, notAfter.Add(time.Minute)) {
+		t.Fatal("pinned cert that expired after UpdatedAt must trigger re-probe")
+	}
+	// If already re-probed after expiry (UpdatedAt >= NotAfter), do not spin re-probing.
+	rec.UpdatedAt = notAfter.Add(time.Minute).Format(time.RFC3339)
+	if certPinNeedsProbe(rec, false, notAfter.Add(2*time.Minute)) {
+		t.Fatal("already-reprobed expired cert must not spin re-probing")
+	}
+}
+
+func TestCertPinMonitorConnectedReloadHandler(t *testing.T) {
+	setupFreshSubscriptionDB(t)
+
+	origReload := certPinReloadCoreFn
+	origRunning := certPinIsRunningFn
+	origTmpl := certPinRunningTemplateFn
+	t.Cleanup(func() {
+		certPinReloadCoreFn = origReload
+		certPinIsRunningFn = origRunning
+		certPinRunningTemplateFn = origTmpl
+	})
+
+	const hash1 = "7171717171717171717171717171717171717171717171717171717171717171"
+	const hash2 = "8282828282828282828282828282828282828282828282828282828282828282"
+
+	obj, err := serverObj.NewFromLink("trojan", "trojan://pw@lat-heal.example.com:443?sni=m.ctrip.com&allowInsecure=1#lat-heal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: obj}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := serverObj.ShouldAutoPin(obj)
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey: target.Key(),
+		SHA256: hash1,
+		Status: configure.CertPinStatusPinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := configure.NewSetting()
+	cfg.DnsMode = configure.DnsModeOff
+	runningTmpl, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runningTmpl.Close()
+
+	certPinIsRunningFn = func() bool { return true }
+	certPinRunningTemplateFn = func() *v2ray.Template { return runningTmpl }
+	reloadCalls := 0
+	certPinReloadCoreFn = func() error {
+		reloadCalls++
+		return nil
+	}
+
+	mon := newCertPinMonitor()
+	// DB still matches running template -> no reload.
+	mon.requestConnectedReload(target.Key())
+	mon.handleConnectedReload(context.Background())
+	if reloadCalls != 0 {
+		t.Fatalf("expected no reload when DB matches running template, got %d", reloadCalls)
+	}
+
+	// DB updated to hash2 while running template has hash1 -> reloads once.
+	if err := configure.UpsertCertPin(configure.CertPinRecord{
+		PinKey: target.Key(),
+		SHA256: hash2,
+		Status: configure.CertPinStatusPinned,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mon.requestConnectedReload(target.Key())
+	mon.handleConnectedReload(context.Background())
+	if reloadCalls != 1 {
+		t.Fatalf("expected 1 reload when connected node pin drifted, got %d", reloadCalls)
+	}
+}

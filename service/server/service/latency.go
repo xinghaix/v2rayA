@@ -115,6 +115,138 @@ func addHosts(tmpl *v2ray.Template, vms []serverObj.ServerObj) {
 	wg.Wait()
 }
 
+func isCertPinFailureLatency(latency string) bool {
+	switch latency {
+	case "NOT STABLE", "PROXY ERROR", "INVALID":
+		return true
+	default:
+		return false
+	}
+}
+
+func runHTTPProbeBatch(
+	ctx context.Context,
+	which []*configure.Which,
+	vms []serverObj.ServerObj,
+	autoPinEnabled []bool,
+	setting configure.Setting,
+	timeout time.Duration,
+	maxParallel int,
+	showLog bool,
+	customTestUrl string,
+) error {
+	setting.MuxOn = configure.No
+	tmpl := v2ray.NewEmptyTemplate(&setting)
+	defer tmpl.Close()
+	inboundPortMap := make([]string, len(vms))
+	listenAddr := "127.0.0.1"
+	var toClose []io.Closer
+	defer func() {
+		for _, l := range toClose {
+			_ = l.Close()
+		}
+	}()
+	var probedVMs []serverObj.ServerObj
+	for i, v := range vms {
+		if which[i].Latency != "" || v == nil {
+			continue
+		}
+		//find a TCP port for the TCP-only test socks inbound (udpSupport=false)
+		t := time.Now()
+		var port int
+		for {
+			l, err := net.Listen("tcp", listenAddr+":0")
+			if err == nil {
+				port = l.Addr().(*net.TCPAddr).Port
+				toClose = append(toClose, l)
+				break
+			}
+			if time.Since(t) > 3*time.Second {
+				return fmt.Errorf("could not find a free local port for the latency test within 3 s")
+			}
+		}
+		v2rayInboundPort := strconv.Itoa(port)
+		pluginPort := 0
+		if v.NeedPluginPort() {
+			// find a port for the plugin
+			for {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err == nil {
+					toClose = append(toClose, l)
+					port = l.Addr().(*net.TCPAddr).Port
+					l2, err2 := net.ListenPacket("udp", "127.0.0.1:"+strconv.Itoa(port))
+					if err2 == nil {
+						toClose = append(toClose, l2)
+						break
+					}
+				}
+				if time.Since(t) > 3*time.Second {
+					return fmt.Errorf("could not find a free local port for the latency test within 3 s")
+				}
+			}
+			pluginPort = port
+		}
+		err := tmpl.InsertMappingOutboundWithAutoPin(v, v2rayInboundPort, false, pluginPort, "socks", autoPinEnabled[i])
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "unsupported") {
+				which[i].Latency = "UNSUPPORTED PROTOCOL"
+			} else {
+				which[i].Latency = err.Error()
+			}
+			continue
+		}
+		tmpl.Inbounds[len(tmpl.Inbounds)-1].Listen = listenAddr
+		inboundPortMap[i] = v2rayInboundPort
+		probedVMs = append(probedVMs, v)
+	}
+	for _, l := range toClose {
+		_ = l.Close()
+	}
+	toClose = nil
+	if len(tmpl.Inbounds) == 0 {
+		return nil
+	}
+	time.Sleep(30 * time.Millisecond)
+	tmpl.Routing.DomainStrategy = "AsIs"
+	addHosts(tmpl, probedVMs)
+	tmpl.SetOutboundSockopt()
+	stop, err := startProbeCore(ctx, tmpl, inboundPortMap)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	//limit the concurrency
+	wg := new(sync.WaitGroup)
+	if maxParallel < 1 {
+		maxParallel = 1
+	}
+	cc := make(chan interface{}, maxParallel)
+	for i := range which {
+		if inboundPortMap[i] == "" {
+			if showLog && which[i].Latency != "" {
+				log.Warn("Error[%v]%v: %v", i+1, which[i].Latency, which[i].Link)
+			}
+			continue
+		}
+		wg.Add(1)
+		go func(i int) {
+			select {
+			case cc <- nil:
+			case <-ctx.Done():
+				wg.Done()
+				return
+			}
+			defer func() { <-cc; wg.Done() }()
+			httpLatency(ctx, which[i], inboundPortMap[i], timeout, customTestUrl)
+			if showLog {
+				log.Info("Test done[%v]%v: %v", i+1, which[i].Latency, which[i].Link)
+			}
+		}(i)
+	}
+	wg.Wait()
+	return nil
+}
+
 func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time.Duration, maxParallel int, showLog bool, customTestUrl string) ([]*configure.Which, error) {
 	if err := ValidateNodeProbe("proxy", customTestUrl); err != nil {
 		return nil, err
@@ -132,7 +264,6 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 	if len(which) == 0 {
 		return which, nil
 	}
-	wg := new(sync.WaitGroup)
 	vms := make([]serverObj.ServerObj, len(which))
 	//init vmessInfos
 	loc := configure.NewLocator()
@@ -159,116 +290,69 @@ func TestHttpLatency(ctx context.Context, which []*configure.Which, timeout time
 			}
 		}
 	}
+	var initiallyProbed map[string]struct{}
 	if len(pinTargets) > 0 {
+		initiallyProbed = collectCertPinKeysNeedingProbe(pinTargets, certPinNow())
 		_ = EnsureCertPins(ctx, pinTargets, false)
 	}
-	setting.MuxOn = configure.No
-	tmpl := v2ray.NewEmptyTemplate(&setting)
-	defer tmpl.Close()
-	inboundPortMap := make([]string, len(vms))
-	listenAddr := "127.0.0.1"
-	var toClose []io.Closer
-	defer func() {
-		for _, l := range toClose {
-			_ = l.Close()
-		}
-	}()
-	for i, v := range vms {
-		if which[i].Latency != "" {
-			continue
-		}
-		//find a TCP port for the TCP-only test socks inbound (udpSupport=false)
-		t := time.Now()
-		var port int
-		for {
-			l, err := net.Listen("tcp", listenAddr+":0")
-			if err == nil {
-				port = l.Addr().(*net.TCPAddr).Port
-				toClose = append(toClose, l)
-				break
-			}
-			if time.Since(t) > 3*time.Second {
-				return nil, fmt.Errorf("could not find a free local port for the latency test within 3 s")
-			}
-		}
-		v2rayInboundPort := strconv.Itoa(port)
-		pluginPort := 0
-		if v.NeedPluginPort() {
-			// find a port for the plugin
-			for {
-				l, err := net.Listen("tcp", "127.0.0.1:0")
-				if err == nil {
-					toClose = append(toClose, l)
-					port = l.Addr().(*net.TCPAddr).Port
-					l2, err2 := net.ListenPacket("udp", "127.0.0.1:"+strconv.Itoa(port))
-					if err2 == nil {
-						toClose = append(toClose, l2)
-						break
-					}
-				}
-				if time.Since(t) > 3*time.Second {
-					return nil, fmt.Errorf("could not find a free local port for the latency test within 3 s")
-				}
-			}
-			pluginPort = port
-		}
-		err := tmpl.InsertMappingOutboundWithAutoPin(v, v2rayInboundPort, false, pluginPort, "socks", autoPinEnabled[i])
-		if err != nil {
-			if strings.Contains(strings.ToLower(err.Error()), "unsupported") {
-				which[i].Latency = "UNSUPPORTED PROTOCOL"
-			} else {
-				which[i].Latency = err.Error()
-			}
-			continue
-		}
-		tmpl.Inbounds[len(tmpl.Inbounds)-1].Listen = listenAddr
-		inboundPortMap[i] = v2rayInboundPort
-	}
-	for _, l := range toClose {
-		_ = l.Close()
-	}
-	toClose = nil
-	time.Sleep(30 * time.Millisecond)
-	tmpl.Routing.DomainStrategy = "AsIs"
-	addHosts(tmpl, vms)
-	tmpl.SetOutboundSockopt()
-	if len(tmpl.Inbounds) == 0 {
-		return which, nil
-	}
-	stop, err := startProbeCore(ctx, tmpl, inboundPortMap)
-	if err != nil {
+	if err := runHTTPProbeBatch(ctx, which, vms, autoPinEnabled, setting, timeout, maxParallel, showLog, customTestUrl); err != nil {
 		return nil, err
 	}
-	defer stop()
-	//limit the concurrency
-	wg = new(sync.WaitGroup)
-	if maxParallel < 1 {
-		maxParallel = 1
-	}
-	cc := make(chan interface{}, maxParallel)
-	for i := range which {
-		if which[i].Latency != "" {
-			if showLog {
-				log.Warn("Error[%v]%v: %v", i+1, which[i].Latency, which[i].Link)
+	// If any auto-pinned node failed with an immediate proxy/TLS error using a
+	// cached pin, re-probe its peer certificate once (bounded) and retry only
+	// nodes whose certificate actually rotated.
+	if ctx.Err() == nil && len(pinTargets) > 0 {
+		var retryTargets []serverObj.CertPinTarget
+		retryTargetKeys := make(map[int]string)
+		seenRetry := make(map[string]struct{})
+		for i, v := range vms {
+			if !autoPinEnabled[i] || v == nil || !isCertPinFailureLatency(which[i].Latency) {
+				continue
 			}
-			continue
+			target, ok := serverObj.ShouldAutoPin(v)
+			if !ok {
+				continue
+			}
+			key := target.Key()
+			if _, probed := initiallyProbed[key]; probed {
+				continue
+			}
+			retryTargetKeys[i] = key
+			if _, dup := seenRetry[key]; dup {
+				continue
+			}
+			if len(retryTargets) >= certPinMonitorBatchLimit {
+				continue
+			}
+			seenRetry[key] = struct{}{}
+			retryTargets = append(retryTargets, target)
 		}
-		wg.Add(1)
-		go func(i int) {
-			select {
-			case cc <- nil:
-			case <-ctx.Done():
-				wg.Done()
-				return
+		if len(retryTargets) > 0 {
+			healCtx, healCancel := context.WithTimeout(ctx, 6*time.Second)
+			changedKeys := EnsureCertPinsWithChangedKeys(healCtx, retryTargets, true)
+			healCancel()
+			if len(changedKeys) > 0 {
+				ResetCertPinBackoff(changedKeys...)
+				changedSet := make(map[string]struct{}, len(changedKeys))
+				for _, k := range changedKeys {
+					changedSet[k] = struct{}{}
+				}
+				retryCount := 0
+				for idx, key := range retryTargetKeys {
+					if _, changed := changedSet[key]; changed {
+						which[idx].Latency = ""
+						retryCount++
+					}
+				}
+				if retryCount > 0 && ctx.Err() == nil {
+					if err := runHTTPProbeBatch(ctx, which, vms, autoPinEnabled, setting, timeout, maxParallel, showLog, customTestUrl); err != nil && ctx.Err() == nil {
+						log.Warn("[CertPin] retry latency pass after cert pin refresh failed: %v", err)
+					}
+				}
+				TriggerCertPinConnectedReload(changedKeys...)
 			}
-			defer func() { <-cc; wg.Done() }()
-			httpLatency(ctx, which[i], inboundPortMap[i], timeout, customTestUrl)
-			if showLog {
-				log.Info("Test done[%v]%v: %v", i+1, which[i].Latency, which[i].Link)
-			}
-		}(i)
+		}
 	}
-	wg.Wait()
 	if ctx.Err() != nil {
 		completed := make([]*configure.Which, 0, len(which))
 		for _, w := range which {

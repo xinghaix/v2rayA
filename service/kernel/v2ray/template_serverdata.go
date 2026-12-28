@@ -11,6 +11,7 @@ import (
 type serverInfo struct {
 	Info           serverObj.ServerObj
 	OutboundName   string
+	Ref            configure.NodeRef
 	PluginPort     int
 	NodeDns        string
 	AutoPinEnabled bool

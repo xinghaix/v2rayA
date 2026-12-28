@@ -45,6 +45,22 @@ type OutboundStatus struct {
 	Which        *configure.Which `json:"which"`
 	LastSeenTime int64            `json:"last_seen_time"`
 	LastTryTime  int64            `json:"last_try_time"`
+	// ProbeAll and ProbeFail carry xray-core burst observer's HealthPing sample
+	// counts (burst leaves LastTryTime == 0). Omitted from JSON so WebSocket
+	// frames remain unchanged for frontend diffing.
+	ProbeAll  int64 `json:"-"`
+	ProbeFail int64 `json:"-"`
+}
+
+// IsProbedDead reports whether the observatory has completed at least one
+// failed health probe for this outbound. Legacy v2ray-core reports LastTryTime,
+// whereas v2raya_core's burst observer leaves LastTryTime == 0 and reports
+// probe counts in HealthPing (All/Fail).
+func (s OutboundStatus) IsProbedDead() bool {
+	if s.Alive {
+		return false
+	}
+	return s.LastTryTime > 0 || s.ProbeFail > 0
 }
 
 func init() {
@@ -133,23 +149,34 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 			} else {
 				if p != cachedProc {
 					cachedProc = p
-					cachedRefs = configure.GetConnectedServers().Get()
+					if len(p.outboundTag2Ref) == 0 && len(p.tag2Ref) == 0 {
+						cachedRefs = configure.GetConnectedServers().Get()
+					} else {
+						cachedRefs = nil
+					}
 				}
 				for _, r := range resps {
 					outboundStatus := r.Resp.GetStatus().GetStatus()
 					os := make([]OutboundStatus, 0, len(outboundStatus))
 					for _, observed := range outboundStatus {
-						index, ok := p.tag2WhichIndex[observed.OutboundTag]
-						if !ok || index < 0 || index >= len(cachedRefs) {
+						ref, ok := p.resolveObservedRef(r.OutboundName, observed.OutboundTag, cachedRefs)
+						if !ok {
 							continue
+						}
+						var probeAll, probeFail int64
+						if hp := observed.GetHealthPing(); hp != nil {
+							probeAll = hp.GetAll()
+							probeFail = hp.GetFail()
 						}
 						os = append(os, OutboundStatus{
 							Alive:        observed.Alive,
 							Delay:        observed.Delay,
 							OutboundTag:  observed.OutboundTag,
-							Which:        &configure.Which{NodeRef: *cachedRefs[index]},
+							Which:        &configure.Which{NodeRef: ref},
 							LastSeenTime: observed.LastSeenTime,
 							LastTryTime:  observed.LastTryTime,
+							ProbeAll:     probeAll,
+							ProbeFail:    probeFail,
 						})
 					}
 					msg := gin.H{

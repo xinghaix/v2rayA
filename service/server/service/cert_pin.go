@@ -29,8 +29,8 @@ const (
 	certPinProbeTimeout              = 4 * time.Second
 	certPinMaxConcurrent             = 8
 	certPinSystemValidRecheck        = 24 * time.Hour
-	certPinMonitorQueueSize          = 128
 	certPinMonitorBatchLimit         = 16
+	certPinNonAutoPinSkipTTL         = 30 * time.Second
 	defaultCertPinSingleNodeTick     = 1 * time.Minute
 	defaultCertPinSingleNodeRecheck  = 10 * time.Minute
 )
@@ -77,6 +77,7 @@ var (
 	certPinSingleNodeRecheck      = defaultCertPinSingleNodeRecheck
 	certPinReloadCoreFn           = v2ray.UpdateV2RayConfig
 	certPinIsRunningFn            = func() bool { return v2ray.ProcessManager.Running() }
+	certPinRunningTemplateFn      = func() *v2ray.Template { return v2ray.ProcessManager.GetRunningTemplate() }
 
 	certPinFlightMu sync.Mutex
 	certPinFlights  = make(map[string]*certPinFlight)
@@ -112,6 +113,32 @@ func ResetCertPinBackoff(keys ...string) {
 	activeCertPinMonitorMu.Unlock()
 	if m != nil {
 		m.resetKeys(keys...)
+	}
+}
+
+// ResetCertPinRefCache clears cached NodeRef-to-pin-key shortcuts in the active
+// monitor (called when subscription updates may renumber node IDs).
+func ResetCertPinRefCache() {
+	activeCertPinMonitorMu.Lock()
+	m := activeCertPinMonitor
+	activeCertPinMonitorMu.Unlock()
+	if m != nil {
+		m.resetRefCache()
+	}
+}
+
+// TriggerCertPinConnectedReload asks the active monitor to reload the running
+// core asynchronously if any of the updated pin keys belongs to a connected
+// auto-pinned node whose running template still holds an older pin.
+func TriggerCertPinConnectedReload(keys ...string) {
+	if len(keys) == 0 {
+		return
+	}
+	activeCertPinMonitorMu.Lock()
+	m := activeCertPinMonitor
+	activeCertPinMonitorMu.Unlock()
+	if m != nil {
+		m.requestConnectedReload(keys...)
 	}
 }
 
@@ -356,7 +383,19 @@ func certPinNeedsProbe(rec *configure.CertPinRecord, force bool, now time.Time) 
 	}
 	switch rec.Status {
 	case configure.CertPinStatusPinned:
-		return strings.TrimSpace(rec.SHA256) == ""
+		if strings.TrimSpace(rec.SHA256) == "" {
+			return true
+		}
+		// If the certificate was still valid when pinned and has since expired,
+		// re-probe once so renewed certificates are picked up automatically.
+		if rec.NotAfter != "" && rec.UpdatedAt != "" {
+			notAfter, err1 := time.Parse(time.RFC3339, rec.NotAfter)
+			updatedAt, err2 := time.Parse(time.RFC3339, rec.UpdatedAt)
+			if err1 == nil && err2 == nil && updatedAt.Before(notAfter) && !now.Before(notAfter) {
+				return true
+			}
+		}
+		return false
 	case configure.CertPinStatusSystemValid:
 		if rec.UpdatedAt == "" {
 			return true
@@ -396,12 +435,36 @@ func certPinEffectiveChanged(prev *configure.CertPinRecord, next configure.CertP
 	return prev.Status != next.Status || !strings.EqualFold(prev.SHA256, next.SHA256)
 }
 
+func certPinNeedsReload(runningTmpl *v2ray.Template, key string, dbPrev *configure.CertPinRecord, next configure.CertPinRecord) (dbChanged bool, reloadNeeded bool) {
+	dbChanged = certPinEffectiveChanged(dbPrev, next)
+	if dbChanged {
+		return true, true
+	}
+	if runningTmpl != nil {
+		var appliedPtr *configure.CertPinRecord
+		if rec, ok := runningTmpl.AppliedAutoPin(key); ok {
+			appliedPtr = &rec
+		}
+		if certPinEffectiveChanged(appliedPtr, next) {
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // EnsureCertPins probes any deduplicated target that is missing a stored TOFU
 // pin (or all targets when force is true) and persists the results in SQLite.
 // It returns true if any stored effective pin state changed.
 func EnsureCertPins(ctx context.Context, targets []serverObj.CertPinTarget, force bool) bool {
+	return len(EnsureCertPinsWithChangedKeys(ctx, targets, force)) > 0
+}
+
+// EnsureCertPinsWithChangedKeys probes any deduplicated target that needs
+// probing (or all targets when force is true), persists results in SQLite,
+// and returns the list of pin keys whose effective pin changed.
+func EnsureCertPinsWithChangedKeys(ctx context.Context, targets []serverObj.CertPinTarget, force bool) []string {
 	if len(targets) == 0 {
-		return false
+		return nil
 	}
 	now := certPinNow()
 	seen := make(map[string]struct{}, len(targets))
@@ -422,13 +485,13 @@ func EnsureCertPins(ctx context.Context, targets []serverObj.CertPinTarget, forc
 		}
 	}
 	if len(toProbe) == 0 {
-		return false
+		return nil
 	}
 
 	sem := make(chan struct{}, certPinMaxConcurrent)
 	var wg sync.WaitGroup
 	var changedMu sync.Mutex
-	changed := false
+	var changedKeys []string
 
 	for _, target := range toProbe {
 		wg.Add(1)
@@ -458,13 +521,30 @@ func EnsureCertPins(ctx context.Context, targets []serverObj.CertPinTarget, forc
 					log.Info("[CertPin] certificate for %s:%d (sni=%q) is valid against system CAs; skipping pin", t.Address, t.Port, t.ServerName)
 				}
 				changedMu.Lock()
-				changed = true
+				changedKeys = append(changedKeys, key)
 				changedMu.Unlock()
 			}
 		}(target)
 	}
 	wg.Wait()
-	return changed
+	return changedKeys
+}
+
+func collectCertPinKeysNeedingProbe(targets []serverObj.CertPinTarget, now time.Time) map[string]struct{} {
+	needed := make(map[string]struct{})
+	seen := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		key := target.Key()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		existing, _ := configure.GetCertPin(key)
+		if certPinNeedsProbe(existing, false, now) {
+			needed[key] = struct{}{}
+		}
+	}
+	return needed
 }
 
 // EnsureCertPinsForWhiches resolves auto-pin targets for the provided nodes
@@ -506,6 +586,7 @@ func EnsureCertPinsForWhiches(ctx context.Context, whiches []*configure.Which, f
 // nodes belonging to subscription subIndex after an update or rollback so
 // rotated self-signed certificates are picked up immediately.
 func RefreshConnectedSubscriptionCertPins(ctx context.Context, subIndex int) bool {
+	ResetCertPinRefCache()
 	sub := configure.GetSubscription(subIndex)
 	if sub == nil || sub.Disabled {
 		return false
@@ -698,6 +779,20 @@ func isNodeConnectedLocked(target configure.NodeRef) bool {
 	return false
 }
 
+type certPinRefID struct {
+	typ configure.TouchType
+	sub int
+	id  int
+}
+
+func certPinRefIDOf(ref configure.NodeRef) certPinRefID {
+	sub := -1
+	if ref.TYPE == configure.SubscriptionServerType {
+		sub = ref.Sub
+	}
+	return certPinRefID{typ: ref.TYPE, sub: sub, id: ref.ID}
+}
+
 type certPinHealState struct {
 	attempts    int
 	nextAllowed time.Time
@@ -705,15 +800,25 @@ type certPinHealState struct {
 }
 
 type certPinMonitor struct {
-	mu     sync.Mutex
-	states map[string]*certPinHealState
-	queue  chan []v2ray.OutboundStatus
+	mu                sync.Mutex
+	states            map[string]*certPinHealState
+	refToKey          map[certPinRefID]string
+	nonAutoPinSkip    map[certPinRefID]time.Time
+	pending           map[string][]v2ray.OutboundStatus
+	pendingReloadKeys map[string]struct{}
+	notify            chan struct{}
+	reloadCh          chan struct{}
 }
 
 func newCertPinMonitor() *certPinMonitor {
 	return &certPinMonitor{
-		states: make(map[string]*certPinHealState),
-		queue:  make(chan []v2ray.OutboundStatus, certPinMonitorQueueSize),
+		states:            make(map[string]*certPinHealState),
+		refToKey:          make(map[certPinRefID]string),
+		nonAutoPinSkip:    make(map[certPinRefID]time.Time),
+		pending:           make(map[string][]v2ray.OutboundStatus),
+		pendingReloadKeys: make(map[string]struct{}),
+		notify:            make(chan struct{}, 1),
+		reloadCh:          make(chan struct{}, 1),
 	}
 }
 
@@ -721,11 +826,75 @@ func (m *certPinMonitor) resetKeys(keys ...string) {
 	m.mu.Lock()
 	for _, key := range keys {
 		delete(m.states, key)
+		for rid, mapped := range m.refToKey {
+			if mapped == key {
+				delete(m.refToKey, rid)
+			}
+		}
 	}
+	clear(m.nonAutoPinSkip)
 	m.mu.Unlock()
 }
 
+func (m *certPinMonitor) resetRefCache() {
+	m.mu.Lock()
+	clear(m.refToKey)
+	clear(m.nonAutoPinSkip)
+	m.mu.Unlock()
+}
+
+func (m *certPinMonitor) enqueue(outboundName string, statuses []v2ray.OutboundStatus) {
+	if len(statuses) == 0 {
+		return
+	}
+	cp := make([]v2ray.OutboundStatus, len(statuses))
+	copy(cp, statuses)
+	m.mu.Lock()
+	m.pending[outboundName] = cp
+	m.mu.Unlock()
+	select {
+	case m.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (m *certPinMonitor) drainPending() [][]v2ray.OutboundStatus {
+	m.mu.Lock()
+	if len(m.pending) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	batches := make([][]v2ray.OutboundStatus, 0, len(m.pending))
+	for name, batch := range m.pending {
+		batches = append(batches, batch)
+		delete(m.pending, name)
+	}
+	m.mu.Unlock()
+	return batches
+}
+
+func (m *certPinMonitor) requestConnectedReload(keys ...string) {
+	m.mu.Lock()
+	for _, key := range keys {
+		if key != "" {
+			m.pendingReloadKeys[key] = struct{}{}
+		}
+	}
+	m.mu.Unlock()
+	select {
+	case m.reloadCh <- struct{}{}:
+	default:
+	}
+}
+
 func (m *certPinMonitor) pruneStaleLocked(now time.Time) {
+	if len(m.nonAutoPinSkip) > 512 {
+		for rid, until := range m.nonAutoPinSkip {
+			if !now.Before(until) {
+				delete(m.nonAutoPinSkip, rid)
+			}
+		}
+	}
 	if len(m.states) <= 512 {
 		return
 	}
@@ -734,14 +903,29 @@ func (m *certPinMonitor) pruneStaleLocked(now time.Time) {
 		if (st.nextAllowed.IsZero() || st.nextAllowed.Before(cutoff)) &&
 			(st.lastChecked.IsZero() || st.lastChecked.Before(cutoff)) {
 			delete(m.states, key)
+			for rid, mapped := range m.refToKey {
+				if mapped == key {
+					delete(m.refToKey, rid)
+				}
+			}
+		}
+	}
+}
+
+func (m *certPinMonitor) clearKeyLocked(key string) {
+	delete(m.states, key)
+	for rid, mapped := range m.refToKey {
+		if mapped == key {
+			delete(m.refToKey, rid)
 		}
 	}
 }
 
 // StartCertPinMonitor hooks ObservatoryProducer updates and runs a lightweight
-// periodic check for single-node proxy groups (which have no Observatory) so
-// connected skip-cert-verify nodes automatically self-heal when certificates
-// rotate, using per-target exponential backoff when nodes remain unreachable.
+// periodic check for single-node and pinned proxy groups (which have no
+// Observatory) so connected skip-cert-verify nodes automatically self-heal when
+// certificates rotate, using per-target exponential backoff when nodes remain
+// unreachable.
 func StartCertPinMonitor() func() {
 	m := newCertPinMonitor()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -751,16 +935,8 @@ func StartCertPinMonitor() func() {
 	activeCertPinMonitor = m
 	activeCertPinMonitorMu.Unlock()
 
-	v2ray.OnObservatoryUpdateHook = func(_ string, statuses []v2ray.OutboundStatus) {
-		if len(statuses) == 0 {
-			return
-		}
-		cp := make([]v2ray.OutboundStatus, len(statuses))
-		copy(cp, statuses)
-		select {
-		case m.queue <- cp:
-		default:
-		}
+	v2ray.OnObservatoryUpdateHook = func(outboundName string, statuses []v2ray.OutboundStatus) {
+		m.enqueue(outboundName, statuses)
 	}
 
 	tickInterval := certPinSingleNodeTickInterval
@@ -776,8 +952,15 @@ func StartCertPinMonitor() func() {
 			select {
 			case <-ctx.Done():
 				return
-			case batch := <-m.queue:
-				m.handleBatch(ctx, batch)
+			case <-m.notify:
+				for _, batch := range m.drainPending() {
+					if ctx.Err() != nil {
+						return
+					}
+					m.handleBatch(ctx, batch)
+				}
+			case <-m.reloadCh:
+				m.handleConnectedReload(ctx)
 			case <-ticker.C:
 				m.checkSingleNodeGroups(ctx)
 			}
@@ -802,35 +985,90 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 	}
 	hasDead := false
 	for i := range statuses {
-		if statuses[i].Which != nil && !statuses[i].Alive && statuses[i].LastTryTime > 0 {
+		if statuses[i].Which != nil && statuses[i].IsProbedDead() {
 			hasDead = true
 			break
 		}
 	}
+	now := certPinNow()
+	m.mu.Lock()
 	if !hasDead {
-		m.mu.Lock()
-		hasTrackedStates := len(m.states) > 0
-		m.mu.Unlock()
-		if !hasTrackedStates {
+		if len(m.states) == 0 && len(m.nonAutoPinSkip) == 0 {
+			m.mu.Unlock()
 			return
 		}
+		// Fast-path alive clearing via cached ref->key map without taking
+		// ConfigurationMu or querying SQLite on every 1 Hz observatory tick.
+		for i := range statuses {
+			if statuses[i].Which == nil || !statuses[i].Alive {
+				continue
+			}
+			rid := certPinRefIDOf(statuses[i].Which.NodeRef)
+			delete(m.nonAutoPinSkip, rid)
+			if key, ok := m.refToKey[rid]; ok {
+				m.clearKeyLocked(key)
+			}
+		}
+		if len(m.states) == 0 || len(m.refToKey) > 0 {
+			m.mu.Unlock()
+			return
+		}
+		// Fall through only when states exist without refToKey entries (e.g.
+		// right after a subscription update cleared refToKey).
+		m.mu.Unlock()
+	} else {
+		needsInspect := false
+		for i := range statuses {
+			if statuses[i].Which == nil {
+				continue
+			}
+			rid := certPinRefIDOf(statuses[i].Which.NodeRef)
+			if statuses[i].Alive {
+				delete(m.nonAutoPinSkip, rid)
+				if key, ok := m.refToKey[rid]; ok {
+					m.clearKeyLocked(key)
+				}
+				continue
+			}
+			if !statuses[i].IsProbedDead() {
+				continue
+			}
+			if skipUntil, ok := m.nonAutoPinSkip[rid]; ok && now.Before(skipUntil) {
+				continue
+			}
+			if key, ok := m.refToKey[rid]; ok {
+				if hs := m.states[key]; hs != nil && !hs.nextAllowed.IsZero() && now.Before(hs.nextAllowed) {
+					continue
+				}
+			}
+			needsInspect = true
+		}
+		if !needsInspect && (len(m.states) == 0 || len(m.refToKey) > 0) {
+			m.mu.Unlock()
+			return
+		}
+		m.mu.Unlock()
 	}
+
 	ConfigurationMu.Lock()
 	setting := configure.GetSettingNotNil()
 	loc := configure.NewLocator()
 	subs := loc.Subscriptions()
+	runningTmpl := certPinRunningTemplateFn()
 	type candidate struct {
 		ref    configure.NodeRef
 		target serverObj.CertPinTarget
 	}
 	var aliveKeys []string
 	var deadCandidates []candidate
+	var nonAutoRefs []certPinRefID
 	seenDead := make(map[string]struct{})
 	for _, st := range statuses {
 		if st.Which == nil {
 			continue
 		}
 		ref := st.Which.NodeRef
+		rid := certPinRefIDOf(ref)
 		var sub *configure.SubscriptionRaw
 		if ref.TYPE == configure.SubscriptionServerType {
 			if ref.Sub < 0 || ref.Sub >= len(subs) || subs[ref.Sub].Disabled {
@@ -844,6 +1082,9 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 		}
 		target, ok := serverObj.ShouldAutoPin(sr.ServerObj)
 		if !ok {
+			if st.IsProbedDead() {
+				nonAutoRefs = append(nonAutoRefs, rid)
+			}
 			continue
 		}
 		key := target.Key()
@@ -851,7 +1092,11 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 			aliveKeys = append(aliveKeys, key)
 			continue
 		}
-		if st.LastTryTime <= 0 || !configure.EffectiveAutoPinCert(setting, sub) {
+		if !st.IsProbedDead() {
+			continue
+		}
+		if !configure.EffectiveAutoPinCert(setting, sub) {
+			nonAutoRefs = append(nonAutoRefs, rid)
 			continue
 		}
 		if _, dup := seenDead[key]; dup {
@@ -865,15 +1110,21 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 	}
 	ConfigurationMu.Unlock()
 
-	now := certPinNow()
+	now = certPinNow()
 	m.mu.Lock()
 	for _, key := range aliveKeys {
-		delete(m.states, key)
+		m.clearKeyLocked(key)
+	}
+	for _, rid := range nonAutoRefs {
+		m.nonAutoPinSkip[rid] = now.Add(certPinNonAutoPinSkipTTL)
 	}
 	m.pruneStaleLocked(now)
 	ready := make([]candidate, 0, len(deadCandidates))
 	for _, cand := range deadCandidates {
 		key := cand.target.Key()
+		rid := certPinRefIDOf(cand.ref)
+		m.refToKey[rid] = key
+		delete(m.nonAutoPinSkip, rid)
 		st := m.states[key]
 		if st != nil && !st.nextAllowed.IsZero() && now.Before(st.nextAllowed) {
 			continue
@@ -908,17 +1159,25 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 			continue
 		}
 		next := certPinRecordFromProbe(key, res, probeTime)
-		if !certPinEffectiveChanged(prev, next) {
+		dbChanged, reloadNeeded := certPinNeedsReload(runningTmpl, key, prev, next)
+		if !reloadNeeded {
+			if prev != nil && certPinNeedsProbe(prev, false, probeTime) {
+				_ = configure.UpsertCertPin(next)
+			}
 			// Node is down for a non-cert reason; back off exponentially until it recovers.
 			m.recordBackoff(key, probeTime)
 			continue
 		}
-		if err := configure.UpsertCertPin(next); err != nil {
-			log.Warn("[CertPin] self-heal failed to save pin for %s: %v", key, err)
-			m.recordBackoff(key, probeTime)
-			continue
+		if dbChanged {
+			if err := configure.UpsertCertPin(next); err != nil {
+				log.Warn("[CertPin] self-heal failed to save pin for %s: %v", key, err)
+				m.recordBackoff(key, probeTime)
+				continue
+			}
+			log.Info("[CertPin] detected rotated certificate for %s:%d (sni=%q); updated pin status=%s", cand.target.Address, cand.target.Port, cand.target.ServerName, next.Status)
+		} else {
+			log.Info("[CertPin] running core pin drifted from stored pin for %s:%d (sni=%q); reloading core", cand.target.Address, cand.target.Port, cand.target.ServerName)
 		}
-		log.Info("[CertPin] detected rotated certificate for %s:%d (sni=%q); updated pin status=%s", cand.target.Address, cand.target.Port, cand.target.ServerName, next.Status)
 		m.recordHealed(key, probeTime)
 		changedAny = true
 	}
@@ -935,7 +1194,14 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 		return
 	}
 
+	type activeMember struct {
+		ref            configure.NodeRef
+		outbound       string
+		obj            serverObj.ServerObj
+		autoPinEnabled bool
+	}
 	type singleCandidate struct {
+		ref          configure.NodeRef
 		target       serverObj.CertPinTarget
 		prev         *configure.CertPinRecord
 		needsInitial bool
@@ -948,26 +1214,13 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 		ConfigurationMu.Unlock()
 		return
 	}
-	groupCounts := make(map[string]int)
-	for _, w := range css.Get() {
-		groupCounts[w.Outbound]++
-	}
-	hasSingleNodeGroup := false
-	for _, c := range groupCounts {
-		if c == 1 {
-			hasSingleNodeGroup = true
-			break
-		}
-	}
-	if !hasSingleNodeGroup {
-		ConfigurationMu.Unlock()
-		return
-	}
 	setting := configure.GetSettingNotNil()
 	loc := configure.NewLocator()
 	subs := loc.Subscriptions()
-	observatoryKeys := make(map[string]struct{})
-	var rawCandidates []singleCandidate
+	runningTmpl := certPinRunningTemplateFn()
+
+	byGroup := make(map[string][]activeMember)
+	var groupOrder []string
 	for _, w := range css.Get() {
 		var sub *configure.SubscriptionRaw
 		if w.TYPE == configure.SubscriptionServerType {
@@ -976,27 +1229,73 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 			}
 			sub = &subs[w.Sub]
 		}
-		if !configure.EffectiveAutoPinCert(setting, sub) {
-			continue
-		}
 		sr, err := loc.Locate(w)
 		if err != nil || sr == nil || sr.ServerObj == nil {
 			continue
 		}
-		target, ok := serverObj.ShouldAutoPin(sr.ServerObj)
-		if !ok {
-			continue
+		outbound := w.Outbound
+		if outbound == "" {
+			outbound = configure.DefaultOutboundName
 		}
-		if groupCounts[w.Outbound] > 1 {
-			observatoryKeys[target.Key()] = struct{}{}
-			continue
+		if _, exists := byGroup[outbound]; !exists {
+			groupOrder = append(groupOrder, outbound)
 		}
-		prev, _ := configure.GetCertPin(target.Key())
-		rawCandidates = append(rawCandidates, singleCandidate{
-			target:       target,
-			prev:         prev,
-			needsInitial: certPinNeedsProbe(prev, false, now),
+		byGroup[outbound] = append(byGroup[outbound], activeMember{
+			ref:            *w,
+			outbound:       outbound,
+			obj:            sr.ServerObj,
+			autoPinEnabled: configure.EffectiveAutoPinCert(setting, sub),
 		})
+	}
+
+	observatoryKeys := make(map[string]struct{})
+	var rawCandidates []singleCandidate
+	for _, outbound := range groupOrder {
+		members := byGroup[outbound]
+		// Mirror v2ray.applySelection: a manually pinned multi-node group runs
+		// only the pinned member with no Observatory, so this ticker must cover it.
+		if selected := configure.GetOutboundSetting(outbound).Selected; selected != "" && len(members) > 1 {
+			for _, member := range members {
+				if member.obj.ExportToURL() == selected {
+					members = []activeMember{member}
+					break
+				}
+			}
+		}
+		observed := len(members) > 1
+		if runningTmpl != nil {
+			observed = runningTmpl.HasObservedGroup(outbound)
+		}
+		for _, member := range members {
+			if !member.autoPinEnabled {
+				continue
+			}
+			target, ok := serverObj.ShouldAutoPin(member.obj)
+			if !ok {
+				continue
+			}
+			if observed {
+				observatoryKeys[target.Key()] = struct{}{}
+				continue
+			}
+			prev, _ := configure.GetCertPin(target.Key())
+			needsInitial := certPinNeedsProbe(prev, false, now)
+			if !needsInitial && runningTmpl != nil && prev != nil {
+				var appliedPtr *configure.CertPinRecord
+				if applied, found := runningTmpl.AppliedAutoPin(target.Key()); found {
+					appliedPtr = &applied
+				}
+				if certPinEffectiveChanged(appliedPtr, *prev) {
+					needsInitial = true
+				}
+			}
+			rawCandidates = append(rawCandidates, singleCandidate{
+				ref:          member.ref,
+				target:       target,
+				prev:         prev,
+				needsInitial: needsInitial,
+			})
+		}
 	}
 	ConfigurationMu.Unlock()
 
@@ -1045,6 +1344,7 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 			st = &certPinHealState{}
 			m.states[key] = st
 		}
+		m.refToKey[certPinRefIDOf(cand.ref)] = key
 		st.nextAllowed = now.Add(certPinBackoffDuration(st.attempts + 1))
 		ready = append(ready, cand)
 		if len(ready) >= certPinMonitorBatchLimit {
@@ -1073,18 +1373,23 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 		}
 		next := certPinRecordFromProbe(key, res, probeTime)
 		m.recordSingleNodeChecked(key, probeTime)
-		if !certPinEffectiveChanged(prev, next) {
-			if prev != nil && prev.Status == configure.CertPinStatusSystemValid && next.Status == configure.CertPinStatusSystemValid && certPinNeedsProbe(prev, false, probeTime) {
+		dbChanged, reloadNeeded := certPinNeedsReload(runningTmpl, key, prev, next)
+		if !reloadNeeded {
+			if prev != nil && certPinNeedsProbe(prev, false, probeTime) {
 				_ = configure.UpsertCertPin(next)
 			}
 			continue
 		}
-		if err := configure.UpsertCertPin(next); err != nil {
-			log.Warn("[CertPin] single-node self-heal failed to save pin for %s: %v", key, err)
-			m.recordBackoff(key, probeTime)
-			continue
+		if dbChanged {
+			if err := configure.UpsertCertPin(next); err != nil {
+				log.Warn("[CertPin] single-node self-heal failed to save pin for %s: %v", key, err)
+				m.recordBackoff(key, probeTime)
+				continue
+			}
+			log.Info("[CertPin] single-node self-heal updated certificate pin for %s:%d (sni=%q) status=%s", cand.target.Address, cand.target.Port, cand.target.ServerName, next.Status)
+		} else {
+			log.Info("[CertPin] single-node running core pin drifted for %s:%d (sni=%q); reloading core", cand.target.Address, cand.target.Port, cand.target.ServerName)
 		}
-		log.Info("[CertPin] single-node self-heal updated certificate pin for %s:%d (sni=%q) status=%s", cand.target.Address, cand.target.Port, cand.target.ServerName, next.Status)
 		changedAny = true
 	}
 
@@ -1093,6 +1398,87 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 	}
 
 	m.reloadAfterSelfHeal()
+}
+
+func (m *certPinMonitor) handleConnectedReload(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	if len(m.pendingReloadKeys) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	keys := make(map[string]struct{}, len(m.pendingReloadKeys))
+	for k := range m.pendingReloadKeys {
+		keys[k] = struct{}{}
+	}
+	clear(m.pendingReloadKeys)
+	m.mu.Unlock()
+
+	ConfigurationMu.Lock()
+	defer ConfigurationMu.Unlock()
+	if !certPinIsRunningFn() || ctx.Err() != nil {
+		return
+	}
+	css := configure.GetConnectedServers()
+	if css == nil || css.Len() == 0 {
+		return
+	}
+	setting := configure.GetSettingNotNil()
+	loc := configure.NewLocator()
+	subs := loc.Subscriptions()
+	runningTmpl := certPinRunningTemplateFn()
+
+	needsReload := false
+	for _, w := range css.Get() {
+		var sub *configure.SubscriptionRaw
+		if w.TYPE == configure.SubscriptionServerType {
+			if w.Sub < 0 || w.Sub >= len(subs) || subs[w.Sub].Disabled {
+				continue
+			}
+			sub = &subs[w.Sub]
+		}
+		if !configure.EffectiveAutoPinCert(setting, sub) {
+			continue
+		}
+		sr, err := loc.Locate(w)
+		if err != nil || sr == nil || sr.ServerObj == nil {
+			continue
+		}
+		target, ok := serverObj.ShouldAutoPin(sr.ServerObj)
+		if !ok {
+			continue
+		}
+		key := target.Key()
+		if _, matched := keys[key]; !matched {
+			continue
+		}
+		if runningTmpl == nil {
+			needsReload = true
+			break
+		}
+		dbRec, found := configure.GetCertPin(key)
+		if !found || dbRec == nil {
+			continue
+		}
+		var appliedPtr *configure.CertPinRecord
+		if applied, ok := runningTmpl.AppliedAutoPin(key); ok {
+			appliedPtr = &applied
+		}
+		if certPinEffectiveChanged(appliedPtr, *dbRec) {
+			needsReload = true
+			break
+		}
+	}
+	if !needsReload {
+		return
+	}
+	if err := certPinReloadCoreFn(); err != nil {
+		log.Warn("[CertPin] failed to reload core after latency pin refresh: %v", err)
+		return
+	}
+	v2ray.ApiFeed.ProductMessage("catalog_changed", nil)
 }
 
 func (m *certPinMonitor) recordBackoff(key string, now time.Time) {

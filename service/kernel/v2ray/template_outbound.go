@@ -241,6 +241,34 @@ func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) 
 	return strings.TrimSpace(rec.SHA256)
 }
 
+// AppliedAutoPin returns the auto-pin record that was baked into this template
+// when it was generated (if any). Callers can compare it against a live probe
+// to detect drift between SQLite and the running core.
+func (t *Template) AppliedAutoPin(key string) (configure.CertPinRecord, bool) {
+	if t == nil || len(t.certPins) == 0 {
+		return configure.CertPinRecord{}, false
+	}
+	rec, ok := t.certPins[key]
+	return rec, ok
+}
+
+// HasObservedGroup reports whether this template configures a MultiObservatory
+// observer for the given outbound group name.
+func (t *Template) HasObservedGroup(outbound string) bool {
+	if t == nil || t.MultiObservatory == nil {
+		return false
+	}
+	if outbound == "" {
+		outbound = configure.DefaultOutboundName
+	}
+	for _, obs := range t.MultiObservatory.Observers {
+		if obs.Tag == outbound {
+			return true
+		}
+	}
+	return false
+}
+
 // filterValidServerInfos validates each connected node's outbound configuration
 // up front so unsupported or malformed nodes never block healthy nodes in the
 // same subscription/group or in other subscriptions/groups.

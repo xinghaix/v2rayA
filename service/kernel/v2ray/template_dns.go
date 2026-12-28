@@ -193,7 +193,8 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	// 读取当前系统 DNS（保存原始配置，用于 v2raya-core 的 bootstrap 解析）。
 	// 此时 /etc/resolv.conf 尚未被劫持，读取的是真实的系统 DNS。
 	// 规则里直连的明文上游排在其后，公共 DNS 只在这些都不可用时才轮到。
-	bootstrapDns := common.Deduplicate(append(getSystemDnsServers(), directDnsServers()...))
+	systemDns := systemDnsServersFn()
+	bootstrapDns := common.Deduplicate(append(append([]string(nil), systemDns...), directDnsServers()...))
 
 	cfg := map[string]interface{}{
 		"listener": map[string]interface{}{
@@ -253,6 +254,7 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	seenDefaultUpstream := make(map[string]struct{})
 	defaultPolicy := ""
 	catchAllCount := 0
+	localhostUpstream := resolveLocalhostDnsUpstream(setting, systemDns)
 
 	for _, rule := range migrated {
 		rawUpstreams := rule.OrderedUpstreams()
@@ -276,9 +278,10 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 		seenInRule := make(map[string]struct{}, len(rawUpstreams))
 
 		for _, upstreamAddr := range rawUpstreams {
-			// "localhost" 表示本地系统 DNS 解析器，映射为 127.0.0.1
-			if upstreamAddr == "localhost" {
-				upstreamAddr = "127.0.0.1"
+			// "localhost" 表示宿主系统解析器（优先使用 /etc/resolv.conf 中非本模块监听的真实上游，
+			// 无可用系统 DNS 时回退 127.0.0.1:53，避免在无本地 53 服务的容器/NAS 上必报 connection refused）
+			if strings.EqualFold(upstreamAddr, "localhost") {
+				upstreamAddr = localhostUpstream
 			}
 
 			// 解析协议和地址，确保端口默认值正确
@@ -586,6 +589,31 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	t.DnsModuleConfig = json.RawMessage(raw)
 
 	return nil
+}
+
+var systemDnsServersFn = getSystemDnsServers
+
+// resolveLocalhostDnsUpstream translates the "localhost" sentinel in DNS rules
+// into the host's first usable pre-hijack resolver from /etc/resolv.conf,
+// skipping any address owned by this service's own DNS listeners. It falls
+// back to 127.0.0.1:53 only when no usable host resolver is available so
+// private-domain rules never leak to public DNS.
+func resolveLocalhostDnsUpstream(setting *configure.Setting, systemServers []string) string {
+	for _, srv := range systemServers {
+		host, port, err := net.SplitHostPort(srv)
+		if err != nil {
+			host, port = srv, "53"
+		}
+		ip := net.ParseIP(host)
+		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			continue
+		}
+		if ip.Equal(net.ParseIP("127.2.0.17")) || nodeDNSIsListener(ip, port, setting) {
+			continue
+		}
+		return net.JoinHostPort(ip.String(), port)
+	}
+	return "127.0.0.1:53"
 }
 
 // getSystemDnsServers 读取当前系统的 DNS 服务器列表（从 /etc/resolv.conf）。

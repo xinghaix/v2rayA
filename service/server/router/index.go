@@ -216,14 +216,27 @@ func ServeGUI(r gin.IRoutes) {
 	ip, port, _ := net.SplitHostPort(app.Address)
 	addrs, err := net.InterfaceAddrs()
 	if net.ParseIP(ip).IsUnspecified() && err == nil {
-		for _, addr := range addrs {
-			if ipnet, ok := addr.(*net.IPNet); ok {
-				printRunningAt("http://" + net.JoinHostPort(ipnet.IP.String(), port))
-			}
+		for _, u := range listeningURLs(port, addrs) {
+			printRunningAt(u)
 		}
 	} else {
 		printRunningAt("http://" + app.Address)
 	}
+}
+
+func listeningURLs(port string, addrs []net.Addr) []string {
+	urls := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		ipnet, ok := addr.(*net.IPNet)
+		if !ok || ipnet.IP == nil {
+			continue
+		}
+		if ipnet.IP.IsLinkLocalUnicast() || ipnet.IP.IsLinkLocalMulticast() {
+			continue
+		}
+		urls = append(urls, "http://"+net.JoinHostPort(ipnet.IP.String(), port))
+	}
+	return urls
 }
 
 func nocache(c *gin.Context) {

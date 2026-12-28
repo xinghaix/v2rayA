@@ -229,13 +229,14 @@ type Certificate struct {
 	KeyFile         string `json:"keyFile"`
 }
 type Headers struct {
-	Host string `json:"Host"`
+	Host string `json:"Host,omitempty"`
 }
 type WsSettings struct {
-	Path                string  `json:"path"`
-	Headers             Headers `json:"headers"`
-	MaxEarlyData        int     `json:"maxEarlyData,omitempty"`
-	EarlyDataHeaderName string  `json:"earlyDataHeaderName,omitempty"`
+	Path                string   `json:"path"`
+	Host                string   `json:"host,omitempty"`
+	Headers             *Headers `json:"headers,omitempty"`
+	MaxEarlyData        int      `json:"maxEarlyData,omitempty"`
+	EarlyDataHeaderName string   `json:"earlyDataHeaderName,omitempty"`
 }
 type StreamSettings struct {
 	Network          string            `json:"network,omitempty"`
@@ -284,11 +285,12 @@ type GrpcSettings struct {
 	InitialWindowsSize  int    `json:"initial_windows_size,omitempty"`
 }
 type Sockopt struct {
-	Mark        *int    `json:"mark,omitempty"`
-	Interface   string  `json:"interface,omitempty"`
-	Tos         *int    `json:"tos,omitempty"`
-	TCPFastOpen *bool   `json:"tcpFastOpen,omitempty"`
-	Tproxy      *string `json:"tproxy,omitempty"`
+	Mark           *int    `json:"mark,omitempty"`
+	Interface      string  `json:"interface,omitempty"`
+	Tos            *int    `json:"tos,omitempty"`
+	TCPFastOpen    *bool   `json:"tcpFastOpen,omitempty"`
+	Tproxy         *string `json:"tproxy,omitempty"`
+	DomainStrategy string  `json:"domainStrategy,omitempty"`
 }
 type Mux struct {
 	Enabled     bool `json:"enabled"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,39 @@ func buildSingleflightKey(key CacheKey) string {
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatUint(uint64(key.QType), 10))
 	return b.String()
+}
+
+type multiUpstreamError struct {
+	errs []error
+}
+
+func (e *multiUpstreamError) Error() string {
+	parts := make([]string, len(e.errs))
+	for i, err := range e.errs {
+		parts[i] = err.Error()
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (e *multiUpstreamError) Unwrap() []error {
+	return e.errs
+}
+
+func joinUpstreamErrors(errs []error) error {
+	filtered := errs[:0]
+	for _, err := range errs {
+		if err != nil {
+			filtered = append(filtered, err)
+		}
+	}
+	switch len(filtered) {
+	case 0:
+		return nil
+	case 1:
+		return filtered[0]
+	default:
+		return &multiUpstreamError{errs: filtered}
+	}
 }
 
 func isRetryableUpstreamResponse(resp *DnsResponse) bool {
@@ -233,13 +267,13 @@ func (h *DnsHandler) exchangeFallback(
 		lastResp       *DnsResponse
 		lastRTT        time.Duration
 		lastUpstreamID string
-		lastErr        error
+		errs           []error
 	)
 	totalStart := time.Now()
 	for i, u := range ordered {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if lastErr == nil {
-				lastErr = ctxErr
+			if len(errs) == 0 {
+				errs = append(errs, ctxErr)
 			}
 			break
 		}
@@ -257,7 +291,7 @@ func (h *DnsHandler) exchangeFallback(
 
 		u.recordFailure()
 		if err != nil {
-			lastErr = err
+			errs = append(errs, fmt.Errorf("%s: %w", u.Addr, err))
 			lastUpstreamID = u.ID
 			if metrics != nil && i+1 < len(ordered) {
 				metrics.RecordError(u.ID, err)
@@ -284,16 +318,17 @@ func (h *DnsHandler) exchangeFallback(
 	if lastUpstreamID == "" {
 		lastUpstreamID = ordered[0].ID
 	}
-	return nil, time.Since(totalStart), lastUpstreamID, lastErr
+	return nil, time.Since(totalStart), lastUpstreamID, joinUpstreamErrors(errs)
 }
 
-func (h *DnsHandler) exchangeParallel(
+func (h *DnsHandler) raceParallelWave(
 	ctx context.Context,
 	upstreams []*UpstreamInstance,
 	query *DnsQuery,
 	upstreamMgr *UpstreamManager,
 	metrics *DnsMetrics,
-) (*DnsResponse, time.Duration, string, error) {
+	hasNextWave bool,
+) (*DnsResponse, time.Duration, string, []error) {
 	raceCtx, cancelRace := context.WithCancel(ctx)
 	defer cancelRace()
 
@@ -323,7 +358,7 @@ func (h *DnsHandler) exchangeParallel(
 		lastResp       *DnsResponse
 		lastRTT        time.Duration
 		lastUpstreamID string
-		lastErr        error
+		errs           []error
 	)
 	totalStart := time.Now()
 	for received := 0; received < len(upstreams); received++ {
@@ -338,9 +373,9 @@ func (h *DnsHandler) exchangeParallel(
 				res.upstream.recordFailure()
 			}
 			if res.err != nil {
-				lastErr = res.err
+				errs = append(errs, fmt.Errorf("%s: %w", res.upstream.Addr, res.err))
 				lastUpstreamID = res.upstream.ID
-				if metrics != nil && received+1 < len(upstreams) {
+				if metrics != nil && (hasNextWave || received+1 < len(upstreams)) {
 					metrics.RecordError(res.upstream.ID, res.err)
 				}
 			} else if res.resp != nil {
@@ -356,7 +391,8 @@ func (h *DnsHandler) exchangeParallel(
 			if lastUpstreamID == "" {
 				lastUpstreamID = upstreams[0].ID
 			}
-			return nil, time.Since(totalStart), lastUpstreamID, ctx.Err()
+			errs = append(errs, ctx.Err())
+			return nil, time.Since(totalStart), lastUpstreamID, errs
 		}
 	}
 
@@ -366,7 +402,64 @@ func (h *DnsHandler) exchangeParallel(
 	if lastUpstreamID == "" {
 		lastUpstreamID = upstreams[0].ID
 	}
-	return nil, time.Since(totalStart), lastUpstreamID, lastErr
+	return nil, time.Since(totalStart), lastUpstreamID, errs
+}
+
+func (h *DnsHandler) exchangeParallel(
+	ctx context.Context,
+	upstreams []*UpstreamInstance,
+	query *DnsQuery,
+	upstreamMgr *UpstreamManager,
+	metrics *DnsMetrics,
+) (*DnsResponse, time.Duration, string, error) {
+	now := time.Now()
+	active := make([]*UpstreamInstance, 0, len(upstreams))
+	var cooled []*UpstreamInstance
+	for _, u := range upstreams {
+		if u.inCooldown(now) {
+			cooled = append(cooled, u)
+		} else {
+			active = append(active, u)
+		}
+	}
+	// If every upstream is cooled down, race all of them so recovery can still occur.
+	if len(active) == 0 {
+		active = upstreams
+		cooled = nil
+	}
+
+	totalStart := time.Now()
+	waveCtx := ctx
+	var waveCancel context.CancelFunc
+	if len(cooled) > 0 {
+		waveCtx, waveCancel = context.WithTimeout(ctx, fallbackAttemptTimeout(ctx, 2))
+	}
+	resp, rtt, usedID, errs := h.raceParallelWave(waveCtx, active, query, upstreamMgr, metrics, len(cooled) > 0)
+	if waveCancel != nil {
+		waveCancel()
+	}
+	if resp != nil && !isRetryableUpstreamResponse(resp) {
+		return resp, rtt, usedID, nil
+	}
+
+	if len(cooled) > 0 && ctx.Err() == nil {
+		resp2, rtt2, usedID2, errs2 := h.raceParallelWave(ctx, cooled, query, upstreamMgr, metrics, false)
+		if resp2 != nil {
+			return resp2, rtt2, usedID2, nil
+		}
+		errs = append(errs, errs2...)
+		if usedID2 != "" {
+			usedID = usedID2
+		}
+	}
+
+	if resp != nil {
+		return resp, rtt, usedID, nil
+	}
+	if usedID == "" {
+		usedID = active[0].ID
+	}
+	return nil, time.Since(totalStart), usedID, joinUpstreamErrors(errs)
 }
 
 // prefetchAsync 异步执行预取，后台刷新缓存条目
@@ -469,6 +562,10 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 	router, upstreamMgr := module.getComponents()
 
 	module.statTotalQueries.Add(1)
+
+	if isLocalhostDomain(query.Name) {
+		return h.buildLocalhostResponse(query), nil
+	}
 
 	var result *RouteResult
 	if router != nil {
@@ -614,7 +711,17 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 	}
 
 	if err != nil {
-		log.Printf("[dns] error: %s %s: %v", primary.Addr, query.Name, err)
+		errTarget := primary.Addr
+		if len(upstreams) > 1 {
+			addrs := make([]string, len(upstreams))
+			for i, u := range upstreams {
+				addrs[i] = u.Addr
+			}
+			errTarget = strings.Join(addrs, ",")
+		} else if u, ok := upstreamMgr.GetUpstream(servedUpID); ok && u != nil {
+			errTarget = u.Addr
+		}
+		log.Printf("[dns] error: %s %s: %v", errTarget, query.Name, err)
 
 		module.stats.mu.Lock()
 		module.stats.RoutedQueries[servedUpID]++
@@ -778,6 +885,52 @@ func (h *DnsHandler) buildStubResponse(query *DnsQuery) *DnsResponse {
 
 	resp.RawMsg = m
 	return resp
+}
+
+// isLocalhostDomain reports whether name is "localhost" or a subdomain of
+// "localhost" (RFC 6761 section 6.3).
+func isLocalhostDomain(name string) bool {
+	norm := asciiLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	return norm == "localhost" || strings.HasSuffix(norm, ".localhost")
+}
+
+// buildLocalhostResponse answers localhost / *.localhost locally with loopback
+// addresses (RFC 6761 section 6.3) so readiness probes and local lookups never
+// depend on an external resolver or fail when nothing listens on 127.0.0.1:53.
+func (h *DnsHandler) buildLocalhostResponse(query *DnsQuery) *DnsResponse {
+	fqdn := dns.Fqdn(query.Name)
+	m := new(dns.Msg)
+	m.SetQuestion(fqdn, uint16(query.QType))
+	m.Response = true
+	m.RecursionAvailable = true
+	m.Rcode = dns.RcodeSuccess
+
+	const ttl uint32 = 3600
+	switch query.QType {
+	case TypeA:
+		m.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: ttl},
+			A:   net.IPv4(127, 0, 0, 1),
+		}}
+	case TypeAAAA:
+		m.Answer = []dns.RR{&dns.AAAA{
+			Hdr:  dns.RR_Header{Name: fqdn, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: ttl},
+			AAAA: net.IPv6loopback,
+		}}
+	}
+
+	return &DnsResponse{
+		Query:       *query,
+		RawMsg:      m,
+		Rcode:       dns.RcodeSuccess,
+		Answer:      m.Answer,
+		TTL:         ttl,
+		Upstream:    "local",
+		ProxyTag:    "direct",
+		RTT:         0,
+		Cached:      false,
+		ownedRawMsg: true,
+	}
 }
 
 // buildRefused creates a REFUSED DNS response.

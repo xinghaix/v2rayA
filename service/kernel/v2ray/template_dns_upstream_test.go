@@ -26,6 +26,9 @@ func TestCheckDnsUpstream(t *testing.T) {
 func TestDnsModuleBootstrapExcludesProxiedUpstreams(t *testing.T) {
 	previous := configure.GetDnsRulesNotNil()
 	t.Cleanup(func() { _ = configure.SetDnsRules(previous) })
+	prevSystemDns := systemDnsServersFn
+	systemDnsServersFn = func() []string { return nil }
+	t.Cleanup(func() { systemDnsServersFn = prevSystemDns })
 
 	rules := []configure.DnsRule{
 		{Server: "localhost", Domains: "geosite:private", Outbound: "direct"},
@@ -85,6 +88,50 @@ func TestDnsModuleBootstrapExcludesProxiedUpstreams(t *testing.T) {
 		if got.Addr != want.addr || got.Protocol != want.protocol || got.ProxyTag != want.proxyTag {
 			t.Fatalf("upstream[%d] = %+v, want %+v", i, got, want)
 		}
+	}
+}
+
+func TestDnsModuleLocalhostResolvesToSystemDns(t *testing.T) {
+	previous := configure.GetDnsRulesNotNil()
+	t.Cleanup(func() { _ = configure.SetDnsRules(previous) })
+	prevSystemDns := systemDnsServersFn
+	t.Cleanup(func() { systemDnsServersFn = prevSystemDns })
+
+	if err := configure.SetDnsRules([]configure.DnsRule{
+		{Server: "localhost", Domains: "geosite:private", Outbound: "direct"},
+		{Server: "223.5.5.5", Domains: "", Outbound: "direct"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		systemDns []string
+		wantAddr  string
+	}{
+		{name: "router DNS skipping own hijack IP", systemDns: []string{"127.2.0.17:53", "192.168.2.1:53"}, wantAddr: "192.168.2.1:53"},
+		{name: "systemd-resolved stub", systemDns: []string{"127.0.0.53:53"}, wantAddr: "127.0.0.53:53"},
+		{name: "fallback when no usable system DNS", systemDns: []string{"127.2.0.17:53"}, wantAddr: "127.0.0.1:53"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			systemDnsServersFn = func() []string { return tc.systemDns }
+			tmpl := baseTemplate(t, dnsModeSetting(configure.DnsModeService))
+			if err := tmpl.setDNS(nil); err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				Upstreams []struct {
+					ID   string `json:"id"`
+					Addr string `json:"addr"`
+				} `json:"upstreams"`
+			}
+			if err := json.Unmarshal(tmpl.DnsModuleConfig, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Upstreams) < 1 || cfg.Upstreams[0].Addr != tc.wantAddr {
+				t.Fatalf("upstreams = %+v, want upstream-0 = %q", cfg.Upstreams, tc.wantAddr)
+			}
+		})
 	}
 }
 

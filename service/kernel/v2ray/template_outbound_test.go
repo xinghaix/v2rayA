@@ -270,3 +270,57 @@ func TestParseCoreIsolationLineAndLogWriter(t *testing.T) {
 		t.Fatalf("IsolatedByLink did not return a copy: %+v", again)
 	}
 }
+
+func TestTemplateUsesModernSockoptAndWSHost(t *testing.T) {
+	wsNode := serverInfo{
+		Info: &serverObj.V2Ray{
+			Ps:       "ws-node",
+			Add:      "example.com",
+			Port:     "443",
+			ID:       "00000000-0000-0000-0000-000000000001",
+			Net:      "ws",
+			Path:     "/ws",
+			Host:     "cdn.example.com",
+			TLS:      "tls",
+			Protocol: "vless",
+		},
+		OutboundName: "proxy",
+	}
+	setting := configure.NewSetting()
+	tmpl, err := NewTemplate([]serverInfo{wsNode}, setting)
+	if err != nil {
+		t.Fatalf("NewTemplate failed: %v", err)
+	}
+	defer tmpl.Close()
+
+	raw := string(tmpl.ToConfigBytes())
+	var directFound, proxyFound bool
+	for _, out := range tmpl.Outbounds {
+		if out.Tag == "direct" && out.Protocol == "freedom" {
+			directFound = true
+			if out.Settings.DomainStrategy != "" {
+				t.Fatalf("direct freedom outbound must not set deprecated settings.domainStrategy=%q", out.Settings.DomainStrategy)
+			}
+			if out.StreamSettings == nil || out.StreamSettings.Sockopt == nil || out.StreamSettings.Sockopt.DomainStrategy != "UseIP" {
+				t.Fatalf("direct freedom outbound missing sockopt.domainStrategy=UseIP: %+v", out.StreamSettings)
+			}
+		}
+		if out.Protocol == "vless" {
+			proxyFound = true
+			if out.StreamSettings == nil || out.StreamSettings.WsSettings == nil {
+				t.Fatalf("expected wsSettings on vless ws outbound")
+			}
+			ws := out.StreamSettings.WsSettings
+			if ws.Host != "cdn.example.com" || ws.Headers != nil {
+				t.Fatalf("expected top-level wsSettings.host without deprecated headers.Host, got %+v", ws)
+			}
+		}
+	}
+	if !directFound || !proxyFound {
+		t.Fatalf("missing expected outbounds (direct=%v proxy=%v)", directFound, proxyFound)
+	}
+	if strings.Contains(raw, `"headers":{"Host"`) {
+		t.Fatalf("serialized config still contains deprecated ws headers.Host:\n%s", raw)
+	}
+}
+

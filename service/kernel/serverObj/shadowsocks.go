@@ -217,17 +217,18 @@ func (s *Shadowsocks) ConfigurationMC(info PriorInfo) (c Configuration, err erro
 			streamSettings.Network = "ws"
 			streamSettings.WsSettings = &coreObj.WsSettings{
 				Path: path,
-				Headers: coreObj.Headers{
-					Host: host,
-				},
+				Host: host,
 			}
 		}
+		if streamSettings.Sockopt == nil {
+			streamSettings.Sockopt = &coreObj.Sockopt{}
+		}
+		streamSettings.Sockopt.DomainStrategy = "AsIs"
 		extraOutbounds = append(extraOutbounds, coreObj.OutboundObject{
 			Tag:      dialerTag,
 			Protocol: "freedom",
 			Settings: coreObj.Settings{
-				DomainStrategy: "AsIs",
-				Redirect:       net.JoinHostPort(s.Server, strconv.Itoa(s.Port)),
+				Redirect: net.JoinHostPort(s.Server, strconv.Itoa(s.Port)),
 			},
 			StreamSettings: streamSettings,
 			Mux: &coreObj.Mux{
@@ -352,9 +353,7 @@ func (s *Shadowsocks) ConfigurationMT(info PriorInfo) (c Configuration, err erro
 			v2StreamSettings.Network = "ws"
 			v2StreamSettings.WsSettings = &coreObj.WsSettings{
 				Path: path,
-				Headers: coreObj.Headers{
-					Host: host,
-				},
+				Host: host,
 			}
 		}
 	case "":

@@ -30,7 +30,7 @@ func (t *Template) SetOutboundSockopt() {
 			t.Outbounds[i].StreamSettings.Sockopt = new(coreObj.Sockopt)
 		}
 		if t.Outbounds[i].Protocol == "freedom" && t.Outbounds[i].Tag == "direct" {
-			t.Outbounds[i].Settings.DomainStrategy = "UseIP"
+			t.Outbounds[i].StreamSettings.Sockopt.DomainStrategy = "UseIP"
 		}
 		if t.Setting.TcpFastOpen != configure.Default {
 			tmp := t.Setting.TcpFastOpen == configure.Yes

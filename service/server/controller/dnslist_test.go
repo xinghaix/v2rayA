@@ -75,4 +75,14 @@ func TestPutDnsRulesMultiUpstreamOrderingAndValidation(t *testing.T) {
 	if _, code := invokePutDnsRules(`[{"upstreams":["1.1.1.1","1.0.0.1","8.8.8.8","8.8.4.4","9.9.9.9","223.5.5.5"],"outbound":"direct"}]`); code == common.SUCCESS {
 		t.Fatal("expected > 5 upstreams per rule to be rejected")
 	}
+
+	// Single-item upstreams array without legacy server/upstream fields must preserve ordered[0].
+	rec, code = invokePutDnsRules(`[{"upstreams":["localhost"],"domains":"geosite:private","outbound":"direct"}]`)
+	if code != common.SUCCESS {
+		t.Fatalf("single-item upstreams PutDnsRules failed: %s", rec.Body.String())
+	}
+	stored = configure.GetDnsRulesNotNil()
+	if len(stored) != 1 || stored[0].Server != "localhost" || stored[0].Upstream != "localhost" {
+		t.Fatalf("single-item upstreams lost server value: %+v", stored)
+	}
 }

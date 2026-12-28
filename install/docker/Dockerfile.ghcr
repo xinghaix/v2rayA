@@ -2,7 +2,7 @@ FROM alpine:latest
 
 ARG TARGETPLATFORM
 
-RUN apk add --no-cache ca-certificates iproute2 iptables iptables-legacy nftables tzdata
+RUN apk add --no-cache ca-certificates iproute2 ipset iptables iptables-legacy nftables tzdata
 
 COPY docker_ctx/${TARGETPLATFORM}/v2raya /usr/bin/v2raya
 COPY docker_ctx/${TARGETPLATFORM}/v2raya_core /usr/bin/v2raya_core

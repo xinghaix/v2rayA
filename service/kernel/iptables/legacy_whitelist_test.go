@@ -312,3 +312,19 @@ func assertSetRulePosition(t *testing.T, calls []recordedCommand, binary, table,
 		t.Errorf("%s match args = %#v, want %#v", setName, calls[i].args, wantArgs)
 	}
 }
+
+func TestLegacyWhitelistLinearWarningEmitsOncePerProcess(t *testing.T) {
+	prevWarned := linearWhitelistWarned.Swap(false)
+	t.Cleanup(func() { linearWhitelistWarned.Store(prevWarned) })
+
+	recordLegacyWhitelistCommands(t, map[string]bool{"iptables-restore": true, "ip6tables-restore": true}, false)
+	for i := 0; i < 3; i++ {
+		if err := testWhitelistSetter("mangle", []string{"1.0.0.0/8"}, []string{"2001:db8:1::/48"}).run(false, func(command string) string { return command }); err != nil {
+			t.Fatal(err)
+		}
+		if !linearWhitelistWarned.Load() {
+			t.Fatalf("iteration %d: linearWhitelistWarned not set", i)
+		}
+	}
+}
+

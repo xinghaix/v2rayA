@@ -708,9 +708,7 @@ func (v *V2Ray) Configuration(info PriorInfo) (c Configuration, err error) {
 		case "ws":
 			wsSettings := coreObj.WsSettings{
 				Path: v.Path,
-				Headers: coreObj.Headers{
-					Host: v.Host,
-				},
+				Host: v.Host,
 			}
 			// 解析 WebSocket Early Data
 			if v.MaxEarlyData != "" {

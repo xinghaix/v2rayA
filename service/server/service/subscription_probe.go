@@ -34,6 +34,14 @@ func probeSubscription(servers []serverObj.ServerObj, probeURL string) []subscri
 }
 
 func probeSubscriptionWithContext(ctx context.Context, servers []serverObj.ServerObj, probeURL string) []subscriptionProbeResult {
+	return probeSubscriptionCandidates(ctx, servers, probeURL, true)
+}
+
+func probeClonedSubscriptionWithContext(ctx context.Context, servers []serverObj.ServerObj, probeURL string) []subscriptionProbeResult {
+	return probeSubscriptionCandidates(ctx, servers, probeURL, false)
+}
+
+func probeSubscriptionCandidates(ctx context.Context, servers []serverObj.ServerObj, probeURL string, cloneEach bool) []subscriptionProbeResult {
 	if len(servers) == 0 {
 		return nil
 	}
@@ -49,7 +57,10 @@ func probeSubscriptionWithContext(ctx context.Context, servers []serverObj.Serve
 		if probeCtx.Err() != nil {
 			return false
 		}
-		node := cloneProbeNode(servers[i])
+		node := servers[i]
+		if cloneEach {
+			node = cloneProbeNode(node)
+		}
 		latency, err := probeSubscriptionNodeFn(probeCtx, node, probeURL, subscriptionProbeTimeout)
 		results[i] = subscriptionProbeResult{latency: latency, err: err}
 		if err == nil {

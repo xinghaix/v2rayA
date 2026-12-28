@@ -299,6 +299,31 @@ func runDNSRedirect(setter iptables.Setter, nft, required bool, cleanLegacy func
 	return nil
 }
 
+// legacyDNSRedirectCommands installs the 0x80 mark exemptions before appending
+// any REDIRECT rules so v2raya_core's own outbound DNS queries are never
+// hijacked back into the DNS module during rule installation.
+func legacyDNSRedirectCommands(dnsPort string, ipv6 bool) string {
+	dnsRedirect := `
+iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
+iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
+iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+iptables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+`
+	if ipv6 {
+		dnsRedirect += `
+ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
+ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
+ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+ip6tables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
+`
+	}
+	return dnsRedirect
+}
+
 func writeTransparentProxyRules(tmpl *Template) (err error) {
 	defer func() {
 		if err != nil {
@@ -367,25 +392,7 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 	if installDNS && ShouldLocalDnsListen() {
 		dnsPort := dnsModulePort(setting)
 		rememberDnsRedirectPort(dnsPort)
-		dnsRedirect := `
-iptables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-iptables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-iptables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-iptables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-iptables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
-iptables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
-`
-		if iptables.IsIPv6Supported() {
-			dnsRedirect += `
-ip6tables -w 2 -t nat -A OUTPUT -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-ip6tables -w 2 -t nat -A OUTPUT -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-ip6tables -w 2 -t nat -A PREROUTING -p udp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-ip6tables -w 2 -t nat -A PREROUTING -p tcp --dport 53 -j REDIRECT --to-port ` + dnsPort + `
-ip6tables -w 2 -t nat -I OUTPUT -m mark --mark 0x80/0x80 -j RETURN
-ip6tables -w 2 -t nat -I PREROUTING -m mark --mark 0x80/0x80 -j RETURN
-`
-		}
-		dnsSetter := iptables.Setter{Cmds: dnsRedirect}
+		dnsSetter := iptables.Setter{Cmds: legacyDNSRedirectCommands(dnsPort, iptables.IsIPv6Supported())}
 		if iptables.IsNft() {
 			// OpenWrt nftables installations need not provide iptables NAT.
 			dnsSetter = iptables.NftDNSRedirect(dnsPort, iptables.IsIPv6Supported())

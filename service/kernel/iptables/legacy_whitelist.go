@@ -3,7 +3,7 @@ package iptables
 import (
 	"fmt"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
@@ -14,8 +14,9 @@ const (
 )
 
 var (
-	legacySetupValues   = getTproxySetupValues
-	legacyIPv6Supported = IsIPv6Supported
+	legacySetupValues     = getTproxySetupValues
+	legacyIPv6Supported   = IsIPv6Supported
+	linearWhitelistWarned atomic.Bool
 )
 
 type setterStep struct {
@@ -24,16 +25,14 @@ type setterStep struct {
 }
 
 type legacyWhitelist struct {
-	binary   string
-	table    string
-	setName  string
-	family   string
-	cidrs    []string
-	warnOnce *sync.Once
+	binary  string
+	table   string
+	setName string
+	family  string
+	cidrs   []string
 }
 
 func newLegacyWhitelistSetter(commands, table string, ipv4, ipv6 []string) Setter {
-	warnOnce := &sync.Once{}
 	families := []struct {
 		marker    string
 		binary    string
@@ -53,12 +52,11 @@ func newLegacyWhitelistSetter(commands, table string, ipv4, ipv6 []string) Sette
 		steps = append(steps, setterStep{commands: before})
 		if len(family.cidrs) > 0 {
 			steps = append(steps, setterStep{whitelist: &legacyWhitelist{
-				binary:   family.binary,
-				table:    table,
-				setName:  family.setName,
-				family:   family.setFamily,
-				cidrs:    family.cidrs,
-				warnOnce: warnOnce,
+				binary:  family.binary,
+				table:   table,
+				setName: family.setName,
+				family:  family.setFamily,
+				cidrs:   family.cidrs,
 			}})
 		}
 		commands = after
@@ -78,9 +76,9 @@ func (w *legacyWhitelist) run(stopAtError bool, rewrite func(string) string) err
 		_ = executeCommandWithInput("ipset", []string{"destroy", w.setName}, "")
 	}
 
-	w.warnOnce.Do(func() {
+	if linearWhitelistWarned.CompareAndSwap(false, true) {
 		log.Warn("transparent proxy IP whitelist matching remains linear; install ipset with xt_set support or use nftables")
-	})
+	}
 	restore := rewrite(w.binary + "-restore")
 	if commandAvailable(restore) {
 		if err := executeCommandWithInput(restore, []string{"-w", "2", "--noflush"}, w.restorePayload()); err == nil {

@@ -2,6 +2,7 @@ package v2ray
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/v2rayA/v2rayA/db/configure"
@@ -112,3 +113,27 @@ func TestRunDNSRedirectKeepsSystemProxyStartupBestEffort(t *testing.T) {
 		t.Fatal("nft setup already cleans its own table; legacy cleanup must not run")
 	}
 }
+
+func TestLegacyDNSRedirectInstallsMarkExemptionBeforeRedirect(t *testing.T) {
+	cmds := legacyDNSRedirectCommands("52353", true)
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		for _, chain := range []string{"OUTPUT", "PREROUTING"} {
+			retRule := bin + " -w 2 -t nat -I " + chain + " -m mark --mark 0x80/0x80 -j RETURN"
+			udpRule := bin + " -w 2 -t nat -A " + chain + " -p udp --dport 53 -j REDIRECT --to-port 52353"
+			tcpRule := bin + " -w 2 -t nat -A " + chain + " -p tcp --dport 53 -j REDIRECT --to-port 52353"
+			retIdx := strings.Index(cmds, retRule)
+			udpIdx := strings.Index(cmds, udpRule)
+			tcpIdx := strings.Index(cmds, tcpRule)
+			if retIdx < 0 || udpIdx < 0 || tcpIdx < 0 {
+				t.Fatalf("missing expected rules for %s %s in:\n%s", bin, chain, cmds)
+			}
+			if retIdx > udpIdx || retIdx > tcpIdx {
+				t.Fatalf("%s %s mark 0x80 RETURN must be installed before REDIRECT:\n%s", bin, chain, cmds)
+			}
+		}
+	}
+	if strings.Contains(legacyDNSRedirectCommands("52353", false), "ip6tables") {
+		t.Fatal("ipv6=false must not emit ip6tables commands")
+	}
+}
+

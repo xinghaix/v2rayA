@@ -328,8 +328,13 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 						}
 					case "freedom":
 						settings := coreObj.Settings{}
+						var streamSettings *coreObj.StreamSettings
 						if len(proto.NamedParams["domainStrategy"]) > 0 {
-							settings.DomainStrategy = proto.NamedParams["domainStrategy"][0]
+							streamSettings = &coreObj.StreamSettings{
+								Sockopt: &coreObj.Sockopt{
+									DomainStrategy: proto.NamedParams["domainStrategy"][0],
+								},
+							}
 						}
 						if len(proto.NamedParams["redirect"]) > 0 {
 							settings.Redirect = proto.NamedParams["redirect"][0]
@@ -341,9 +346,10 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 							}
 						}
 						t.Outbounds = append(t.Outbounds, coreObj.OutboundObject{
-							Tag:      o.Name,
-							Protocol: o.Value.Name,
-							Settings: settings,
+							Tag:            o.Name,
+							Protocol:       o.Value.Name,
+							Settings:       settings,
+							StreamSettings: streamSettings,
 						})
 					}
 				}

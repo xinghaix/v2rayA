@@ -1,12 +1,15 @@
 package dns
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -337,3 +340,178 @@ func TestMultiDoHParallelRacesSkipsServfailAndCancelsSlower(t *testing.T) {
 		t.Fatalf("expected group cache hit with 0 upstream calls, got +%d", fastValid.hits.Load()-hitsBefore)
 	}
 }
+
+func TestLocalhostQueriesAnsweredLocally(t *testing.T) {
+	upstream := &mockDoHBehavior{answerIP: "9.9.9.9", rcode: dns.RcodeSuccess}
+	srv := startMockDoHServer(t, upstream)
+	withDoHRoots(t, srv)
+
+	cfg := DefaultDnsModuleConfig()
+	cfg.Cache.Enabled = false
+	cfg.Upstreams = []UpstreamConfig{
+		{ID: "u-a", Addr: srv.URL + "/dns-query", Protocol: "https", ProxyTag: "direct"},
+	}
+	mod := NewDnsModule(cfg)
+	mod.upstreamMgr = NewUpstreamManager(cfg.Upstreams)
+	t.Cleanup(mod.upstreamMgr.Close)
+	router, err := NewRouterWithDefaults(nil, cfg.Upstreams, []string{"u-a"}, "single", nil)
+	if err != nil {
+		t.Fatalf("NewRouterWithDefaults: %v", err)
+	}
+	mod.router = router
+	h := NewDnsHandler(5*time.Second, mod)
+
+	respA, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "localhost.", QType: TypeA})
+	if err != nil || firstAnswerIP(t, respA) != "127.0.0.1" || respA.Upstream != "local" {
+		t.Fatalf("A localhost. = (resp=%+v, err=%v), want 127.0.0.1 via local", respA, err)
+	}
+
+	respSub, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "app.LOCALHOST.", QType: TypeA})
+	if err != nil || firstAnswerIP(t, respSub) != "127.0.0.1" {
+		t.Fatalf("A app.LOCALHOST. = (resp=%+v, err=%v), want 127.0.0.1", respSub, err)
+	}
+
+	respAAAA, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "localhost.", QType: TypeAAAA})
+	if err != nil || respAAAA == nil || len(respAAAA.Answer) != 1 {
+		t.Fatalf("AAAA localhost. = (resp=%+v, err=%v), want ::1", respAAAA, err)
+	}
+	if aaaa, ok := respAAAA.Answer[0].(*dns.AAAA); !ok || !aaaa.AAAA.Equal(net.IPv6loopback) {
+		t.Fatalf("AAAA localhost. answer = %#v, want ::1", respAAAA.Answer[0])
+	}
+
+	respTXT, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "localhost.", QType: TypeTXT})
+	if err != nil || respTXT == nil || respTXT.Rcode != dns.RcodeSuccess || len(respTXT.Answer) != 0 {
+		t.Fatalf("TXT localhost. = (resp=%+v, err=%v), want NOERROR NODATA", respTXT, err)
+	}
+
+	if hits := upstream.hits.Load(); hits != 0 {
+		t.Fatalf("localhost queries must never hit upstream, got %d hits", hits)
+	}
+}
+
+func TestMultiDoHParallelCooldownSkipsFailingUpstreamAndRecovers(t *testing.T) {
+	prevThreshold := upstreamCooldownThreshold
+	prevDuration := upstreamCooldownDuration
+	upstreamCooldownThreshold = 2
+	upstreamCooldownDuration = 120 * time.Millisecond
+	t.Cleanup(func() {
+		upstreamCooldownThreshold = prevThreshold
+		upstreamCooldownDuration = prevDuration
+	})
+
+	healthy := &mockDoHBehavior{answerIP: "1.2.3.4", rcode: dns.RcodeSuccess, delay: 20 * time.Millisecond}
+	failing := &mockDoHBehavior{httpErr: http.StatusBadGateway}
+	srvGood := startMockDoHServer(t, healthy)
+	srvBad := startMockDoHServer(t, failing)
+	withDoHRoots(t, srvGood, srvBad)
+
+	var logBuf bytes.Buffer
+	prevWriter := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevWriter) })
+
+	cfg := DefaultDnsModuleConfig()
+	cfg.Cache.Enabled = false
+	cfg.Upstreams = []UpstreamConfig{
+		{ID: "u-good", Addr: srvGood.URL + "/dns-query", Protocol: "https", ProxyTag: "direct"},
+		{ID: "u-bad", Addr: srvBad.URL + "/dns-query", Protocol: "https", ProxyTag: "direct"},
+	}
+	cfg.DefaultUpstreams = []string{"u-good", "u-bad"}
+	cfg.DefaultPolicy = "parallel"
+
+	mod := NewDnsModule(cfg)
+	mod.upstreamMgr = NewUpstreamManager(cfg.Upstreams)
+	t.Cleanup(mod.upstreamMgr.Close)
+	router, err := NewRouterWithDefaults(nil, cfg.Upstreams, cfg.DefaultUpstreams, cfg.DefaultPolicy, nil)
+	if err != nil {
+		t.Fatalf("NewRouterWithDefaults: %v", err)
+	}
+	mod.router = router
+	h := NewDnsHandler(5*time.Second, mod)
+
+	// Two consecutive 502s put u-bad into cooldown while u-good answers cleanly.
+	for i := 0; i < 2; i++ {
+		resp, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "cn.example.com", QType: TypeA})
+		if err != nil || firstAnswerIP(t, resp) != "1.2.3.4" {
+			t.Fatalf("query %d expected 1.2.3.4, got resp=%v err=%v", i, resp, err)
+		}
+	}
+	if got := failing.hits.Load(); got != 2 {
+		t.Fatalf("expected 2 failing hits before cooldown, got %d", got)
+	}
+	if strings.Contains(logBuf.String(), "[dns upstream] attempt 1 error:") {
+		t.Fatalf("non-fatal sibling failure in parallel mode should not spam attempt logs: %s", logBuf.String())
+	}
+
+	// During cooldown, parallel mode must skip u-bad completely while u-good succeeds.
+	resp, err := h.HandleQuery(context.Background(), &DnsQuery{Name: "cooled.example.com", QType: TypeA})
+	if err != nil || firstAnswerIP(t, resp) != "1.2.3.4" {
+		t.Fatalf("during cooldown expected 1.2.3.4, got resp=%v err=%v", resp, err)
+	}
+	if got := failing.hits.Load(); got != 2 {
+		t.Fatalf("cooled upstream should be skipped during parallel wave, got hits=%d", got)
+	}
+
+	// After cooldown expires, u-bad rejoins the race and can win once healthy.
+	failing.set("5.6.7.8", dns.RcodeSuccess, 0, 0)
+	healthy.set("1.2.3.4", dns.RcodeSuccess, 0, 200*time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
+
+	resp, err = h.HandleQuery(context.Background(), &DnsQuery{Name: "recovered.example.com", QType: TypeA})
+	if err != nil || firstAnswerIP(t, resp) != "5.6.7.8" {
+		t.Fatalf("after cooldown expected recovered fast upstream 5.6.7.8, got resp=%v err=%v", resp, err)
+	}
+	if got := failing.hits.Load(); got != 3 {
+		t.Fatalf("expected u-bad to rejoin after cooldown, got hits=%d", got)
+	}
+}
+
+func TestMultiDoHAllFailedErrorReportsEveryUpstream(t *testing.T) {
+	badA := &mockDoHBehavior{httpErr: http.StatusBadGateway}
+	badB := &mockDoHBehavior{httpErr: http.StatusServiceUnavailable}
+	srvA := startMockDoHServer(t, badA)
+	srvB := startMockDoHServer(t, badB)
+	withDoHRoots(t, srvA, srvB)
+
+	var logBuf bytes.Buffer
+	prevWriter := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(prevWriter) })
+
+	cfg := DefaultDnsModuleConfig()
+	cfg.Cache.Enabled = false
+	cfg.Upstreams = []UpstreamConfig{
+		{ID: "u-a", Addr: srvA.URL + "/dns-query", Protocol: "https", ProxyTag: "direct"},
+		{ID: "u-b", Addr: srvB.URL + "/dns-query", Protocol: "https", ProxyTag: "direct"},
+	}
+	cfg.DefaultUpstreams = []string{"u-a", "u-b"}
+	cfg.DefaultPolicy = "fallback"
+
+	mod := NewDnsModule(cfg)
+	mod.upstreamMgr = NewUpstreamManager(cfg.Upstreams)
+	t.Cleanup(mod.upstreamMgr.Close)
+	router, err := NewRouterWithDefaults(nil, cfg.Upstreams, cfg.DefaultUpstreams, cfg.DefaultPolicy, nil)
+	if err != nil {
+		t.Fatalf("NewRouterWithDefaults: %v", err)
+	}
+	mod.router = router
+	h := NewDnsHandler(5*time.Second, mod)
+
+	_, err = h.HandleQuery(context.Background(), &DnsQuery{Name: "down.example.org", QType: TypeA})
+	if err == nil {
+		t.Fatal("expected error when both upstreams fail")
+	}
+	errMsg := err.Error()
+	if strings.Contains(errMsg, "\n") {
+		t.Fatalf("joined multi-upstream error must stay single-line, got %q", errMsg)
+	}
+	if !strings.Contains(errMsg, "HTTP 502") || !strings.Contains(errMsg, "HTTP 503") {
+		t.Fatalf("expected both upstream errors in %q", errMsg)
+	}
+	logged := logBuf.String()
+	wantTarget := srvA.URL + "/dns-query," + srvB.URL + "/dns-query"
+	if !strings.Contains(logged, "[dns] error: "+wantTarget+" down.example.org:") {
+		t.Fatalf("expected accurate multi-upstream log target %q, got:\n%s", wantTarget, logged)
+	}
+}
+

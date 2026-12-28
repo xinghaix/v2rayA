@@ -209,6 +209,37 @@ func NewProcess(tmpl *Template,
 type logInfoWriter struct {
 }
 
+type coreLogSeverity int
+
+const (
+	coreLogInfo coreLogSeverity = iota
+	coreLogWarn
+	coreLogError
+)
+
+// classifyCoreLogLevel maps v2raya_core stdout/stderr lines to v2rayA log
+// levels so real core errors, DNS query/loop failures, and outbound isolation
+// warnings remain visible at the default "warn" level without flooding it with
+// startup banners, deprecation notices, or periodic observatory burst pings.
+func classifyCoreLogLevel(msg string) coreLogSeverity {
+	switch {
+	case strings.HasPrefix(msg, "[Error] "),
+		strings.HasPrefix(msg, "Failed to "),
+		strings.HasPrefix(msg, "panic:"):
+		return coreLogError
+	case strings.HasPrefix(msg, "[dns] error:"),
+		strings.HasPrefix(msg, "[dns] error writing response"),
+		strings.HasPrefix(msg, "[dns] loop detected:"),
+		strings.HasPrefix(msg, "[dns] prefetch error"),
+		strings.HasPrefix(msg, "[dns module] warning:"),
+		strings.Contains(msg, coreSkippedOutboundPrefix),
+		strings.Contains(msg, coreIsolatedOutboundPrefix):
+		return coreLogWarn
+	default:
+		return coreLogInfo
+	}
+}
+
 func (w logInfoWriter) Write(p []byte) (n int, err error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -222,18 +253,22 @@ func (w logInfoWriter) Write(p []byte) (n int, err error) {
 	// print each line separately
 	lines := strings.Split(s, "\n")
 	for _, line := range lines {
+		msg := line
 		// remove timestamp
 		fields := strings.SplitN(line, " ", 3)
 		if len(fields) >= 3 {
 			if _, err := time.Parse("2006/01/02 15:04:05", fields[0]+" "+fields[1]); err == nil {
-				log.Info("%v", fields[2])
-			} else {
-				log.Info("%v", line)
+				msg = fields[2]
 			}
-		} else {
-			log.Info("%v", line)
 		}
-
+		switch classifyCoreLogLevel(msg) {
+		case coreLogError:
+			log.Error("%v", msg)
+		case coreLogWarn:
+			log.Warn("%v", msg)
+		default:
+			log.Info("%v", msg)
+		}
 	}
 	return len(p), nil
 }

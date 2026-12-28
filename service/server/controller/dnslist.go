@@ -62,12 +62,8 @@ func PutDnsRules(ctx *gin.Context) {
 			rule.Upstream = ordered[0]
 		} else {
 			rule.Upstreams = nil
-			if rule.Server == "" && rule.Upstream != "" {
-				rule.Server = rule.Upstream
-			}
-			if rule.Upstream == "" && rule.Server != "" {
-				rule.Upstream = rule.Server
-			}
+			rule.Server = ordered[0]
+			rule.Upstream = ordered[0]
 		}
 		rule.Policy = configure.NormalizeDnsPolicy(rule.Policy, len(ordered))
 		// 同步 Domain 和 Domains

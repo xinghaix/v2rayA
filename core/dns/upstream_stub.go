@@ -296,7 +296,7 @@ func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstr
 		if protocol == "https" {
 			resp, rtt, err = m.exchangeDoHContext(parentCtx, upstream, msg, directDial)
 			if err != nil {
-				if parentCtx.Err() == nil {
+				if parentCtx.Err() == nil && (maxAttempts > 1 || dnsDebugEnabled) {
 					log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
 						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
 				}
@@ -324,7 +324,7 @@ func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstr
 			if resolveErr != nil {
 				cancel()
 				err = resolveErr
-				if parentCtx.Err() == nil {
+				if parentCtx.Err() == nil && (maxAttempts > 1 || dnsDebugEnabled) {
 					log.Printf("[dns upstream] attempt %d bootstrap error: %s %s → %s: %v", attempt+1,
 						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
 				}
@@ -345,7 +345,7 @@ func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstr
 				failedIP, _, _ := net.SplitHostPort(target)
 				m.invalidateBootstrap(upstream.Addr, failedIP)
 			}
-			if parentCtx.Err() == nil {
+			if parentCtx.Err() == nil && (maxAttempts > 1 || dnsDebugEnabled) {
 				log.Printf("[dns upstream] attempt %d error: %s %s → %s: %v", attempt+1,
 					dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
 			}
@@ -361,7 +361,7 @@ func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstr
 			resp, rtt, err = m.exchangePooledStream(tcpCtx, upstream, target, false, msg, directDial)
 			tcpCancel()
 			if err != nil {
-				if parentCtx.Err() == nil {
+				if parentCtx.Err() == nil && (maxAttempts > 1 || dnsDebugEnabled) {
 					log.Printf("[dns upstream] TCP fallback error (attempt %d): %s %s → %s: %v", attempt+1,
 						dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, err)
 				}
@@ -500,7 +500,7 @@ func (m *UpstreamManager) exchangeViaProxyContext(parentCtx context.Context, ups
 		if err == nil {
 			break
 		}
-		if parentCtx.Err() == nil {
+		if parentCtx.Err() == nil && (maxAttempts > 1 || dnsDebugEnabled) {
 			log.Printf("[dns upstream] proxy exchange error (attempt %d): %s %s → %s via %s: %v",
 				attempt+1, dns.Type(uint16(query.QType)).String(), query.Name, upstream.Addr, proxyAddr, err)
 		}

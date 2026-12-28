@@ -28,7 +28,11 @@ var Log *logs.BeeLogger
 func init() {
 	Log = logs.NewLogger(200)
 	Log.EnableFuncCallDepth(true)
-	Log.SetLogFuncCallDepth(Log.GetLogFuncCallDepth() + 1)
+	// Stack from runtime.Caller inside beego's writeMsg:
+	//   0: (*BeeLogger).writeMsg -> 1: (*BeeLogger).<Level> -> 2: log.<Level> (noinline) -> 3: caller.
+	// beego v2's NewLogger already defaults to 3; adding +1 shifted every log line
+	// up to the caller's caller (e.g., once.go:78 or asm_amd64.s).
+	Log.SetLogFuncCallDepth(3)
 }
 
 func InitLog(logWay string, logFile string, logLevel string, maxdays int64, disableLogColor bool, disableTimestamp bool) {
@@ -89,31 +93,38 @@ func SetLogLevel(logLevel string) {
 
 // wrap log
 
+//go:noinline
 func Alert(format string, v ...interface{}) {
 	Log.Alert(format, v...)
 }
 
+//go:noinline
 func Error(format string, v ...interface{}) {
 	Log.Error(format, v...)
 }
 
+//go:noinline
 func Fatal(format string, v ...interface{}) {
 	Log.Error(format, v...)
 	os.Exit(1)
 }
 
+//go:noinline
 func Warn(format string, v ...interface{}) {
 	Log.Warn(format, v...)
 }
 
+//go:noinline
 func Info(format string, v ...interface{}) {
 	Log.Info(format, v...)
 }
 
+//go:noinline
 func Debug(format string, v ...interface{}) {
 	Log.Debug(format, v...)
 }
 
+//go:noinline
 func Trace(format string, v ...interface{}) {
 	Log.Trace(format, v...)
 }

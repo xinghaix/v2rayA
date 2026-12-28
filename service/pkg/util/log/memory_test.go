@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,3 +57,43 @@ func TestMemoryLogLineShapeMatchesFile(t *testing.T) {
 		t.Fatalf("unexpected line %q", line)
 	}
 }
+
+func TestLogWrapperPreservesCallerFileInClosuresAndGoroutines(t *testing.T) {
+	InitLog("console", "", "info", 1, true, false)
+	_, start := ReadMemory(0)
+
+	Warn("caller-direct")
+	var once sync.Once
+	once.Do(func() {
+		Warn("caller-once")
+	})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		Info("caller-goroutine")
+	}()
+	wg.Wait()
+	Log.Flush()
+
+	data, _ := ReadMemory(start)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	seen := map[string]string{}
+	for _, l := range lines {
+		for _, tag := range []string{"caller-direct", "caller-once", "caller-goroutine"} {
+			if strings.Contains(l, tag) {
+				seen[tag] = l
+			}
+		}
+	}
+	for _, tag := range []string{"caller-direct", "caller-once", "caller-goroutine"} {
+		line, ok := seen[tag]
+		if !ok {
+			t.Fatalf("missing logged line for %s in:\n%s", tag, string(data))
+		}
+		if !strings.Contains(line, "[memory_test.go:") {
+			t.Fatalf("%s reported wrong caller location: %s", tag, line)
+		}
+	}
+}
+

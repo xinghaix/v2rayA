@@ -129,8 +129,8 @@ func (t *Trojan) ConfigurationMC(info PriorInfo) (c Configuration, err error) {
 	case "ws", "websocket":
 		streamSettings.Network = "ws"
 		streamSettings.WsSettings = &coreObj.WsSettings{
-			Path:    t.Path,
-			Headers: coreObj.Headers{Host: t.Host},
+			Path: t.Path,
+			Host: t.Host,
 		}
 	default:
 		// tcp is default

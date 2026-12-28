@@ -60,7 +60,7 @@ func newAutomation() *automation {
 	return &automation{
 		subscriptions: map[int64]*subscriptionSchedule{},
 		now:           time.Now,
-		probe:         probeSubscriptionWithContext,
+		probe:         probeClonedSubscriptionWithContext,
 		fetch:         fetchSubscriptionForAutomation,
 	}
 }

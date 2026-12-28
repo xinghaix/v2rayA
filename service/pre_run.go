@@ -48,6 +48,7 @@ func recoverPendingHostState() {
 func run() error {
 	recoverPendingHostState()
 	setting := configure.GetSettingNotNil()
+	service.ApplyServiceMemoryMode(configure.ResolveMemoryMode(setting))
 	if configure.MigrateOpenWrtBridgeExclusion(setting, common.IsOpenWrt()) {
 		if err := configure.SetSetting(setting); err != nil {
 			return fmt.Errorf("migrate OpenWrt TPROXY interface exclusions: %w", err)
@@ -70,6 +71,7 @@ func run() error {
 	// Repair what a crashed or killed previous run left in the operating
 	// system before anything else, whether or not the core is started.
 	v2ray.CleanupTunResidual()
+	common.ReleaseIdleMemory()
 
 	// Check the last kernel exit status and persisted auto-start policy.
 	lastExit := configure.GetLastKernelExitStatus()

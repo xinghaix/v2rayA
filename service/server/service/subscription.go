@@ -505,6 +505,7 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 			}
 		}
 	}
+	common.ReleaseIdleMemory()
 	return &result, nil
 }
 

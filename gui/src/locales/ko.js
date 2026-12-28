@@ -389,6 +389,7 @@ export default {
     transparentProxy: "투명 프록시/시스템 프록시",
     transparentType: "투명 프록시/시스템 프록시 구현 방식",
     logLevel: "로그 수준",
+    memoryMode: "메모리 최적화 모드 (GC)",
     autoPinSkipCertVerify:
       "안전하지 않은 TLS 인증서 자동 고정 (skip-cert-verify)",
     pacMode: "규칙 포트의 트래픽 분할 모드",
@@ -413,6 +414,9 @@ export default {
       info: "정보",
       warn: "경고",
       error: "오류",
+      memoryDefault: "기본값 (성능 우선)",
+      memoryBalanced: "균형 모드 (GOGC=50)",
+      memoryLowMemory: "저메모리 모드 (GOGC=25)",
       global: "트래픽을 분할하지 않음",
       direct: "직접 연결",
       pac: "규칙 포트를 따름",
@@ -434,6 +438,14 @@ export default {
       tunUnsupported: "이 플랫폼에서는 지원되지 않음",
     },
     messages: {
+      memoryMode:
+        "v2rayA와 v2raya_core의 Go 가비지 컬렉션(GOGC) 강도를 조절합니다. 저메모리 모드일수록 힙을 더 자주 회수해 메모리 사용량을 줄이지만, 지속적인 고속 대역폭 환경에서는 GC CPU 사용량이 늘어날 수 있습니다. 저장 시 즉시 적용되며 실행 중인 코어가 재시작됩니다.",
+      memoryModeDefault:
+        "Go 표준 GC(GOGC=100, 또는 사용자가 지정한 GOGC 환경 변수 유지)를 사용해 CPU 부담을 최소화하고 최대 처리량을 유지합니다. RAM 512 MiB 이상의 데스크톱, 서버, 고속 회선 환경에 권장합니다.",
+      memoryModeBalanced:
+        "GOGC=50을 적용해 일상 사용에서 체감 CPU 증가 없이 Go 힙 메모리를 약 15%–25% 절감합니다. Docker 컨테이너, NAS 및 256–512 MiB RAM VPS·라우터 환경에 권장합니다.",
+      memoryModeLowMemory:
+        "GOGC=25로 유휴 힙을 적극적으로 회수해 RAM 점유를 최소화하지만, 지속적인 대용량 다운로드 시 GC CPU 사용량이 높아집니다. RAM 256 MiB 미만의 라우터나 소형 컨테이너에 권장합니다.",
       autoPinSkipCertVerify:
         "skip-cert-verify / allowInsecure가 명시된 노드의 서버 인증서 SHA-256을 자동으로 조회해 고정(Xray v26+ 호환)하고 인증서 교체 시 백그라운드에서 갱신합니다.",
       inboundSniffing:

@@ -7,11 +7,25 @@ import (
 	"strings"
 )
 
+// GeositeEntryKind identifies the domain pattern type streamed from geosite.dat.
+type GeositeEntryKind uint8
+
+const (
+	GeositeEntryExact GeositeEntryKind = iota
+	GeositeEntrySuffix
+	GeositeEntryRegex
+)
+
 // GeositeResolver resolves a geosite tag (e.g. "cn", "geolocation-!cn")
 // into domain and suffix patterns. Returns (domains, suffixes) where
 // domains are for exact/full matching and suffixes for suffix matching.
 // Nil means the tag is not recognized/loaded.
 type GeositeResolver func(tag string) (domains, suffixes []string)
+
+// GeositeStreamResolver streams geosite patterns directly into visit without
+// materializing intermediate []string or protobuf struct slices.
+// Returns true when tag was handled (whether or not entries were found).
+type GeositeStreamResolver func(tag string, visit func(kind GeositeEntryKind, value []byte)) bool
 
 // RuleMatcher is the interface for DNS query rule matchers.
 type RuleMatcher interface {
@@ -116,12 +130,13 @@ func (r *DomainRule) Value() string {
 }
 
 // DomainGroupMatcher compiles exact, suffix, subdomain-only, and regex patterns
-// from a single rule into hash tables so geosite lists with tens of thousands
-// of domains match in O(labels) time with zero allocations.
+// from a single rule into pointer-free compact hash tables so geosite lists
+// with tens of thousands of domains match in O(labels) time with zero
+// allocations and O(1) GC mark overhead.
 type DomainGroupMatcher struct {
-	exact   map[string]struct{}
-	suffix  map[string]struct{}
-	subOnly map[string]struct{}
+	exact   compactDomainSet
+	suffix  compactDomainSet
+	subOnly compactDomainSet
 	regexes []*regexp.Regexp
 	count   int
 }
@@ -131,11 +146,20 @@ func (m *DomainGroupMatcher) addExact(d string) {
 	if norm == "" {
 		return
 	}
-	if m.exact == nil {
-		m.exact = make(map[string]struct{})
+	if m.exact.addNormalizedString(norm) {
+		m.count++
 	}
-	m.exact[norm] = struct{}{}
-	m.count++
+}
+
+func (m *DomainGroupMatcher) addExactBytes(b []byte) {
+	var buf [256]byte
+	norm := normalizeDomainBytes(b, &buf)
+	if len(norm) == 0 {
+		return
+	}
+	if m.exact.addNormalizedBytes(norm) {
+		m.count++
+	}
 }
 
 func (m *DomainGroupMatcher) addSuffix(d string) {
@@ -148,18 +172,35 @@ func (m *DomainGroupMatcher) addSuffix(d string) {
 		if trimmed == "" {
 			return
 		}
-		if m.subOnly == nil {
-			m.subOnly = make(map[string]struct{})
+		if m.subOnly.addNormalizedString(trimmed) {
+			m.count++
 		}
-		m.subOnly[trimmed] = struct{}{}
-		m.count++
 		return
 	}
-	if m.suffix == nil {
-		m.suffix = make(map[string]struct{})
+	if m.suffix.addNormalizedString(norm) {
+		m.count++
 	}
-	m.suffix[norm] = struct{}{}
-	m.count++
+}
+
+func (m *DomainGroupMatcher) addSuffixBytes(b []byte) {
+	var buf [256]byte
+	norm := normalizeDomainBytes(b, &buf)
+	if len(norm) == 0 {
+		return
+	}
+	if norm[0] == '.' {
+		trimmed := norm[1:]
+		if len(trimmed) == 0 {
+			return
+		}
+		if m.subOnly.addNormalizedBytes(trimmed) {
+			m.count++
+		}
+		return
+	}
+	if m.suffix.addNormalizedBytes(norm) {
+		m.count++
+	}
 }
 
 func (m *DomainGroupMatcher) addRegex(re *regexp.Regexp) {
@@ -170,15 +211,19 @@ func (m *DomainGroupMatcher) addRegex(re *regexp.Regexp) {
 	m.count++
 }
 
+func (m *DomainGroupMatcher) seal() {
+	m.exact.seal()
+	m.suffix.seal()
+	m.subOnly.seal()
+}
+
 func (m *DomainGroupMatcher) Match(query *DnsQuery) bool {
 	name := normalizeDomainForMatch(query.Name)
-	if len(m.exact) > 0 {
-		if _, ok := m.exact[name]; ok {
-			return true
-		}
+	if m.exact.len() > 0 && m.exact.contains(name) {
+		return true
 	}
-	if len(m.suffix) > 0 {
-		if _, ok := m.suffix[name]; ok {
+	if m.suffix.len() > 0 {
+		if m.suffix.contains(name) {
 			return true
 		}
 		for rem := name; ; {
@@ -187,19 +232,19 @@ func (m *DomainGroupMatcher) Match(query *DnsQuery) bool {
 				break
 			}
 			rem = rem[dot+1:]
-			if _, ok := m.suffix[rem]; ok {
+			if m.suffix.contains(rem) {
 				return true
 			}
 		}
 	}
-	if len(m.subOnly) > 0 {
+	if m.subOnly.len() > 0 {
 		for rem := name; ; {
 			dot := strings.IndexByte(rem, '.')
 			if dot < 0 {
 				break
 			}
 			rem = rem[dot+1:]
-			if _, ok := m.subOnly[rem]; ok {
+			if m.subOnly.contains(rem) {
 				return true
 			}
 		}
@@ -363,6 +408,13 @@ func parseCIDR(s string) (*net.IPNet, error) {
 // If a resolver is provided, geosite tags (e.g. "geosite:cn") are expanded into
 // individual domain matchers, all grouped into a single OR group.
 func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, error) {
+	return BuildMatchersWithStream(rule, resolver, nil)
+}
+
+// BuildMatchersWithStream behaves like BuildMatchers but prefers streamResolver
+// when non-nil so large geosite tags populate compactDomainSet directly without
+// allocating intermediate []string slices.
+func BuildMatchersWithStream(rule *DnsRule, resolver GeositeResolver, streamResolver GeositeStreamResolver) ([]RuleMatcher, error) {
 	// Collect matchers by field group. Each group uses OR logic internally.
 	var domainGroup DomainGroupMatcher
 	var singleDomain *DomainRule
@@ -380,24 +432,46 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 		domainGroup.addExact(dom)
 	}
 
+	expandGeositeTag := func(tag string) {
+		if streamResolver != nil {
+			handled := streamResolver(tag, func(kind GeositeEntryKind, value []byte) {
+				switch kind {
+				case GeositeEntryExact:
+					domainGroup.addExactBytes(value)
+				case GeositeEntrySuffix:
+					domainGroup.addSuffixBytes(value)
+				case GeositeEntryRegex:
+					if re, err := regexp.Compile(string(value)); err == nil {
+						domainGroup.addRegex(re)
+					}
+				}
+			})
+			if handled {
+				return
+			}
+		}
+		if resolver == nil {
+			return
+		}
+		doms, suffs := resolver(tag)
+		if len(doms) > 0 {
+			domainGroup.exact.reserve(domainGroup.exact.len()+len(doms), 16)
+		}
+		if len(suffs) > 0 {
+			domainGroup.suffix.reserve(domainGroup.suffix.len()+len(suffs), 16)
+		}
+		for _, dom := range doms {
+			addGeositeEntry(dom)
+		}
+		for _, suf := range suffs {
+			domainGroup.addSuffix(suf)
+		}
+	}
+
 	// ── Domain group (OR): exact + suffix + regex + geosite expansion ──
 	for _, d := range rule.Domain {
 		if strings.HasPrefix(d, "geosite:") {
-			if resolver != nil {
-				doms, suffs := resolver(strings.TrimPrefix(d, "geosite:"))
-				if len(doms) > 0 && domainGroup.exact == nil {
-					domainGroup.exact = make(map[string]struct{}, len(doms))
-				}
-				if len(suffs) > 0 && domainGroup.suffix == nil {
-					domainGroup.suffix = make(map[string]struct{}, len(suffs))
-				}
-				for _, dom := range doms {
-					addGeositeEntry(dom)
-				}
-				for _, suf := range suffs {
-					domainGroup.addSuffix(suf)
-				}
-			}
+			expandGeositeTag(strings.TrimPrefix(d, "geosite:"))
 			continue
 		}
 		if domainGroup.count == 0 && singleDomain == nil {
@@ -413,29 +487,15 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 
 	for _, d := range rule.DomainSuffix {
 		if strings.HasPrefix(d, "geosite:") {
-			if resolver != nil {
-				if singleDomain != nil {
-					if singleDomain.IsSuffix {
-						domainGroup.addSuffix(singleDomain.Domain)
-					} else {
-						domainGroup.addExact(singleDomain.Domain)
-					}
-					singleDomain = nil
+			if singleDomain != nil {
+				if singleDomain.IsSuffix {
+					domainGroup.addSuffix(singleDomain.Domain)
+				} else {
+					domainGroup.addExact(singleDomain.Domain)
 				}
-				doms, suffs := resolver(strings.TrimPrefix(d, "geosite:"))
-				if len(doms) > 0 && domainGroup.exact == nil {
-					domainGroup.exact = make(map[string]struct{}, len(doms))
-				}
-				if len(suffs) > 0 && domainGroup.suffix == nil {
-					domainGroup.suffix = make(map[string]struct{}, len(suffs))
-				}
-				for _, dom := range doms {
-					addGeositeEntry(dom)
-				}
-				for _, suf := range suffs {
-					domainGroup.addSuffix(suf)
-				}
+				singleDomain = nil
 			}
+			expandGeositeTag(strings.TrimPrefix(d, "geosite:"))
 			continue
 		}
 		if domainGroup.count == 0 && singleDomain == nil {
@@ -515,6 +575,7 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 	if singleDomain != nil {
 		matchers = append(matchers, singleDomain)
 	} else if domainGroup.count > 0 {
+		domainGroup.seal()
 		groupCopy := domainGroup
 		matchers = append(matchers, &groupCopy)
 	}

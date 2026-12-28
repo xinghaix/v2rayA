@@ -50,6 +50,7 @@ func startDnsModuleWithXray(configFiles cmdarg.Arg, srv *xcore.Instance) error {
 	module := dns.NewDnsModule(cfg)
 	module.SetDispatcher(adapter)
 	module.SetGeositeResolver(geositeResolver)
+	module.SetGeositeStreamResolver(geositeStreamResolver)
 
 	if err := module.Start(); err != nil {
 		clearGeositeCache()

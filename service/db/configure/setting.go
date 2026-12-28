@@ -62,6 +62,9 @@ type Setting struct {
 	AutoStartRetryInterval int             `json:"autoStartRetryInterval"`
 	AutoStartRetryBackoff  bool            `json:"autoStartRetryBackoff"`
 	AutoStartMaxDuration   int             `json:"autoStartMaxDuration"`
+
+	// Runtime Go GC memory profile applied to v2rayA and v2raya_core
+	MemoryMode MemoryMode `json:"memoryMode"`
 }
 
 func NewSetting() (setting *Setting) {
@@ -110,6 +113,8 @@ func newSettingDefaults(queryKernelIpForward bool) *Setting {
 		AutoStartRetryInterval: DefaultAutoStartRetryInterval,
 		AutoStartRetryBackoff:  true,
 		AutoStartMaxDuration:   DefaultAutoStartMaxDuration,
+
+		MemoryMode: MemoryModeDefault,
 	}
 }
 

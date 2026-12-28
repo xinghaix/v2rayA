@@ -61,6 +61,7 @@ const loaded: Setting = {
   autoStartRetryInterval: 5,
   autoStartRetryBackoff: true,
   autoStartMaxDuration: 120,
+  memoryMode: "default",
 };
 
 let wrapper: VueWrapper;
@@ -340,5 +341,23 @@ describe("settings list", () => {
     expect(wrapper.find('input[aria-label="Max retries"]').exists()).toBe(
       false,
     );
+  });
+
+  test("shows scenario guidance for memory optimization modes and persists choice", async () => {
+    await mountPage();
+    expect(wrapper.text()).toContain("512 MiB+ RAM");
+
+    await choose("Memory Optimization (GC)", "Balanced (GOGC=50)");
+    expect(wrapper.text()).toContain("256–512 MiB");
+
+    await wrapper.get('button[type="submit"]').trigger("click");
+    await flushPromises();
+    expect(putSetting).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ memoryMode: "balanced" }),
+      { signal: expect.any(AbortSignal) },
+    );
+
+    await choose("Memory Optimization (GC)", "Low Memory (GOGC=25)");
+    expect(wrapper.text()).toContain("under 256 MiB RAM");
   });
 });

@@ -393,6 +393,7 @@ export default {
     transparentProxy: "Transparent Proxy/System Proxy",
     transparentType: "Transparent Proxy/System Proxy Implementation",
     logLevel: "Log Level",
+    memoryMode: "Memory Optimization (GC)",
     autoPinSkipCertVerify:
       "Auto-pin insecure TLS certificates (skip-cert-verify)",
     pacMode: "Traffic Splitting Mode of Rule Port",
@@ -417,6 +418,9 @@ export default {
       info: "Info",
       warn: "Warn",
       error: "Error",
+      memoryDefault: "Default (Performance First)",
+      memoryBalanced: "Balanced (GOGC=50)",
+      memoryLowMemory: "Low Memory (GOGC=25)",
       global: "Do not Split Traffic",
       direct: "Direct",
       pac: "Depend on Rule Port",
@@ -438,6 +442,14 @@ export default {
       tunUnsupported: "not supported on this platform",
     },
     messages: {
+      memoryMode:
+        "Controls Go garbage collection (GOGC) aggressiveness for both v2rayA and v2raya_core. Lower memory modes reclaim heap sooner at the cost of extra GC CPU under sustained high throughput. Takes effect on save and restarts the running core.",
+      memoryModeDefault:
+        "Uses Go's standard GC (GOGC=100, or preserves any custom GOGC environment variable) for lowest CPU usage and peak throughput. Recommended for desktops, servers, and high-bandwidth setups with 512 MiB+ RAM.",
+      memoryModeBalanced:
+        "Sets GOGC=50 to cut Go heap memory by roughly 15%–25% with minimal CPU overhead in daily use. Recommended for Docker containers, NAS devices, and 256–512 MiB VPS or routers.",
+      memoryModeLowMemory:
+        "Sets GOGC=25 to reclaim unused heap aggressively for minimal RAM footprint, at higher GC CPU cost under sustained heavy bandwidth. Recommended for constrained routers or tiny containers with under 256 MiB RAM.",
       autoPinSkipCertVerify:
         "Automatically probes and pins leaf certificate SHA-256 for nodes explicitly marked skip-cert-verify / allowInsecure (for Xray v26+ compatibility) and refreshes rotated certificates in the background.",
       inboundSniffing:

@@ -51,6 +51,9 @@ func SetLogFile(logWay string, logFile string, maxdays int64, disableLogColor bo
 		})
 		params = string(b)
 		Log.SetLogger("console", params)
+		// Keep the recent tail in memory so the web log viewer works when no
+		// log file is configured.
+		Log.SetLogger("memory", "")
 	} else {
 		b, _ := jsoniter.Marshal(map[string]interface{}{
 			"filename": logFile,
@@ -58,10 +61,11 @@ func SetLogFile(logWay string, logFile string, maxdays int64, disableLogColor bo
 		})
 		params := string(b)
 		Log.SetLogger("file", params)
+		// GetLogger reads the file directly when --log-file is set; detach the
+		// memory buffer so we do not hold a duplicate multi-MiB log copy in RAM.
+		_ = Log.DelLogger("memory")
+		ResetMemory()
 	}
-	// Always keep the tail in memory as well: the web log viewer reads it
-	// when there is no log file to read.
-	Log.SetLogger("memory", "")
 }
 func ParseLevel(logLevel string) int {
 	level := 4 // warning

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/v2rayA/v2rayA/conf"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
@@ -26,9 +27,9 @@ var ErrNeedMigration = errors.New("bolt.db exists, migration required")
 
 func sqliteDSN(path string) string {
 	if sqliteDriverName == "sqlite" {
-		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-8000)&_pragma=temp_store(MEMORY)"
+		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-2000)&_pragma=temp_store(MEMORY)"
 	}
-	return path + "?_busy_timeout=5000&_foreign_keys=1&_synchronous=NORMAL&_cache_size=-8000&_temp_store=MEMORY"
+	return path + "?_busy_timeout=5000&_foreign_keys=1&_synchronous=NORMAL&_cache_size=-2000&_temp_store=MEMORY"
 }
 
 func validateSQLiteDriver() error {
@@ -79,12 +80,17 @@ func initDB() {
 	if err != nil {
 		log.Fatal("sql.Open: %v", err)
 	}
+	// Keep at most one idle connection so pure-Go modernc.org/sqlite does not
+	// retain duplicate page caches and emulated C-heap arenas across idle pools,
+	// while leaving MaxOpenConns unbounded for concurrent WAL readers.
+	sqlDB.SetMaxIdleConns(1)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 
 	// Configure PRAGMAs for WAL mode and performance
 	pragmas := []string{
 		"PRAGMA journal_mode=WAL",
 		"PRAGMA synchronous=NORMAL",
-		"PRAGMA cache_size=-8000",
+		"PRAGMA cache_size=-2000",
 		"PRAGMA temp_store=MEMORY",
 	}
 	for _, p := range pragmas {

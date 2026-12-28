@@ -97,3 +97,30 @@ func TestLogWrapperPreservesCallerFileInClosuresAndGoroutines(t *testing.T) {
 	}
 }
 
+func TestMemoryWriterGrowsLazilyAndFileModeDetachesMemory(t *testing.T) {
+	w := &memoryWriter{max: memoryLogCapacity}
+	_ = w.WriteMsg(newMsg("first-line"))
+	if got := cap(w.backing); got > memoryLogInitialCapacity {
+		t.Fatalf("first write allocated %d bytes (> initial %d)", got, memoryLogInitialCapacity)
+	}
+
+	// File mode must detach the memory adapter and drop any buffered memory tail.
+	t.Cleanup(func() {
+		InitLog("console", "", "info", 1, true, false)
+	})
+	logFile := t.TempDir() + "/test.log"
+	InitLog("file", logFile, "info", 1, true, false)
+	Info("file-only-entry")
+	Log.Flush()
+
+	if data, _ := ReadMemory(0); len(data) != 0 {
+		t.Fatalf("expected empty memory buffer in file log mode, got %d bytes: %q", len(data), string(data))
+	}
+	memory.mu.Lock()
+	backingCap := cap(memory.backing)
+	memory.mu.Unlock()
+	if backingCap != 0 {
+		t.Fatalf("expected 0-cap memory backing in file mode, got %d", backingCap)
+	}
+}
+

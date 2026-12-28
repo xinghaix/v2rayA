@@ -33,7 +33,8 @@ type DnsModule struct {
 	metrics             *DnsMetrics     // 指标收集器（新增）
 	diagnostics         *Diagnostics    // 诊断模块（新增）
 	dispatcher          RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
-	geositeResolver     GeositeResolver // geosite 标签解析器（Start 前设置，避免重复编译规则）
+	geositeResolver       GeositeResolver       // geosite 标签解析器（Start 前设置，避免重复编译规则）
+	geositeStreamResolver GeositeStreamResolver // 流式 geosite 标签解析器（避免中间切片与 protobuf 对象分配）
 	mu                  sync.RWMutex
 	ctx                 context.Context
 	cancel              context.CancelFunc
@@ -274,7 +275,7 @@ func (m *DnsModule) Start() error {
 	defaultUpstreams, defaultPolicy := selectDefaultUpstreams(m.config)
 
 	// Create the Router.
-	router, err := NewRouterWithDefaults(rules, m.config.Upstreams, defaultUpstreams, defaultPolicy, m.geositeResolver)
+	router, err := NewRouterWithStreamDefaults(rules, m.config.Upstreams, defaultUpstreams, defaultPolicy, m.geositeResolver, m.geositeStreamResolver)
 	if err != nil {
 		m.cancel()
 		return fmt.Errorf("dns module: failed to create router: %w", err)
@@ -778,6 +779,14 @@ func (m *DnsModule) SetGeositeResolver(r GeositeResolver) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.geositeResolver = r
+}
+
+// SetGeositeStreamResolver sets the streaming geosite resolver used when
+// compiling rules so large tags populate compactDomainSet directly.
+func (m *DnsModule) SetGeositeStreamResolver(r GeositeStreamResolver) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.geositeStreamResolver = r
 }
 
 func (m *DnsModule) getComponents() (*Router, *UpstreamManager) {

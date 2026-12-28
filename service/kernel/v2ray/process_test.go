@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/v2rayA/v2rayA/db/configure"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
@@ -77,6 +78,42 @@ func TestClassifyCoreLogLevel(t *testing.T) {
 	}
 	if !strings.Contains(out, "[E]") || !strings.Contains(out, "handshake failed") {
 		t.Fatalf("expected core [Error] at warn level:\n%s", out)
+	}
+}
+
+func TestBuildCoreEnvMemoryMode(t *testing.T) {
+	base := []string{"PATH=/usr/bin", "GOGC=80", "XRAY_LOCATION_ASSET=/old"}
+	find := func(env []string, prefix string) (vals []string) {
+		for _, e := range env {
+			if strings.HasPrefix(e, prefix) {
+				vals = append(vals, e)
+			}
+		}
+		return vals
+	}
+
+	// Default mode preserves user-supplied GOGC=80.
+	defEnv := buildCoreEnv(base, "/etc/v2raya", configure.MemoryModeDefault, 4096, true)
+	if got := find(defEnv, "GOGC="); len(got) != 1 || got[0] != "GOGC=80" {
+		t.Fatalf("default mode GOGC = %v, want [GOGC=80]", got)
+	}
+	if got := find(defEnv, "XRAY_LOCATION_ASSET="); len(got) != 1 || got[0] != "XRAY_LOCATION_ASSET=/etc/v2raya" {
+		t.Fatalf("XRAY_LOCATION_ASSET = %v", got)
+	}
+
+	// Balanced mode overrides inherited GOGC with GOGC=50.
+	balEnv := buildCoreEnv(base, "/etc/v2raya", configure.MemoryModeBalanced, 4096, true)
+	if got := find(balEnv, "GOGC="); len(got) != 1 || got[0] != "GOGC=50" {
+		t.Fatalf("balanced mode GOGC = %v, want [GOGC=50]", got)
+	}
+
+	// Low-memory mode overrides inherited GOGC with GOGC=25.
+	lowEnv := buildCoreEnv(base, "/etc/v2raya", configure.MemoryModeLowMemory, 1024, true)
+	if got := find(lowEnv, "GOGC="); len(got) != 1 || got[0] != "GOGC=25" {
+		t.Fatalf("low_memory mode GOGC = %v, want [GOGC=25]", got)
+	}
+	if got := find(lowEnv, "V2RAY_CONF_GEOLOADER="); len(got) != 1 || got[0] != "V2RAY_CONF_GEOLOADER=memconservative" {
+		t.Fatalf("low-RAM geoloader env = %v", got)
 	}
 }
 

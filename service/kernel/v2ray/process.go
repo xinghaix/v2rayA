@@ -138,7 +138,7 @@ func NewProcess(tmpl *Template,
 			}
 		}
 	})
-	proc, err := StartCoreProcessWithWriter(pCtx, writer)
+	proc, err := startCoreProcessWithWriterAndMemoryMode(pCtx, writer, configure.ResolveMemoryMode(tmpl.Setting))
 	if err != nil {
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
@@ -397,7 +397,39 @@ func StartCoreProcess(ctx context.Context) (*os.Process, error) {
 	return StartCoreProcessWithWriter(ctx, logWriter)
 }
 
+func buildCoreEnv(baseEnv []string, assetDir string, memMode configure.MemoryMode, availMemMiB uint64, hasMemInfo bool) []string {
+	gcPercent, overrideGC := configure.MemoryModeGCPercent(memMode)
+	env := make([]string, 0, len(baseEnv)+5)
+	for _, e := range baseEnv {
+		// Skip existing V2RAY_LOCATION_ASSET, XRAY_LOCATION_ASSET, V2RAY_CONF_GEOLOADER,
+		// and strip inherited GOGC only when an explicit non-default memoryMode overrides it.
+		if strings.HasPrefix(e, "V2RAY_LOCATION_ASSET=") ||
+			strings.HasPrefix(e, "XRAY_LOCATION_ASSET=") ||
+			strings.HasPrefix(e, "V2RAY_CONF_GEOLOADER=") ||
+			(overrideGC && strings.HasPrefix(e, "GOGC=")) {
+			continue
+		}
+		env = append(env, e)
+	}
+
+	// Add asset directory to environment based on core type.
+	// v2raya_core is based on xray-core and uses XRAY_LOCATION_ASSET.
+	env = append(env, "XRAY_LOCATION_ASSET="+assetDir)
+
+	if overrideGC {
+		env = append(env, fmt.Sprintf("GOGC=%d", gcPercent))
+	}
+	if hasMemInfo && availMemMiB < 2048 {
+		env = append(env, "V2RAY_CONF_GEOLOADER=memconservative")
+	}
+	return env
+}
+
 func StartCoreProcessWithWriter(ctx context.Context, w io.Writer) (*os.Process, error) {
+	return startCoreProcessWithWriterAndMemoryMode(ctx, w, configure.ResolveMemoryMode(configure.GetSettingNotNil()))
+}
+
+func startCoreProcessWithWriterAndMemoryMode(ctx context.Context, w io.Writer, memMode configure.MemoryMode) (*os.Process, error) {
 	v2rayBinPath, err := where.GetV2rayBinPath()
 	if err != nil {
 		return nil, err
@@ -419,32 +451,22 @@ func StartCoreProcessWithWriter(ctx context.Context, w io.Writer) (*os.Process, 
 	asset.EnsureCoreAssets(assetDir)
 	log.Info("Asset directory for %s: %v", "v2raya_core", assetDir)
 
-	// Prepare environment variables, filtering out duplicates
-	env := make([]string, 0, len(os.Environ())+4)
-	for _, e := range os.Environ() {
-		// Skip existing V2RAY_LOCATION_ASSET, XRAY_LOCATION_ASSET, V2RAY_CONF_GEOLOADER
-		if strings.HasPrefix(e, "V2RAY_LOCATION_ASSET=") ||
-			strings.HasPrefix(e, "XRAY_LOCATION_ASSET=") ||
-			strings.HasPrefix(e, "V2RAY_CONF_GEOLOADER=") {
-			continue
-		}
-		env = append(env, e)
-	}
-
-	// Add asset directory to environment based on core type.
-	// v2raya_core is based on xray-core and uses XRAY_LOCATION_ASSET.
-	env = append(env, "XRAY_LOCATION_ASSET="+assetDir)
-
-	// Check memory and set geoloader mode
+	var availMemMiB uint64
+	hasMemInfo := false
 	memstat, err := mem.VirtualMemory()
 	if err != nil {
 		log.Warn("cannot get memory info: %v", err)
 	} else {
-		if memMiB := memstat.Available / 1024 / 1024; memMiB < 2048 {
-			env = append(env, "V2RAY_CONF_GEOLOADER=memconservative")
-			log.Info("low memory: %vMiB, set V2RAY_CONF_GEOLOADER=memconservative", memMiB)
+		availMemMiB = memstat.Available / 1024 / 1024
+		hasMemInfo = true
+		if availMemMiB < 2048 {
+			log.Info("low memory: %vMiB, set V2RAY_CONF_GEOLOADER=memconservative", availMemMiB)
 		}
 	}
+	if gcPercent, overrideGC := configure.MemoryModeGCPercent(memMode); overrideGC {
+		log.Info("Applying memoryMode=%s (GOGC=%d) to v2raya_core", memMode, gcPercent)
+	}
+	env := buildCoreEnv(os.Environ(), assetDir, memMode, availMemMiB, hasMemInfo)
 
 	log.Debug(strings.Join(arguments, " "))
 	proc, err := RunWithLogWriter(ctx, v2rayBinPath, arguments, dir, env, w)

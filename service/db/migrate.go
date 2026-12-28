@@ -223,7 +223,7 @@ func createSQLiteDB(dbPath string) (*sql.DB, error) {
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA busy_timeout=5000",
 		"PRAGMA foreign_keys=ON",
-		"PRAGMA cache_size=-8000",
+		"PRAGMA cache_size=-2000",
 	}
 	for _, p := range pragmas {
 		if _, err := db.Exec(p); err != nil {

@@ -20,7 +20,10 @@ type memoryWriter struct {
 	base    int64 // absolute offset of buf[0] in the stream of everything written
 }
 
-const memoryLogCapacity = 4 << 20 // 4 MiB, tens of thousands of lines
+const (
+	memoryLogCapacity        = 4 << 20  // 4 MiB, tens of thousands of lines
+	memoryLogInitialCapacity = 64 << 10 // grow lazily from 64 KiB until needed
+)
 
 var memory = &memoryWriter{max: memoryLogCapacity}
 
@@ -33,6 +36,15 @@ func (w *memoryWriter) Destroy()                       {}
 func (w *memoryWriter) Flush()                         {}
 func (w *memoryWriter) SetFormatter(logs.LogFormatter) {}
 
+// ResetMemory drops the in-memory log tail and releases its backing slice.
+func ResetMemory() {
+	memory.mu.Lock()
+	memory.backing = nil
+	memory.buf = nil
+	memory.base = 0
+	memory.mu.Unlock()
+}
+
 // WriteMsg renders the line the way the file adapter does, so the viewer
 // sees the same text whichever source it reads.
 func (w *memoryWriter) WriteMsg(lm *logs.LogMsg) error {
@@ -42,11 +54,19 @@ func (w *memoryWriter) WriteMsg(lm *logs.LogMsg) error {
 	defer w.mu.Unlock()
 	if cap(w.buf)-len(w.buf) < needed {
 		slack := max(w.max/4, 4096)
-		targetCap := max(w.max+slack, len(w.buf)+needed)
-		if cap(w.backing) >= targetCap && cap(w.backing) <= 2*(w.max+slack) {
+		fullCap := max(w.max+slack, len(w.buf)+needed)
+		if cap(w.backing) >= fullCap && cap(w.backing) <= 2*fullCap {
 			n := copy(w.backing, w.buf)
 			w.buf = w.backing[:n]
 		} else {
+			req := len(w.buf) + needed
+			targetCap := max(cap(w.buf)*2, min(memoryLogInitialCapacity, fullCap))
+			if targetCap < req {
+				targetCap = req
+			}
+			if targetCap > fullCap {
+				targetCap = fullCap
+			}
 			nb := make([]byte, len(w.buf), targetCap)
 			copy(nb, w.buf)
 			w.backing = nb[:cap(nb)]

@@ -75,9 +75,10 @@ type Router struct {
 	upstreamProxyTag map[string]string // Upstream ID → proxy tag mapping.
 	defaultUpstream  string            // Primary default upstream ID used when no rule matches.
 	defaultUpstreams []string          // Ordered default upstream IDs used when no rule matches.
-	defaultPolicy    string            // Policy for defaultUpstreams: single / fallback / parallel.
-	geositeResolver  GeositeResolver   // Resolves geosite tags (set externally).
-	mu               sync.RWMutex
+	defaultPolicy         string                // Policy for defaultUpstreams: single / fallback / parallel.
+	geositeResolver       GeositeResolver       // Resolves geosite tags (set externally).
+	geositeStreamResolver GeositeStreamResolver // Optional streaming geosite resolver.
+	mu                    sync.RWMutex
 }
 
 // NewRouter creates a new Router with the given rules and default upstream.
@@ -93,20 +94,27 @@ func NewRouterWithResolver(rules []*DnsRule, upstreams []UpstreamConfig, default
 
 // NewRouterWithDefaults creates a new Router with ordered default upstreams and policy.
 func NewRouterWithDefaults(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstreams []string, defaultPolicy string, resolver GeositeResolver) (*Router, error) {
+	return NewRouterWithStreamDefaults(rules, upstreams, defaultUpstreams, defaultPolicy, resolver, nil)
+}
+
+// NewRouterWithStreamDefaults creates a new Router preferring streamResolver
+// over slice-based GeositeResolver when compiling geosite rules.
+func NewRouterWithStreamDefaults(rules []*DnsRule, upstreams []UpstreamConfig, defaultUpstreams []string, defaultPolicy string, resolver GeositeResolver, streamResolver GeositeStreamResolver) (*Router, error) {
 	normDefaults := normalizeUpstreamIDs("", defaultUpstreams)
 	primaryDefault := ""
 	if len(normDefaults) > 0 {
 		primaryDefault = normDefaults[0]
 	}
 	r := &Router{
-		rules:            make([]*DnsRule, 0),
-		matchers:         make([][]RuleMatcher, 0),
-		upstreamMap:      make(map[string]string),
-		upstreamProxyTag: make(map[string]string),
-		defaultUpstream:  primaryDefault,
-		defaultUpstreams: normDefaults,
-		defaultPolicy:    normalizeRoutePolicy(defaultPolicy, len(normDefaults)),
-		geositeResolver:  resolver,
+		rules:                 make([]*DnsRule, 0),
+		matchers:              make([][]RuleMatcher, 0),
+		upstreamMap:           make(map[string]string),
+		upstreamProxyTag:      make(map[string]string),
+		defaultUpstream:       primaryDefault,
+		defaultUpstreams:      normDefaults,
+		defaultPolicy:         normalizeRoutePolicy(defaultPolicy, len(normDefaults)),
+		geositeResolver:       resolver,
+		geositeStreamResolver: streamResolver,
 	}
 
 	// Build upstream address and proxy tag mapping.
@@ -168,7 +176,7 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 
 	for i, rule := range rules {
 		// Validate and build matchers, passing the geosite resolver.
-		matchers, err := BuildMatchers(rule, r.geositeResolver)
+		matchers, err := BuildMatchersWithStream(rule, r.geositeResolver, r.geositeStreamResolver)
 		if err != nil {
 			return fmt.Errorf("rule %d (id=%q): %w", i, rule.ID, err)
 		}
@@ -245,6 +253,13 @@ func (r *Router) SetGeositeResolver(resolver GeositeResolver) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.geositeResolver = resolver
+}
+
+// SetGeositeStreamResolver sets the streaming geosite tag resolver function.
+func (r *Router) SetGeositeStreamResolver(resolver GeositeStreamResolver) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.geositeStreamResolver = resolver
 }
 
 // Reload reloads the router configuration from a DnsModuleConfig.

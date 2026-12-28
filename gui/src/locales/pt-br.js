@@ -399,6 +399,7 @@ export default {
     transparentProxy: "Proxy transparente/Proxy do sistema",
     transparentType: "Implementação do proxy transparente/proxy do sistema",
     logLevel: "Nível de registro",
+    memoryMode: "Otimização de memória (GC)",
     autoPinSkipCertVerify:
       "Fixar automaticamente certificados TLS inseguros (skip-cert-verify)",
     pacMode: "Modo de divisão de tráfego da porta de regras",
@@ -423,6 +424,9 @@ export default {
       info: "Info",
       warn: "Aviso",
       error: "Erro",
+      memoryDefault: "Padrão (Desempenho primeiro)",
+      memoryBalanced: "Equilibrado (GOGC=50)",
+      memoryLowMemory: "Pouca memória (GOGC=25)",
       global: "Não dividir o tráfego",
       direct: "Direto",
       pac: "Depende da porta de regras",
@@ -447,6 +451,14 @@ export default {
       tunUnsupported: "não suportado nesta plataforma",
     },
     messages: {
+      memoryMode:
+        "Controla a agressividade do coletor de lixo do Go (GOGC) para o v2rayA e o v2raya_core. Modos de menor memória liberam heap mais cedo ao custo de CPU extra de GC sob alto tráfego contínuo. Entra em vigor ao salvar e reinicia o núcleo em execução.",
+      memoryModeDefault:
+        "Usa o GC padrão do Go (GOGC=100, ou preserva qualquer variável de ambiente GOGC personalizada) para menor uso de CPU e máxima taxa de transferência. Recomendado para desktops, servidores e conexões rápidas com 512 MiB+ de RAM.",
+      memoryModeBalanced:
+        "Define GOGC=50 para reduzir a memória de heap do Go em cerca de 15%–25% com impacto mínimo de CPU no uso diário. Recomendado para contêineres Docker, NAS e VPS ou roteadores com 256–512 MiB de RAM.",
+      memoryModeLowMemory:
+        "Define GOGC=25 para liberar heap ocioso de forma agressiva com consumo mínimo de RAM, ao custo de mais CPU de GC sob largura de banda elevada contínua. Recomendado para roteadores limitados ou contêineres com menos de 256 MiB de RAM.",
       autoPinSkipCertVerify:
         "Consulta e fixa automaticamente o SHA-256 do certificado folha para nós marcados com skip-cert-verify / allowInsecure (compatibilidade Xray v26+) e atualiza em segundo plano quando o certificado muda.",
       inboundSniffing:

@@ -51,6 +51,7 @@ export const defaultForm = () => ({
   autoStartRetryInterval: 5,
   autoStartRetryBackoff: true,
   autoStartMaxDuration: 120,
+  memoryMode: "default",
 });
 export type SettingForm = ReturnType<typeof defaultForm>;
 

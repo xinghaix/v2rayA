@@ -197,6 +197,7 @@ export type Setting = Record<string, unknown> & {
   subscriptionUserAgent?: string;
   subscriptionAutoRetryUA?: boolean;
   autoPinSkipCertVerify?: boolean;
+  memoryMode?: string;
 };
 
 /** GET /setting */

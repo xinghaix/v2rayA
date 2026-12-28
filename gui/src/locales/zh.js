@@ -383,6 +383,7 @@ export default {
     transparentProxy: "透明代理/系统代理",
     transparentType: "透明代理/系统代理实现方式",
     logLevel: "日志等级",
+    memoryMode: "内存优化模式（GC）",
     autoPinSkipCertVerify: "自动固定不安全证书指纹（skip-cert-verify）",
     pacMode: "规则端口的分流模式",
     mux: "多路复用",
@@ -405,6 +406,9 @@ export default {
       info: "信息",
       warn: "警告",
       error: "错误",
+      memoryDefault: "默认（性能优先）",
+      memoryBalanced: "均衡模式（GOGC=50）",
+      memoryLowMemory: "低内存模式（GOGC=25）",
       global: "不进行分流",
       direct: "直连模式",
       pac: "跟随规则端口",
@@ -426,6 +430,14 @@ export default {
       tunUnsupported: "此平台不支持",
     },
     messages: {
+      memoryMode:
+        "控制 v2rayA 与 v2raya_core 的 Go 垃圾回收（GOGC）策略。更低内存模式会更频繁回收空闲堆以降低常驻占用，但在持续高带宽下会增加少量 CPU 开销；保存后立即生效并重启运行中的核心。",
+      memoryModeDefault:
+        "采用 Go 标准 GC（GOGC=100；若环境变量已自定义 GOGC 则保持原值），CPU 占用最低、大带宽吞吐最佳。建议内存 ≥ 512 MiB 的桌面端、服务器或高速宽带场景使用。",
+      memoryModeBalanced:
+        "设置 GOGC=50，可在日常使用几乎无感 CPU 增耗的前提下降低约 15%–25% 的 Go 堆内存。建议 Docker 容器、NAS 及 256–512 MiB 内存的 VPS 或路由器使用。",
+      memoryModeLowMemory:
+        "设置 GOGC=25，更激进地回收空闲堆以压低常驻内存，但在持续大带宽下载时 GC CPU 开销会明显偏高。建议内存 < 256 MiB 的软路由或极小容器使用。",
       autoPinSkipCertVerify:
         "对订阅或链接中显式标记 skip-cert-verify / allowInsecure 的节点，自动探测并固定服务端证书 SHA256（兼容 Xray v26+），并在证书轮换时后台自动刷新。",
       inboundSniffing: "嗅探入站域名，如不开启，可能导致部分域名分流错误",

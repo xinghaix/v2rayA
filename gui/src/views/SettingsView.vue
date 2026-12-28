@@ -150,6 +150,21 @@ const logLevels = computed(() =>
     title: t(`setting.options.${v}`),
   })),
 );
+const memoryModes = computed(() => [
+  { value: "default", title: t("setting.options.memoryDefault") },
+  { value: "balanced", title: t("setting.options.memoryBalanced") },
+  { value: "low_memory", title: t("setting.options.memoryLowMemory") },
+]);
+const memoryModeAdvice = computed(() => {
+  switch (form.memoryMode) {
+    case "balanced":
+      return t("setting.messages.memoryModeBalanced");
+    case "low_memory":
+      return t("setting.messages.memoryModeLowMemory");
+    default:
+      return t("setting.messages.memoryModeDefault");
+  }
+});
 const sniffing = computed(() => [
   { value: "disable", title: t("setting.options.off") },
   { value: "http,tls", title: "HTTP + TLS" },
@@ -439,6 +454,15 @@ defineExpose({ sync: () => settings.load() });
           :title="t('setting.logLevel')"
           :items="logLevels"
         />
+        <SettingChoice
+          v-model="form.memoryMode"
+          :title="t('setting.memoryMode')"
+          :hint="t('setting.messages.memoryMode')"
+          :items="memoryModes"
+        />
+        <p class="px-4 pb-2 md3-body-medium text-on-surface-variant">
+          {{ memoryModeAdvice }}
+        </p>
         <SettingRow
           :title="t('setting.autoPinSkipCertVerify')"
           :hint="t('setting.messages.autoPinSkipCertVerify')"

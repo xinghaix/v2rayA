@@ -15,9 +15,14 @@ type (
 	InboundSniffing         string
 	DnsMode                 string
 	AutoStartPolicy         string
+	MemoryMode              string
 )
 
 const (
+	MemoryModeDefault   = MemoryMode("default")
+	MemoryModeBalanced  = MemoryMode("balanced")
+	MemoryModeLowMemory = MemoryMode("low_memory")
+
 	TransparentClose      = TransparentMode("close")
 	TransparentProxy      = TransparentMode("proxy") // proxy all traffic
 	TransparentWhitelist  = TransparentMode("whitelist")

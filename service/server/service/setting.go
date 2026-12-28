@@ -25,6 +25,13 @@ func GetSetting() *configure.Setting {
 	return s
 }
 
+// ApplyServiceMemoryMode applies mode's Go GC target to the v2rayA service
+// process itself (balanced=50, low_memory=25, default=startup GOGC).
+func ApplyServiceMemoryMode(mode configure.MemoryMode) int {
+	gcPercent, override := configure.MemoryModeGCPercent(mode)
+	return common.ApplyGCPercent(gcPercent, override)
+}
+
 func UpdateSetting(setting *configure.Setting) (err error) {
 	if err := ValidateNodeProbe(setting.NodeProbeMode, setting.NodeProbeURL); err != nil {
 		return err
@@ -34,6 +41,12 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 	}
 	if err := configure.ValidateSubscriptionUserAgent(setting.SubscriptionUserAgent); err != nil {
 		return err
+	}
+	if err := configure.ValidateMemoryMode(setting.MemoryMode); err != nil {
+		return err
+	}
+	if setting.MemoryMode == "" {
+		setting.MemoryMode = configure.MemoryModeDefault
 	}
 	if setting.LogLevel == "" {
 		setting.LogLevel = conf.GetEnvironmentConfig().LogLevel
@@ -60,6 +73,7 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 		prevAutoStartUserModified = configure.GetAutoStartUserModified()
 		return func() error {
 			log.SetLogLevel(previous.LogLevel)
+			ApplyServiceMemoryMode(configure.ResolveMemoryMode(previous))
 			if ipForwardChanged {
 				if e := ipforward.WriteIpForward(previousIpForward); e != nil {
 					sideEffectsRestored = false
@@ -84,6 +98,7 @@ func UpdateSetting(setting *configure.Setting) (err error) {
 			}
 		}
 		log.SetLogLevel(setting.LogLevel)
+		ApplyServiceMemoryMode(configure.ResolveMemoryMode(setting))
 		return nil
 	})
 	if err != nil {

@@ -44,6 +44,7 @@ type Template struct {
 	ApiCloses         []func()                           `json:"-"`
 	ApiPort           int                                `json:"-"`
 	Setting           *configure.Setting                 `json:"-"`
+	ReqMeta           *ReqMeta                           `json:"-"`
 	serverInfoMap     map[string]*serverInfo             `json:"-"` // outbound tag -> server info
 	certPinsLoaded    bool                               `json:"-"`
 	certPins          map[string]configure.CertPinRecord `json:"-"`
@@ -210,7 +211,12 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 
 	// add spare tire outbound routing. Fix: https://github.com/v2rayA/v2rayA/issues/447
 	if defaultOutbound := t.defaultProxyOutboundName(); defaultOutbound != "" {
-		t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{Type: "field", Port: "0-65535", OutboundTag: defaultOutbound})
+		t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
+			Type:        "field",
+			RuleTag:     "default:catch-all",
+			Port:        "0-65535",
+			OutboundTag: defaultOutbound,
+		})
 	}
 
 	// Set group routing. This should be put in the end of routing setters.
@@ -223,6 +229,9 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 
 	//set inbound listening address and routing
 	t.setDualStack()
+
+	// Finalize unique RuleTags and immutable chain-enrichment metadata for request inspection.
+	t.buildReqMeta()
 
 	//check if there are any duplicated tags
 	if err = t.checkDuplicatedTags(); err != nil {

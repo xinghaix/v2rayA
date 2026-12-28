@@ -87,12 +87,14 @@ import (
 	//   - command: v2ray-compatible observatory gRPC service (native v2ray service name)
 	//   - hint/conf: JSON config loader that supports multiObservatory field
 	//     (replaces github.com/xtls/xray-core/main/json)
+	//   - hint/app/reqlog: bounded default-off request and proxy-chain inspector
 	//   - hint/proxy/anytls: native anytls outbound protocol handler
 	//   - hint/proxy/juicity: native juicity outbound protocol handler
 	//   - hint/proxy/tuic: native tuic outbound protocol handler
 	//   - hint/proxy/tunmips: in-core TUN inbound (tun-mips)
 	_ "github.com/v2rayA/v2raya-core/hint/app/observatory/command"
 	_ "github.com/v2rayA/v2raya-core/hint/app/observatory/multiobservatory"
+	_ "github.com/v2rayA/v2raya-core/hint/app/reqlog"
 	_ "github.com/v2rayA/v2raya-core/hint/conf"
 	_ "github.com/v2rayA/v2raya-core/hint/proxy/anytls"
 	_ "github.com/v2rayA/v2raya-core/hint/proxy/juicity"

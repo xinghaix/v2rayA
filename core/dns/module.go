@@ -15,31 +15,61 @@ import (
 	"github.com/miekg/dns"
 )
 
+// QueryTrace carries a single completed DNS lookup for optional observers
+// such as the bounded request inspector.
+type QueryTrace struct {
+	Timestamp  time.Time
+	ClientAddr string
+	Domain     string
+	QType      string
+	RCode      string
+	RuleID     string
+	Policy     string
+	Upstream   string
+	ProxyTag   string
+	Cached     bool
+	Skipped    []string
+	Answers    []string
+	RTT        time.Duration
+	Error      string
+}
+
+// QueryObserver receives completed DNS query traces when active.
+type QueryObserver interface {
+	ShouldObserveDNS() bool
+	RecordDNS(QueryTrace)
+}
+
+type queryObserverBox struct {
+	obs QueryObserver
+}
+
 // DnsModule is the top-level lifecycle manager for the DNS module.
 // It coordinates the listener, router, upstream manager, cache, and statistics.
 type DnsModule struct {
-	config              *DnsModuleConfig
-	listener            *DnsListener
-	handler             *DnsHandler
-	router              *Router
-	upstreamMgr         *UpstreamManager
-	cache               *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
-	stats               DnsStats
-	statTotalQueries    atomic.Int64
-	statRejectedQueries atomic.Int64
-	statBypassedQueries atomic.Int64
-	statCacheHits       atomic.Int64
-	statCacheMisses     atomic.Int64
-	metrics             *DnsMetrics     // 指标收集器（新增）
-	diagnostics         *Diagnostics    // 诊断模块（新增）
-	dispatcher          RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
+	config                *DnsModuleConfig
+	listener              *DnsListener
+	handler               *DnsHandler
+	router                *Router
+	upstreamMgr           *UpstreamManager
+	cache                 *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
+	stats                 DnsStats
+	statTotalQueries      atomic.Int64
+	statRejectedQueries   atomic.Int64
+	statBypassedQueries   atomic.Int64
+	statCacheHits         atomic.Int64
+	statCacheMisses       atomic.Int64
+	metrics               *DnsMetrics     // 指标收集器（新增）
+	diagnostics           *Diagnostics    // 诊断模块（新增）
+	dispatcher            RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
 	geositeResolver       GeositeResolver       // geosite 标签解析器（Start 前设置，避免重复编译规则）
 	geositeStreamResolver GeositeStreamResolver // 流式 geosite 标签解析器（避免中间切片与 protobuf 对象分配）
-	mu                  sync.RWMutex
-	ctx                 context.Context
-	cancel              context.CancelFunc
-	wg                  sync.WaitGroup
-	healthy             bool
+	queryObserver         atomic.Pointer[queryObserverBox]
+	mu                    sync.RWMutex
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	wg                    sync.WaitGroup
+	healthy               bool
 }
 
 // NewDnsModule creates a new DnsModule with the given configuration.
@@ -834,4 +864,32 @@ func (m *DnsModule) GetDiagnostics() *Diagnostics {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.diagnostics
+}
+
+// SetQueryObserver registers or clears an optional DNS query observer.
+// Safe to call concurrently at any point in the module lifecycle.
+func (m *DnsModule) SetQueryObserver(obs QueryObserver) {
+	if obs == nil {
+		m.queryObserver.Store(nil)
+		return
+	}
+	m.queryObserver.Store(&queryObserverBox{obs: obs})
+}
+
+func (m *DnsModule) observingDNS() bool {
+	if m == nil {
+		return false
+	}
+	box := m.queryObserver.Load()
+	return box != nil && box.obs != nil && box.obs.ShouldObserveDNS()
+}
+
+func (m *DnsModule) emitQueryTrace(tr QueryTrace) {
+	if m == nil {
+		return
+	}
+	box := m.queryObserver.Load()
+	if box != nil && box.obs != nil && box.obs.ShouldObserveDNS() {
+		box.obs.RecordDNS(tr)
+	}
 }

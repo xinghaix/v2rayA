@@ -19,6 +19,10 @@ import type {
   LanNeighborsResponse,
   OutboundsResponse,
   Ports,
+  RequestCloseResponse,
+  RequestConfigPatch,
+  RequestConfigResponse,
+  RequestsResponse,
   Setting,
   SettingResponse,
   SubscriptionSnapshotMeta,
@@ -375,3 +379,48 @@ export const getLogger = async (params: { skip: number }): Promise<string> => {
   });
   return typeof res.data === "string" ? res.data : "";
 };
+
+// ---- requests --------------------------------------------------------------------
+export const getRequests = (
+  params: { sinceSeq?: number; limit?: number } = {},
+  o: RequestOptions = {},
+) =>
+  call<RequestsResponse>({
+    url: "requests",
+    method: "get",
+    params: {
+      ...(params.sinceSeq ? { sinceSeq: params.sinceSeq } : {}),
+      ...(params.limit ? { limit: params.limit } : {}),
+    },
+    ...o,
+  });
+
+export const putRequestsConfig = (
+  patch: RequestConfigPatch,
+  o: RequestOptions = {},
+) =>
+  call<RequestConfigResponse>({
+    url: "requests/config",
+    method: "put",
+    data: patch,
+    ...o,
+  });
+
+export const deleteRequests = (o: RequestOptions = {}) =>
+  call<RequestConfigResponse>({
+    url: "requests",
+    method: "delete",
+    ...o,
+  });
+
+export const postCloseRequests = (
+  body: { id?: number; all?: boolean },
+  o: RequestOptions = {},
+) =>
+  call<RequestCloseResponse>({
+    url: "requests/close",
+    method: "post",
+    data: body,
+    ...o,
+  });
+

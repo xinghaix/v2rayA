@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/v2rayA/v2raya-core/dns"
+	"github.com/v2rayA/v2raya-core/hint/app/reqlog"
 	"github.com/xtls/xray-core/common/cmdarg"
 	xcore "github.com/xtls/xray-core/core"
 )
@@ -51,6 +52,9 @@ func startDnsModuleWithXray(configFiles cmdarg.Arg, srv *xcore.Instance) error {
 	module.SetDispatcher(adapter)
 	module.SetGeositeResolver(geositeResolver)
 	module.SetGeositeStreamResolver(geositeStreamResolver)
+	if tracker, ok := srv.GetFeature(reqlog.TrackerType()).(*reqlog.Tracker); ok && tracker != nil {
+		module.SetQueryObserver(tracker)
+	}
 
 	if err := module.Start(); err != nil {
 		clearGeositeCache()

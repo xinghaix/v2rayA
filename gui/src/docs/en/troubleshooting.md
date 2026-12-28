@@ -32,3 +32,12 @@ Stop the service, run `v2raya --reset-password` as the account the service uses 
 
 
 Node checks use the mode selected in Settings for both the dashboard and the node list. “To server” measures transport reachability; “Through proxy” requests the configured HTTP(S) URL through each tested node. An empty URL uses `https://gstatic.com/generate_204`. Only 2xx responses pass; redirects are not followed. A failed request can mean a problem with the target website, not necessarily a dead node. Checks run in a separate temporary core and do not change group membership or balancing.
+
+## Inspecting live requests and proxy chains
+
+The **Requests** page inspects live proxy connections and built-in DNS lookups without restarting `v2raya_core`. Capture is **off by default** (zero ring-buffer memory, zero extra CPU overhead, and Linux zero-copy `splice(2)` untouched). When enabled, records stay bounded in an in-memory ring buffer (100–5000 entries, default 1000) with optional idle auto-stop, and turning capture off immediately releases the buffer.
+
+- Plain HTTP/1.1 requests record method, path, and real HTTP status code; TLS/HTTPS and QUIC traffic record the sniffed domain (SNI), flow-level TTFB, traffic counters, and connection errors without TLS MITM decryption.
+- Clicking any row or card opens the detail dialog with the 5-stage chain: inbound & target/sniffing → matched routing rule → proxy group & balancing strategy → relay/multi-hop chain (`dialerProxy` / `proxySettings` / DNS failover) → final effective node, plus active connection disconnect and JSON/CSV export with query/IP redaction.
+- In Capture Options, disabling **Precise traffic & TTFB** keeps Linux `splice(2)` enabled for lowest CPU usage on high-throughput routers while still capturing targets, rules, and proxy chains.
+

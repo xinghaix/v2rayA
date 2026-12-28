@@ -99,6 +99,7 @@ type FakeDns struct {
 }
 type RoutingRule struct {
 	Type        string   `json:"type"`
+	RuleTag     string   `json:"ruleTag,omitempty"`
 	OutboundTag string   `json:"outboundTag,omitempty"`
 	BalancerTag string   `json:"balancerTag,omitempty"`
 	InboundTag  []string `json:"inboundTag,omitempty"`

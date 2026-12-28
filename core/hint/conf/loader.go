@@ -19,12 +19,15 @@ import (
 
 	obscmd "github.com/v2rayA/v2raya-core/hint/app/observatory/command"
 	multiobs "github.com/v2rayA/v2raya-core/hint/app/observatory/multiobservatory"
+	"github.com/v2rayA/v2raya-core/hint/app/reqlog"
 	hint_anytls "github.com/v2rayA/v2raya-core/hint/proxy/anytls"
 	hint_juicity "github.com/v2rayA/v2raya-core/hint/proxy/juicity"
 	hint_tuic "github.com/v2rayA/v2raya-core/hint/proxy/tuic"
 	hint_tunmips "github.com/v2rayA/v2raya-core/hint/proxy/tunmips"
 	xray_commander "github.com/xtls/xray-core/app/commander"
+	xray_dispatcher "github.com/xtls/xray-core/app/dispatcher"
 	xray_proxyman "github.com/xtls/xray-core/app/proxyman"
+	xray_router "github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/cmdarg"
 	"github.com/xtls/xray-core/common/errors"
@@ -488,6 +491,55 @@ func injectCompatService(coreConfig *xray_core.Config) {
 	}
 }
 
+// injectRequestLogger wires the default-off bounded request tracker, its
+// Dispatcher/Router/OutboundManager wrappers, and its gRPC management service
+// into configs that expose an API commander. Ephemeral probe configs without an
+// API section are left completely untouched.
+func injectRequestLogger(coreConfig *xray_core.Config) {
+	commanderType := serial.GetMessageType(&xray_commander.Config{})
+	dispatcherType := serial.GetMessageType(&xray_dispatcher.Config{})
+	outboundMgrType := serial.GetMessageType(&xray_proxyman.OutboundConfig{})
+	routerType := serial.GetMessageType(&xray_router.Config{})
+	trackerType := serial.GetMessageType(&reqlog.TrackerConfig{})
+
+	commanderIdx := -1
+	for i, app := range coreConfig.App {
+		if app.Type == trackerType {
+			return
+		}
+		if app.Type == commanderType {
+			commanderIdx = i
+		}
+	}
+	if commanderIdx < 0 {
+		return
+	}
+
+	msg, err := coreConfig.App[commanderIdx].GetInstance()
+	if err != nil {
+		return
+	}
+	cmdCfg, ok := msg.(*xray_commander.Config)
+	if !ok {
+		return
+	}
+	cmdCfg.Service = append(cmdCfg.Service, serial.ToTypedMessage(&reqlog.CommandConfig{}))
+	coreConfig.App[commanderIdx] = serial.ToTypedMessage(cmdCfg)
+
+	for i, app := range coreConfig.App {
+		switch app.Type {
+		case dispatcherType:
+			coreConfig.App[i] = serial.ToTypedMessage(&reqlog.DispatcherConfig{})
+		case outboundMgrType:
+			coreConfig.App[i] = serial.ToTypedMessage(&reqlog.OutboundManagerConfig{})
+		case routerType:
+			coreConfig.App[i] = serial.ToTypedMessage(&reqlog.RouterConfig{Inner: app.Value})
+		}
+	}
+
+	coreConfig.App = append([]*serial.TypedMessage{serial.ToTypedMessage(&reqlog.TrackerConfig{})}, coreConfig.App...)
+}
+
 // loadAndExtend reads a config file, decodes it as xray conf.Config, and
 // also extracts the extendedJSON fields (e.g. multiObservatory).
 // Custom-protocol outbounds (anytls, juicity) are stripped from the JSON
@@ -848,6 +900,7 @@ func buildResilientCoreConfig(cf *xray_conf.Config, ext *extendedJSON, custom *c
 		injectBurstObservatoryAsMulti(coreConfig, ext.BurstObservatory, obsPrune)
 	}
 	injectCompatService(coreConfig)
+	injectRequestLogger(coreConfig)
 	reorderAppsForAPIReadiness(coreConfig)
 	if custom != nil && len(custom.inbounds) > 0 {
 		customInbounds, err := buildCustomInbounds(custom.inbounds)

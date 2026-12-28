@@ -242,6 +242,7 @@ func (t *Template) setInbound(setting *configure.Setting) error {
 				// Direct single outbound: route all traffic from this inbound to the bound outbound group
 				t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "custom:" + ci.Tag + ":direct",
 					OutboundTag: ci.Outbound,
 					InboundTag:  []string{ci.Tag},
 				})
@@ -265,6 +266,7 @@ func (t *Template) setInbound(setting *configure.Setting) error {
 				// rather than falling through to the global active default outbound.
 				t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "custom:" + ci.Tag + ":default",
 					OutboundTag: ci.Outbound,
 					InboundTag:  []string{ci.Tag},
 				})

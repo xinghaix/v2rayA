@@ -21,6 +21,7 @@ import {
   mdiBookOpenPageVariantOutline,
   mdiDotsVertical,
   mdiPower,
+  mdiScriptTextOutline,
 } from "@mdi/js";
 import {
   deleteV2ray,
@@ -86,6 +87,9 @@ const SubscriptionsView = defineAsyncComponent(
 );
 const SettingsView = defineAsyncComponent(
   () => import("@/views/SettingsView.vue"),
+);
+const RequestsView = defineAsyncComponent(
+  () => import("@/views/RequestsView.vue"),
 );
 const LogsView = defineAsyncComponent(() => import("@/views/LogsView.vue"));
 const AboutView = defineAsyncComponent(() => import("@/views/AboutView.vue"));
@@ -534,6 +538,16 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
           </template>
           <v-list density="compact" min-width="240" class="pa-2">
             <v-list-item
+              :prepend-icon="mdiScriptTextOutline"
+              :title="t('common.log')"
+              :active="store.view === 'logs'"
+              rounded="xl"
+              @click="
+                store.view = 'logs';
+                barMenu = false;
+              "
+            />
+            <v-list-item
               :prepend-icon="mdiBookOpenPageVariantOutline"
               :title="t('common.docs')"
               :active="store.view === 'docs'"
@@ -579,6 +593,7 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
               'dashboard',
               'proxies',
               'subscriptions',
+              'requests',
             ].includes(store.view),
           }"
         >
@@ -594,6 +609,11 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
           />
           <SubscriptionsView
             v-else-if="store.view === 'subscriptions'"
+            ref="pageRef"
+            :key="sessionSerial"
+          />
+          <RequestsView
+            v-else-if="store.view === 'requests'"
             ref="pageRef"
             :key="sessionSerial"
           />

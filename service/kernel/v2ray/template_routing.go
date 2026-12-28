@@ -121,6 +121,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 	// apple pushing. #495 #479
 	t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 		Type:        "field",
+		RuleTag:     "builtin:apple-push",
 		OutboundTag: "direct",
 		InboundTag:  deepcopy.Copy(inbounds).([]string),
 		Domain:      []string{"domain:push-apple.com.akadns.net", "domain:push.apple.com"},
@@ -132,6 +133,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "whitelist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:geolocation-!cn"},
@@ -140,6 +142,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "whitelist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"geosite:geolocation-!cn"},
@@ -148,6 +151,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 		t.Routing.Rules = append(t.Routing.Rules,
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "whitelist:google",
 				OutboundTag: firstOutboundTag,
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				// https://github.com/v2rayA/v2rayA/issues/285
@@ -155,18 +159,21 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "whitelist:cn-domain",
 				OutboundTag: "direct",
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				Domain:      []string{"geosite:cn"},
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "whitelist:hk-mo-ip",
 				OutboundTag: firstOutboundTag,
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				IP:          []string{"geoip:hk", "geoip:mo"},
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "whitelist:private-cn-ip",
 				OutboundTag: "direct",
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				IP:          []string{"geoip:private", "geoip:cn"},
@@ -177,12 +184,14 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "gfwlist:gfw",
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:gfw"},
 				},
 				coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "gfwlist:greatfire",
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:greatfire"},
@@ -191,6 +200,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
+					RuleTag:     "gfwlist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"geosite:geolocation-!cn"},
@@ -200,6 +210,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 		t.Routing.Rules = append(t.Routing.Rules,
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "gfwlist:telegram-ip",
 				OutboundTag: firstOutboundTag,
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 				// From: https://github.com/Loyalsoldier/geoip/blob/release/text/telegram.txt
@@ -209,6 +220,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "gfwlist:default-direct",
 				OutboundTag: "direct",
 				InboundTag:  deepcopy.Copy(inbounds).([]string),
 			},
@@ -363,6 +375,7 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 		}
 		return target
 	}
+	routingAIdx := 0
 	for _, rule := range rules {
 		switch rule := rule.(type) {
 		case RoutingA.Define:
@@ -377,8 +390,10 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 				}
 			}
 		case RoutingA.Routing:
+			routingAIdx++
 			rr := deepcopy.Copy(coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "routingA:" + strconv.Itoa(routingAIdx),
 				OutboundTag: resolveTarget(rule.Out),
 				InboundTag:  routingInboundTags,
 			}).(coreObj.RoutingRule)
@@ -447,6 +462,7 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 	}
 	t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 		Type:        "field",
+		RuleTag:     "routingA:default",
 		OutboundTag: defaultOutbound,
 		InboundTag:  []string{"rule-http", "rule-socks"},
 	})
@@ -476,11 +492,14 @@ func parseRoutingARules(rulesText string, inboundTag string) (rules []coreObj.Ro
 	if err != nil {
 		return nil, err
 	}
+	customRuleIdx := 0
 	for _, rule := range parsedRules {
 		switch rule := rule.(type) {
 		case RoutingA.Routing:
+			customRuleIdx++
 			rr := deepcopy.Copy(coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "custom:" + inboundTag + ":routingA:" + strconv.Itoa(customRuleIdx),
 				OutboundTag: rule.Out,
 				InboundTag:  []string{inboundTag},
 			}).(coreObj.RoutingRule)
@@ -555,6 +574,7 @@ func (t *Template) setTransparentRouting() (err error) {
 	if t.Setting.TransparentType == configure.TransparentTun && !dnsInterceptionEnabled(t.Setting) {
 		t.Routing.Rules = append([]coreObj.RoutingRule{{
 			Type:        "field",
+			RuleTag:     "tun:dns-direct",
 			InboundTag:  []string{"transparent"},
 			OutboundTag: "direct",
 			Port:        "53",
@@ -566,6 +586,7 @@ func (t *Template) setTransparentRouting() (err error) {
 		// Global transparent: route all transparent inbound to default outbound
 		t.Routing.Rules = append(t.Routing.Rules, coreObj.RoutingRule{
 			Type:        "field",
+			RuleTag:     "transparent:global",
 			InboundTag:  []string{"transparent"},
 			OutboundTag: defaultOutbound,
 		})
@@ -651,6 +672,7 @@ func (t *Template) setWhitelistRouting(whitelist []Addr) {
 		if net.ParseIP(addr.host) != nil {
 			rules = append(rules, coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "server-whitelist",
 				OutboundTag: "direct",
 				IP:          []string{addr.host},
 				Port:        addr.port,
@@ -658,6 +680,7 @@ func (t *Template) setWhitelistRouting(whitelist []Addr) {
 		} else {
 			rules = append(rules, coreObj.RoutingRule{
 				Type:        "field",
+				RuleTag:     "server-whitelist",
 				OutboundTag: "direct",
 				Domain:      []string{addr.host},
 				Port:        addr.port,

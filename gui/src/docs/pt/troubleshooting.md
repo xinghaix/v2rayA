@@ -32,3 +32,11 @@ Pare o serviço, execute `v2raya --reset-password` com a conta usada pelo servi�
 
 
 O modo de verificação nas configurações vale para o painel e a lista de nós. “Até o servidor” verifica a conectividade de transporte; “Pelo proxy” solicita a URL HTTP(S) por cada nó. Uma URL vazia usa `https://gstatic.com/generate_204`. Apenas respostas 2xx passam; redirecionamentos não são seguidos. A falha pode ser do site de destino. As verificações usam um núcleo temporário separado, sem alterar os grupos ou o balanceamento.
+
+## Inspecionando requisições ao vivo e cadeias de proxy
+
+A página **Requisições** permite inspecionar conexões de proxy e consultas do módulo DNS integrado sem reiniciar o `v2raya_core`. A captura vem **desativada por padrão** (zero memória de buffer, zero sobrecarga de CPU e `splice(2)` do Linux intacto). Quando ativada, mantém um buffer circular limitado (100–5000 registros, padrão 1000) com desligamento automático por inatividade e libera a memória imediatamente ao desligar.
+
+- Requisições HTTP/1.1 registram método, caminho e código HTTP real; tráfego TLS/HTTPS e QUIC registra domínio detectado (SNI), TTFB, tráfego e erros de conexão sem descriptografia MITM.
+- Clicar em qualquer linha ou cartão abre o diálogo de detalhes com a cadeia em 5 etapas (entrada/destino → regra correspondente → grupo/estratégia → saltos de relay / failover DNS → nó efetivo), desconexão de conexões ativas e exportação JSON/CSV com anonimização de parâmetros e IP.
+

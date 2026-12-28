@@ -26,6 +26,7 @@ type inflightOutcome struct {
 	resp       *DnsResponse
 	rtt        time.Duration
 	upstreamID string
+	skipped    []string
 }
 
 func cloneOwnedDnsResponse(response *DnsResponse) *DnsResponse {
@@ -198,9 +199,9 @@ func (h *DnsHandler) exchangeUpstreams(
 	query *DnsQuery,
 	upstreamMgr *UpstreamManager,
 	metrics *DnsMetrics,
-) (*DnsResponse, time.Duration, string, error) {
+) (*DnsResponse, time.Duration, string, []string, error) {
 	if len(upstreams) == 0 || upstreamMgr == nil {
-		return nil, 0, "", nil
+		return nil, 0, "", nil, nil
 	}
 	if len(upstreams) == 1 {
 		u := upstreams[0]
@@ -210,7 +211,7 @@ func (h *DnsHandler) exchangeUpstreams(
 		if err == nil && !isRetryableUpstreamResponse(resp) {
 			u.recordSuccess()
 		}
-		return resp, rtt, u.ID, err
+		return resp, rtt, u.ID, nil, err
 	}
 
 	if policy == "parallel" {
@@ -250,7 +251,7 @@ func (h *DnsHandler) exchangeFallback(
 	query *DnsQuery,
 	upstreamMgr *UpstreamManager,
 	metrics *DnsMetrics,
-) (*DnsResponse, time.Duration, string, error) {
+) (*DnsResponse, time.Duration, string, []string, error) {
 	now := time.Now()
 	ordered := make([]*UpstreamInstance, 0, len(upstreams))
 	var cooled []*UpstreamInstance
@@ -268,6 +269,7 @@ func (h *DnsHandler) exchangeFallback(
 		lastRTT        time.Duration
 		lastUpstreamID string
 		errs           []error
+		skipped        []string
 	)
 	totalStart := time.Now()
 	for i, u := range ordered {
@@ -286,10 +288,13 @@ func (h *DnsHandler) exchangeFallback(
 
 		if err == nil && !isRetryableUpstreamResponse(resp) {
 			u.recordSuccess()
-			return resp, rtt, u.ID, nil
+			return resp, rtt, u.ID, skipped, nil
 		}
 
 		u.recordFailure()
+		if i+1 < len(ordered) {
+			skipped = append(skipped, u.Addr)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", u.Addr, err))
 			lastUpstreamID = u.ID
@@ -313,12 +318,12 @@ func (h *DnsHandler) exchangeFallback(
 	}
 
 	if lastResp != nil {
-		return lastResp, lastRTT, lastUpstreamID, nil
+		return lastResp, lastRTT, lastUpstreamID, skipped, nil
 	}
 	if lastUpstreamID == "" {
 		lastUpstreamID = ordered[0].ID
 	}
-	return nil, time.Since(totalStart), lastUpstreamID, joinUpstreamErrors(errs)
+	return nil, time.Since(totalStart), lastUpstreamID, skipped, joinUpstreamErrors(errs)
 }
 
 func (h *DnsHandler) raceParallelWave(
@@ -328,7 +333,7 @@ func (h *DnsHandler) raceParallelWave(
 	upstreamMgr *UpstreamManager,
 	metrics *DnsMetrics,
 	hasNextWave bool,
-) (*DnsResponse, time.Duration, string, []error) {
+) (*DnsResponse, time.Duration, string, []string, []error) {
 	raceCtx, cancelRace := context.WithCancel(ctx)
 	defer cancelRace()
 
@@ -359,6 +364,7 @@ func (h *DnsHandler) raceParallelWave(
 		lastRTT        time.Duration
 		lastUpstreamID string
 		errs           []error
+		skipped        []string
 	)
 	totalStart := time.Now()
 	for received := 0; received < len(upstreams); received++ {
@@ -367,10 +373,11 @@ func (h *DnsHandler) raceParallelWave(
 			if res.err == nil && !isRetryableUpstreamResponse(res.resp) {
 				res.upstream.recordSuccess()
 				cancelRace()
-				return res.resp, res.rtt, res.upstream.ID, nil
+				return res.resp, res.rtt, res.upstream.ID, skipped, nil
 			}
 			if raceCtx.Err() == nil {
 				res.upstream.recordFailure()
+				skipped = append(skipped, res.upstream.Addr)
 			}
 			if res.err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", res.upstream.Addr, res.err))
@@ -386,23 +393,23 @@ func (h *DnsHandler) raceParallelWave(
 		case <-ctx.Done():
 			cancelRace()
 			if lastResp != nil {
-				return lastResp, lastRTT, lastUpstreamID, nil
+				return lastResp, lastRTT, lastUpstreamID, skipped, nil
 			}
 			if lastUpstreamID == "" {
 				lastUpstreamID = upstreams[0].ID
 			}
 			errs = append(errs, ctx.Err())
-			return nil, time.Since(totalStart), lastUpstreamID, errs
+			return nil, time.Since(totalStart), lastUpstreamID, skipped, errs
 		}
 	}
 
 	if lastResp != nil {
-		return lastResp, lastRTT, lastUpstreamID, nil
+		return lastResp, lastRTT, lastUpstreamID, skipped, nil
 	}
 	if lastUpstreamID == "" {
 		lastUpstreamID = upstreams[0].ID
 	}
-	return nil, time.Since(totalStart), lastUpstreamID, errs
+	return nil, time.Since(totalStart), lastUpstreamID, skipped, errs
 }
 
 func (h *DnsHandler) exchangeParallel(
@@ -411,7 +418,7 @@ func (h *DnsHandler) exchangeParallel(
 	query *DnsQuery,
 	upstreamMgr *UpstreamManager,
 	metrics *DnsMetrics,
-) (*DnsResponse, time.Duration, string, error) {
+) (*DnsResponse, time.Duration, string, []string, error) {
 	now := time.Now()
 	active := make([]*UpstreamInstance, 0, len(upstreams))
 	var cooled []*UpstreamInstance
@@ -434,18 +441,19 @@ func (h *DnsHandler) exchangeParallel(
 	if len(cooled) > 0 {
 		waveCtx, waveCancel = context.WithTimeout(ctx, fallbackAttemptTimeout(ctx, 2))
 	}
-	resp, rtt, usedID, errs := h.raceParallelWave(waveCtx, active, query, upstreamMgr, metrics, len(cooled) > 0)
+	resp, rtt, usedID, skipped, errs := h.raceParallelWave(waveCtx, active, query, upstreamMgr, metrics, len(cooled) > 0)
 	if waveCancel != nil {
 		waveCancel()
 	}
 	if resp != nil && !isRetryableUpstreamResponse(resp) {
-		return resp, rtt, usedID, nil
+		return resp, rtt, usedID, skipped, nil
 	}
 
 	if len(cooled) > 0 && ctx.Err() == nil {
-		resp2, rtt2, usedID2, errs2 := h.raceParallelWave(ctx, cooled, query, upstreamMgr, metrics, false)
+		resp2, rtt2, usedID2, skipped2, errs2 := h.raceParallelWave(ctx, cooled, query, upstreamMgr, metrics, false)
+		skipped = append(skipped, skipped2...)
 		if resp2 != nil {
-			return resp2, rtt2, usedID2, nil
+			return resp2, rtt2, usedID2, skipped, nil
 		}
 		errs = append(errs, errs2...)
 		if usedID2 != "" {
@@ -454,12 +462,12 @@ func (h *DnsHandler) exchangeParallel(
 	}
 
 	if resp != nil {
-		return resp, rtt, usedID, nil
+		return resp, rtt, usedID, skipped, nil
 	}
 	if usedID == "" {
 		usedID = active[0].ID
 	}
-	return nil, time.Since(totalStart), usedID, joinUpstreamErrors(errs)
+	return nil, time.Since(totalStart), usedID, skipped, joinUpstreamErrors(errs)
 }
 
 // prefetchAsync 异步执行预取，后台刷新缓存条目
@@ -488,7 +496,7 @@ func (h *DnsHandler) prefetchAsync(upstreams []*UpstreamInstance, policy string,
 	prefetchCtx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	resp, _, _, err := h.exchangeUpstreams(prefetchCtx, upstreams, policy, query, upstreamMgr, nil)
+	resp, _, _, _, err := h.exchangeUpstreams(prefetchCtx, upstreams, policy, query, upstreamMgr, nil)
 	if err != nil {
 		log.Printf("[dns] prefetch error for %s %s: %v",
 			dns.Type(uint16(query.QType)).String(), query.Name, err)
@@ -564,7 +572,22 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 	module.statTotalQueries.Add(1)
 
 	if isLocalhostDomain(query.Name) {
-		return h.buildLocalhostResponse(query), nil
+		resp := h.buildLocalhostResponse(query)
+		if module.observingDNS() {
+			module.emitQueryTrace(QueryTrace{
+				Timestamp:  time.Now(),
+				ClientAddr: queryClientAddr(query),
+				Domain:     query.Name,
+				QType:      QTypeToString(query.QType),
+				RCode:      rcodeName(resp.Rcode),
+				RuleID:     "localhost",
+				Policy:     "local",
+				Upstream:   "local",
+				ProxyTag:   "direct",
+				Answers:    extractAnswerSummary(resp.Answer),
+			})
+		}
+		return resp, nil
 	}
 
 	var result *RouteResult
@@ -646,6 +669,30 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 				go h.prefetchAsync(upstreams, policy, upstreamMgr, query, cacheKey)
 			}
 
+			if module.observingDNS() {
+				upAddr := cached.Upstream
+				if upAddr == "" {
+					upAddr = primary.Addr
+				}
+				pTag := cached.ProxyTag
+				if pTag == "" {
+					pTag = proxyInfo
+				}
+				module.emitQueryTrace(QueryTrace{
+					Timestamp:  time.Now(),
+					ClientAddr: queryClientAddr(query),
+					Domain:     query.Name,
+					QType:      QTypeToString(query.QType),
+					RCode:      rcodeName(cached.Rcode),
+					RuleID:     result.RuleID,
+					Policy:     policy,
+					Upstream:   upAddr,
+					ProxyTag:   pTag,
+					Cached:     true,
+					Answers:    extractAnswerSummary(cached.Answer),
+				})
+			}
+
 			return cached, nil
 		}
 
@@ -662,11 +709,12 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 	canCoalesce := !query.IsBootstrap && !shouldAttachECS(query.ClientIP)
 	var (
-		resp        *DnsResponse
-		rtt         time.Duration
-		servedUpID  string
-		err         error
-		shared      bool
+		resp       *DnsResponse
+		rtt        time.Duration
+		servedUpID string
+		skipped    []string
+		err        error
+		shared     bool
 	)
 
 	if canCoalesce {
@@ -682,14 +730,14 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		val, sfErr, sfShared := h.inflight.Do(buildSingleflightKey(cacheKey), func() (interface{}, error) {
 			flightCtx, cancelFlight := context.WithTimeout(context.Background(), flightTimeout)
 			defer cancelFlight()
-			r, elapsed, usedID, exchErr := h.exchangeUpstreams(flightCtx, upstreams, policy, query, upstreamMgr, module.metrics)
+			r, elapsed, usedID, sk, exchErr := h.exchangeUpstreams(flightCtx, upstreams, policy, query, upstreamMgr, module.metrics)
 			if exchErr != nil {
-				return inflightOutcome{upstreamID: usedID}, exchErr
+				return inflightOutcome{upstreamID: usedID, skipped: sk}, exchErr
 			}
 			if r != nil && cache != nil && !query.IsBootstrap {
 				cache.Set(cacheKey, r, r.TTL)
 			}
-			return inflightOutcome{resp: r, rtt: elapsed, upstreamID: usedID}, nil
+			return inflightOutcome{resp: r, rtt: elapsed, upstreamID: usedID, skipped: sk}, nil
 		})
 		err = sfErr
 		shared = sfShared
@@ -698,9 +746,10 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			resp = out.resp
 			rtt = out.rtt
 			servedUpID = out.upstreamID
+			skipped = out.skipped
 		}
 	} else {
-		resp, rtt, servedUpID, err = h.exchangeUpstreams(ctx, upstreams, policy, query, upstreamMgr, module.metrics)
+		resp, rtt, servedUpID, skipped, err = h.exchangeUpstreams(ctx, upstreams, policy, query, upstreamMgr, module.metrics)
 		if err == nil && resp != nil && cache != nil && !query.IsBootstrap {
 			cache.Set(cacheKey, resp, resp.TTL)
 		}
@@ -708,6 +757,19 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 	if servedUpID == "" {
 		servedUpID = upstreamID
+	}
+
+	servedProxyTag := proxyInfo
+	servedUpAddr := primary.Addr
+	if u, ok := upstreamMgr.GetUpstream(servedUpID); ok && u != nil {
+		if u.Addr != "" {
+			servedUpAddr = u.Addr
+		}
+		if u.ProxyTag != "" {
+			servedProxyTag = u.ProxyTag
+		} else {
+			servedProxyTag = "direct"
+		}
 	}
 
 	if err != nil {
@@ -718,8 +780,8 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 				addrs[i] = u.Addr
 			}
 			errTarget = strings.Join(addrs, ",")
-		} else if u, ok := upstreamMgr.GetUpstream(servedUpID); ok && u != nil {
-			errTarget = u.Addr
+		} else if servedUpAddr != "" {
+			errTarget = servedUpAddr
 		}
 		log.Printf("[dns] error: %s %s: %v", errTarget, query.Name, err)
 
@@ -729,6 +791,22 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 		if module.metrics != nil {
 			module.metrics.RecordError(servedUpID, err)
+		}
+
+		if module.observingDNS() {
+			module.emitQueryTrace(QueryTrace{
+				Timestamp:  time.Now(),
+				ClientAddr: queryClientAddr(query),
+				Domain:     query.Name,
+				QType:      QTypeToString(query.QType),
+				RuleID:     result.RuleID,
+				Policy:     policy,
+				Upstream:   errTarget,
+				ProxyTag:   servedProxyTag,
+				Skipped:    skipped,
+				RTT:        rtt,
+				Error:      err.Error(),
+			})
 		}
 
 		return nil, fmt.Errorf("dns handler: upstream error: %w", err)
@@ -754,6 +832,31 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		module.metrics.RecordResponse(resp, rtt)
 	}
 
+	if module.observingDNS() {
+		upAddr := resp.Upstream
+		if upAddr == "" {
+			upAddr = servedUpAddr
+		}
+		pTag := resp.ProxyTag
+		if pTag == "" {
+			pTag = servedProxyTag
+		}
+		module.emitQueryTrace(QueryTrace{
+			Timestamp:  time.Now(),
+			ClientAddr: queryClientAddr(query),
+			Domain:     query.Name,
+			QType:      QTypeToString(query.QType),
+			RCode:      rcodeName(resp.Rcode),
+			RuleID:     result.RuleID,
+			Policy:     policy,
+			Upstream:   upAddr,
+			ProxyTag:   pTag,
+			Skipped:    skipped,
+			Answers:    extractAnswerSummary(resp.Answer),
+			RTT:        rtt,
+		})
+	}
+
 	if shared {
 		return cloneOwnedDnsResponse(resp), nil
 	}
@@ -777,6 +880,18 @@ func (h *DnsHandler) handleReject(query *DnsQuery, module *DnsModule, result *Ro
 		if result.RuleID != "" {
 			module.metrics.RecordRuleHit(result.RuleID)
 		}
+	}
+
+	if module.observingDNS() {
+		module.emitQueryTrace(QueryTrace{
+			Timestamp:  time.Now(),
+			ClientAddr: queryClientAddr(query),
+			Domain:     query.Name,
+			QType:      QTypeToString(query.QType),
+			RCode:      rcodeName(dns.RcodeRefused),
+			RuleID:     result.RuleID,
+			Policy:     "reject",
+		})
 	}
 
 	return h.buildRefused(query), nil
@@ -832,6 +947,20 @@ func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *Ro
 		if module.metrics != nil {
 			module.metrics.RecordError(result.UpstreamID, err)
 		}
+		if module.observingDNS() {
+			module.emitQueryTrace(QueryTrace{
+				Timestamp:  time.Now(),
+				ClientAddr: queryClientAddr(query),
+				Domain:     query.Name,
+				QType:      QTypeToString(query.QType),
+				RuleID:     result.RuleID,
+				Policy:     "bypass",
+				Upstream:   upstream.Addr,
+				ProxyTag:   "direct",
+				RTT:        rtt,
+				Error:      err.Error(),
+			})
+		}
 		return nil, fmt.Errorf("dns handler: bypass upstream error: %w", err)
 	}
 
@@ -853,8 +982,71 @@ func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *Ro
 	if module.metrics != nil {
 		module.metrics.RecordResponse(resp, rtt)
 	}
+	if module.observingDNS() {
+		module.emitQueryTrace(QueryTrace{
+			Timestamp:  time.Now(),
+			ClientAddr: queryClientAddr(query),
+			Domain:     query.Name,
+			QType:      QTypeToString(query.QType),
+			RCode:      rcodeName(resp.Rcode),
+			RuleID:     result.RuleID,
+			Policy:     "bypass",
+			Upstream:   upstream.Addr,
+			ProxyTag:   "direct",
+			Answers:    extractAnswerSummary(resp.Answer),
+			RTT:        rtt,
+		})
+	}
 	resp.ownedRawMsg = true
 	return resp, nil
+}
+
+func queryClientAddr(q *DnsQuery) string {
+	if q == nil || q.ClientIP == nil {
+		return ""
+	}
+	return q.ClientIP.String()
+}
+
+func rcodeName(rcode int) string {
+	if s, ok := dns.RcodeToString[rcode]; ok && s != "" {
+		return s
+	}
+	return strconv.Itoa(rcode)
+}
+
+func extractAnswerSummary(rrs []dns.RR) []string {
+	if len(rrs) == 0 {
+		return nil
+	}
+	const maxAnswers = 4
+	out := make([]string, 0, min(len(rrs), maxAnswers))
+	for _, rr := range rrs {
+		if len(out) >= maxAnswers {
+			break
+		}
+		switch v := rr.(type) {
+		case *dns.A:
+			if v.A != nil {
+				out = append(out, v.A.String())
+			}
+		case *dns.AAAA:
+			if v.AAAA != nil {
+				out = append(out, v.AAAA.String())
+			}
+		case *dns.CNAME:
+			out = append(out, strings.TrimSuffix(v.Target, "."))
+		case *dns.PTR:
+			out = append(out, strings.TrimSuffix(v.Ptr, "."))
+		case *dns.MX:
+			out = append(out, strings.TrimSuffix(v.Mx, "."))
+		case *dns.TXT:
+			if len(v.Txt) > 0 {
+				out = append(out, v.Txt[0])
+			}
+		}
+	}
+	return out
 }
 
 // HandleQueryWithTimeout wraps HandleQuery with a timeout derived from the config.

@@ -29,6 +29,7 @@ export type View =
   | "proxies"
   | "subscriptions"
   | "settings"
+  | "requests"
   | "logs"
   | "docs"
   | "about";

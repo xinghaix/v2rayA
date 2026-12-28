@@ -316,3 +316,90 @@ export interface LanNeighborsResponse {
   supported: boolean;
 }
 
+export type RequestKind = "tls" | "http" | "quic" | "dns" | "tcp" | "udp";
+export type RequestStatus = "active" | "closed" | "blocked" | "error";
+
+export interface RequestChainHop {
+  tag: string;
+  label: string;
+  proto?: string;
+  role: string;
+  inferred?: boolean;
+}
+
+export interface RequestRecord {
+  id: number;
+  seq: number;
+  timestampMs: number;
+  kind: RequestKind | string;
+  network: string;
+  protocol: string;
+  method?: string;
+  host: string;
+  port: number;
+  path?: string;
+  originalTarget?: string;
+  sniffed?: boolean;
+  status: RequestStatus | string;
+  httpStatus?: number;
+  dnsRcode?: string;
+  ttfbMs?: number | null;
+  durationMs: number;
+  upBytes: number;
+  downBytes: number;
+  inboundTag: string;
+  inboundProto?: string;
+  sourceAddr?: string;
+  ruleTag?: string;
+  ruleDesc?: string;
+  group?: string;
+  strategy?: string;
+  outboundTag?: string;
+  effectiveNode?: string;
+  effectiveProto?: string;
+  chain?: RequestChainHop[];
+  resolved?: string;
+  fallbackNote?: string;
+  error?: string;
+}
+
+export interface RequestState {
+  enabled: boolean;
+  capacity: number;
+  maxActive: number;
+  includeDns: boolean;
+  preciseTraffic: boolean;
+  idleTimeoutSec: number;
+  activeCount: number;
+  totalCount: number;
+  evictedCount: number;
+  latestSeq: number;
+  estMemoryBytes: number;
+}
+
+export interface RequestConfigPatch {
+  enabled?: boolean;
+  capacity?: number;
+  includeDns?: boolean;
+  preciseTraffic?: boolean;
+  idleTimeoutSec?: number;
+}
+
+export interface RequestsResponse {
+  running: boolean;
+  state: RequestState;
+  records: RequestRecord[];
+  fullSync: boolean;
+}
+
+export interface RequestConfigResponse {
+  running: boolean;
+  state: RequestState;
+}
+
+export interface RequestCloseResponse {
+  running: boolean;
+  closed: number;
+}
+
+

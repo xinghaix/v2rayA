@@ -13,6 +13,12 @@ import (
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
+const (
+	sqliteMaxOpenConns    = 2
+	sqliteMaxIdleConns    = 1
+	sqliteConnMaxIdleTime = 2 * time.Minute
+)
+
 var (
 	onceDB   sync.Once
 	sqlDB    *sql.DB
@@ -80,11 +86,13 @@ func initDB() {
 	if err != nil {
 		log.Fatal("sql.Open: %v", err)
 	}
-	// Keep at most one idle connection so pure-Go modernc.org/sqlite does not
-	// retain duplicate page caches and emulated C-heap arenas across idle pools,
-	// while leaving MaxOpenConns unbounded for concurrent WAL readers.
-	sqlDB.SetMaxIdleConns(1)
-	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	// Cap open connections to 2 (1 writer + 1 concurrent WAL reader) and keep at
+	// most 1 idle connection for 2 minutes so pure-Go modernc.org/sqlite does
+	// not accumulate per-connection page caches and emulated C-heap mmap arenas
+	// during Dashboard request bursts, and releases them promptly when idle.
+	sqlDB.SetMaxOpenConns(sqliteMaxOpenConns)
+	sqlDB.SetMaxIdleConns(sqliteMaxIdleConns)
+	sqlDB.SetConnMaxIdleTime(sqliteConnMaxIdleTime)
 
 	// Configure PRAGMAs for WAL mode and performance
 	pragmas := []string{

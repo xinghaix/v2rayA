@@ -222,30 +222,79 @@ func resolveEffectiveBackend(obj serverObj.ServerObj, setting *configure.Setting
 	return ""
 }
 
-func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
+func (t *Template) lookupAutoPinnedCert(obj serverObj.ServerObj, enabled bool) (sha256 string, candidate bool) {
 	if !enabled || obj == nil {
-		return ""
+		return "", false
 	}
 	target, ok := serverObj.ShouldAutoPin(obj)
 	if !ok {
-		return ""
+		return "", false
 	}
-	t.hasAutoPinCandidates = true
 	if !t.certPinsLoaded {
 		t.certPins = configure.ListCertPins()
 		t.certPinsLoaded = true
 	}
 	rec, found := t.certPins[target.Key()]
 	if !found || rec.Status != configure.CertPinStatusPinned {
-		return ""
+		return "", true
 	}
-	return strings.TrimSpace(rec.SHA256)
+	return strings.TrimSpace(rec.SHA256), true
+}
+
+func (t *Template) recordAutoPinCandidate(outboundNames ...string) {
+	t.hasAutoPinCandidates = true
+	if len(outboundNames) == 0 {
+		return
+	}
+	if t.autoPinOutbounds == nil {
+		t.autoPinOutbounds = make(map[string]struct{}, len(outboundNames))
+	}
+	for _, name := range outboundNames {
+		if name == "" {
+			name = configure.DefaultOutboundName
+		}
+		t.autoPinOutbounds[name] = struct{}{}
+	}
+}
+
+func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) string {
+	sha256, candidate := t.lookupAutoPinnedCert(obj, enabled)
+	if candidate {
+		t.recordAutoPinCandidate()
+	}
+	return sha256
+}
+
+func (t *Template) resolveAutoPinnedCertForOutbounds(obj serverObj.ServerObj, enabled bool, outboundNames ...string) string {
+	sha256, candidate := t.lookupAutoPinnedCert(obj, enabled)
+	if candidate {
+		t.recordAutoPinCandidate(outboundNames...)
+	}
+	return sha256
 }
 
 // HasAutoPinCandidates reports whether this template includes any connected
 // node eligible for automatic TOFU certificate pinning.
 func (t *Template) HasAutoPinCandidates() bool {
 	return t != nil && t.hasAutoPinCandidates
+}
+
+// HasUnobservedAutoPinCandidates reports whether this template includes any
+// auto-pin candidate in a single-node, manually pinned, or otherwise unobserved
+// group that is not covered by MultiObservatory.
+func (t *Template) HasUnobservedAutoPinCandidates() bool {
+	if t == nil || !t.hasAutoPinCandidates {
+		return false
+	}
+	if len(t.autoPinOutbounds) == 0 {
+		return true
+	}
+	for outbound := range t.autoPinOutbounds {
+		if !t.HasObservedGroup(outbound) {
+			return true
+		}
+	}
+	return false
 }
 
 // AppliedAutoPin returns the auto-pin record that was baked into this template
@@ -319,13 +368,14 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			log.Warn("[v2ray] skipping invalid node in outbound group %q: %v", group, err)
 			continue
 		}
+		autoPinnedCert, _ := t.lookupAutoPinnedCert(info.Info, info.AutoPinEnabled)
 		if _, err := info.Info.Configuration(serverObj.PriorInfo{
 			Variant:              t.Variant,
 			CoreVersion:          t.CoreVersion,
 			Tag:                  "probe",
 			PluginPort:           info.PluginPort,
 			Backend:              resolveEffectiveBackend(info.Info, setting),
-			AutoPinnedCertSha256: t.resolveAutoPinnedCert(info.Info, info.AutoPinEnabled),
+			AutoPinnedCertSha256: autoPinnedCert,
 		}); err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -412,7 +462,7 @@ func (t *Template) resolveOutbounds(
 					Tag:                  outboundTag,
 					PluginPort:           sInfo.PluginPort,
 					Backend:              resolveEffectiveBackend(obj, setting),
-					AutoPinnedCertSha256: t.resolveAutoPinnedCert(obj, sInfo.AutoPinEnabled),
+					AutoPinnedCertSha256: t.resolveAutoPinnedCertForOutbounds(obj, sInfo.AutoPinEnabled, outboundTag),
 				})
 				if err != nil {
 					return nil, nil, err
@@ -432,11 +482,10 @@ func (t *Template) resolveOutbounds(
 		if usedByBalancer {
 			// the v2ray outbound is shared by balancers
 			outboundTag := GroupWrapper(obj.GetName())
-			autoPinEnabled := false
+			autoPinOutbounds := make([]string, 0, len(balancers))
 			for _, v := range balancers {
 				if v.serverInfo != nil && v.serverInfo.AutoPinEnabled {
-					autoPinEnabled = true
-					break
+					autoPinOutbounds = append(autoPinOutbounds, v.name)
 				}
 			}
 			c, err := obj.Configuration(serverObj.PriorInfo{
@@ -445,7 +494,7 @@ func (t *Template) resolveOutbounds(
 				Tag:                  outboundTag,
 				PluginPort:           0,
 				Backend:              resolveEffectiveBackend(obj, setting),
-				AutoPinnedCertSha256: t.resolveAutoPinnedCert(obj, autoPinEnabled),
+				AutoPinnedCertSha256: t.resolveAutoPinnedCertForOutbounds(obj, len(autoPinOutbounds) > 0, autoPinOutbounds...),
 			})
 			if err != nil {
 				return nil, nil, err

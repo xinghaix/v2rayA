@@ -16,6 +16,25 @@ func GetRoutingASource() (source RoutingASource) {
 	return
 }
 
+var routingASourceWake = make(chan struct{}, 1)
+
+// RoutingASourceWakeCh returns a notification channel signaled whenever
+// SetRoutingASource persists a change.
+func RoutingASourceWakeCh() <-chan struct{} {
+	return routingASourceWake
+}
+
+func notifyRoutingASourceChanged() {
+	select {
+	case routingASourceWake <- struct{}{}:
+	default:
+	}
+}
+
 func SetRoutingASource(source RoutingASource) error {
-	return db.Set("system", "routingASource", source)
+	if err := db.Set("system", "routingASource", source); err != nil {
+		return err
+	}
+	notifyRoutingASourceChanged()
+	return nil
 }

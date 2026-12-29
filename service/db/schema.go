@@ -288,23 +288,37 @@ func migrateLegacyOutboundTables(db *sql.DB) error {
 	if err != nil {
 		return nil
 	}
-	defer settings.Close()
+	type legacyOutboundSetting struct {
+		name    string
+		setting string
+	}
+	var recoveredSettings []legacyOutboundSetting
 	for settings.Next() {
-		var name, setting string
-		if err := settings.Scan(&name, &setting); err != nil {
+		var item legacyOutboundSetting
+		if err := settings.Scan(&item.name, &item.setting); err != nil {
+			settings.Close()
 			return err
 		}
-		key := makeKey("outbound."+name, "setting")
-		if ok, err := hasKey(key); err != nil || ok || setting == "" || setting == "{}" {
+		recoveredSettings = append(recoveredSettings, item)
+	}
+	if err := settings.Err(); err != nil {
+		settings.Close()
+		return err
+	}
+	settings.Close()
+
+	for _, item := range recoveredSettings {
+		key := makeKey("outbound."+item.name, "setting")
+		if ok, err := hasKey(key); err != nil || ok || item.setting == "" || item.setting == "{}" {
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := db.Exec("INSERT INTO system_config (key, value) VALUES (?, ?)", key, setting); err != nil {
+		if _, err := db.Exec("INSERT INTO system_config (key, value) VALUES (?, ?)", key, item.setting); err != nil {
 			return err
 		}
-		log.Warn("Recovered the setting of outbound %q from the first SQLite migration", name)
+		log.Warn("Recovered the setting of outbound %q from the first SQLite migration", item.name)
 	}
 
 	// Drop obsolete legacy tables so stale foreign keys (e.g. outbound_connections.server_id -> servers.id)

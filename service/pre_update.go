@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -24,28 +25,90 @@ func initUpdatingTicker() {
 			}
 		}
 	}()
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		var previous configure.RoutingASource
-		var lastAttempt time.Time
-		for range ticker.C {
-			source := configure.GetRoutingASource()
+	go runRoutingAAutoUpdater(context.Background(), routingAUpdaterOptions{
+		initialDelay: time.Minute,
+		now:          time.Now,
+		getSource:    configure.GetRoutingASource,
+		wakeCh:       configure.RoutingASourceWakeCh(),
+		updateFn:     service.UpdateRoutingAFromSource,
+	})
+	startGeoAssetsAutoUpdater()
+}
+
+type routingAUpdaterOptions struct {
+	initialDelay time.Duration
+	now          func() time.Time
+	getSource    func() configure.RoutingASource
+	wakeCh       <-chan struct{}
+	updateFn     func() error
+}
+
+func runRoutingAAutoUpdater(ctx context.Context, opts routingAUpdaterOptions) {
+	if opts.now == nil {
+		opts.now = time.Now
+	}
+	if opts.initialDelay < 0 {
+		opts.initialDelay = 0
+	}
+	previous := opts.getSource()
+	var lastAttempt time.Time
+	var nextRun time.Time
+	if previous.URL != "" {
+		nextRun = opts.now().Add(opts.initialDelay)
+	}
+
+	for {
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		if !nextRun.IsZero() {
+			delay := nextRun.Sub(opts.now())
+			if delay < 0 {
+				delay = 0
+			}
+			timer = time.NewTimer(delay)
+			timerC = timer.C
+		}
+
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return
+		case <-opts.wakeCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			source := opts.getSource()
 			if source.URL == "" {
 				previous = source
+				lastAttempt = time.Time{}
+				nextRun = time.Time{}
 				continue
 			}
-			if source == previous && time.Since(lastAttempt) < configure.IntervalHours(source.IntervalHours) {
-				continue
+			now := opts.now()
+			if source.URL != previous.URL || previous.URL == "" || lastAttempt.IsZero() {
+				lastAttempt = now
 			}
 			previous = source
-			lastAttempt = time.Now()
-			if err := service.UpdateRoutingAFromSource(); err != nil {
+			nextRun = lastAttempt.Add(configure.IntervalHours(source.IntervalHours))
+		case <-timerC:
+			source := opts.getSource()
+			if source.URL == "" {
+				previous = source
+				lastAttempt = time.Time{}
+				nextRun = time.Time{}
+				continue
+			}
+			now := opts.now()
+			previous = source
+			lastAttempt = now
+			if err := opts.updateFn(); err != nil {
 				log.Warn("[AutoUpdate] RoutingA: %v", err)
 			}
+			nextRun = lastAttempt.Add(configure.IntervalHours(source.IntervalHours))
 		}
-	}()
-	startGeoAssetsAutoUpdater()
+	}
 }
 
 func checkUpdate() {

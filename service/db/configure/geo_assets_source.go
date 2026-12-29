@@ -65,10 +65,29 @@ func GetGeoAssetsConfig() (cfg GeoAssetsConfig) {
 	return cfg
 }
 
+var geoAssetsConfigWake = make(chan struct{}, 1)
+
+// GeoAssetsConfigWakeCh returns a notification channel signaled whenever
+// SetGeoAssetsConfig persists a change.
+func GeoAssetsConfigWakeCh() <-chan struct{} {
+	return geoAssetsConfigWake
+}
+
+func notifyGeoAssetsConfigChanged() {
+	select {
+	case geoAssetsConfigWake <- struct{}{}:
+	default:
+	}
+}
+
 func SetGeoAssetsConfig(cfg GeoAssetsConfig) error {
 	cfg.GeoIP = normalizeGeoAssetSource(cfg.GeoIP)
 	cfg.GeoSite = normalizeGeoAssetSource(cfg.GeoSite)
-	return db.Set("system", "geoAssetsConfig", cfg)
+	if err := db.Set("system", "geoAssetsConfig", cfg); err != nil {
+		return err
+	}
+	notifyGeoAssetsConfigChanged()
+	return nil
 }
 
 func GetGeoAssetSource(kind string) GeoAssetSource {

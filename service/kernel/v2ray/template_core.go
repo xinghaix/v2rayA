@@ -54,6 +54,7 @@ type Template struct {
 	certPinsLoaded        bool                               `json:"-"`
 	certPins              map[string]configure.CertPinRecord `json:"-"`
 	hasAutoPinCandidates  bool                               `json:"-"`
+	autoPinOutbounds      map[string]struct{}                `json:"-"`
 	transparentModeMerged bool                               `json:"-"`
 }
 

@@ -8,14 +8,18 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+const defaultParserCacheTTL = 60 * time.Second
+
 type parserResult struct {
-	ipv4 []string
-	ipv6 []string
+	ipv4      []string
+	ipv6      []string
+	expiresAt time.Time
 }
 
 type parserCacheKey struct {
@@ -25,8 +29,63 @@ type parserCacheKey struct {
 	countryCode string
 }
 
-var parserCache = make(map[parserCacheKey]parserResult)
-var parserCacheMu sync.Mutex
+var (
+	parserCache      = make(map[parserCacheKey]parserResult)
+	parserCacheMu    sync.Mutex
+	parserCacheTTL   = defaultParserCacheTTL
+	parserCacheNow   = time.Now
+	parserCacheTimer *time.Timer
+)
+
+func pruneParserCacheLocked(now time.Time) {
+	for key, res := range parserCache {
+		if !res.expiresAt.IsZero() && !now.Before(res.expiresAt) {
+			delete(parserCache, key)
+		}
+	}
+}
+
+func scheduleParserCacheSweepLocked(now time.Time) {
+	if parserCacheTimer != nil {
+		parserCacheTimer.Stop()
+		parserCacheTimer = nil
+	}
+	var earliest time.Time
+	for _, res := range parserCache {
+		if res.expiresAt.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || res.expiresAt.Before(earliest) {
+			earliest = res.expiresAt
+		}
+	}
+	if earliest.IsZero() {
+		return
+	}
+	delay := earliest.Sub(now)
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	parserCacheTimer = time.AfterFunc(delay, sweepExpiredParserCache)
+}
+
+func sweepExpiredParserCache() {
+	parserCacheMu.Lock()
+	defer parserCacheMu.Unlock()
+	now := parserCacheNow()
+	pruneParserCacheLocked(now)
+	scheduleParserCacheSweepLocked(now)
+}
+
+func resetParserCache() {
+	parserCacheMu.Lock()
+	defer parserCacheMu.Unlock()
+	if parserCacheTimer != nil {
+		parserCacheTimer.Stop()
+		parserCacheTimer = nil
+	}
+	parserCache = make(map[parserCacheKey]parserResult)
+}
 
 func Parser(filename string, countryCode string) ([]string, []string, error) {
 	realpath, err := asset.GetV2rayLocationAsset(filename)
@@ -36,8 +95,11 @@ func Parser(filename string, countryCode string) ([]string, []string, error) {
 	// Serialize misses, including stat, so a waiter cannot restore an old generation.
 	parserCacheMu.Lock()
 	defer parserCacheMu.Unlock()
+	now := parserCacheNow()
+	pruneParserCacheLocked(now)
 	info, err := os.Stat(realpath)
 	if err != nil {
+		scheduleParserCacheSweepLocked(now)
 		return nil, nil, err
 	}
 
@@ -48,6 +110,11 @@ func Parser(filename string, countryCode string) ([]string, []string, error) {
 		countryCode: countryCode,
 	}
 	if result, ok := parserCache[cacheKey]; ok {
+		if parserCacheTTL > 0 {
+			result.expiresAt = now.Add(parserCacheTTL)
+			parserCache[cacheKey] = result
+			scheduleParserCacheSweepLocked(now)
+		}
 		return result.ipv4, result.ipv6, nil
 	}
 	for key := range parserCache {
@@ -58,16 +125,25 @@ func Parser(filename string, countryCode string) ([]string, []string, error) {
 
 	f, err := os.Open(realpath)
 	if err != nil {
+		scheduleParserCacheSweepLocked(now)
 		return nil, nil, err
 	}
 	defer f.Close()
 
 	ipv4List, ipv6List, err := parseGeoIPReader(f, countryCode)
 	if err != nil {
+		scheduleParserCacheSweepLocked(now)
 		return ipv4List, ipv6List, err
 	}
 
-	parserCache[cacheKey] = parserResult{ipv4: ipv4List, ipv6: ipv6List}
+	if parserCacheTTL > 0 {
+		parserCache[cacheKey] = parserResult{
+			ipv4:      ipv4List,
+			ipv6:      ipv6List,
+			expiresAt: now.Add(parserCacheTTL),
+		}
+		scheduleParserCacheSweepLocked(now)
+	}
 	return ipv4List, ipv6List, nil
 }
 

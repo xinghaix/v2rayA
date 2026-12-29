@@ -973,3 +973,115 @@ func TestCertPinMonitorConnectedReloadHandler(t *testing.T) {
 		t.Fatalf("expected 1 reload when connected node pin drifted, got %d", reloadCalls)
 	}
 }
+
+func TestCertPinCheckSingleNodeGroupsSkipsDBWhenNoUnobservedCandidates(t *testing.T) {
+	setupFreshSubscriptionDB(t)
+
+	origRunning := certPinIsRunningFn
+	origTmpl := certPinRunningTemplateFn
+	t.Cleanup(func() {
+		certPinIsRunningFn = origRunning
+		certPinRunningTemplateFn = origTmpl
+	})
+
+	assertSkipsLockAndDB := func(name string, tmpl *v2ray.Template) {
+		t.Helper()
+		certPinIsRunningFn = func() bool { return true }
+		certPinRunningTemplateFn = func() *v2ray.Template { return tmpl }
+		mon := newCertPinMonitor()
+
+		// Holding ConfigurationMu while invoking checkSingleNodeGroups proves
+		// the fast path returns before acquiring ConfigurationMu or touching SQLite.
+		ConfigurationMu.Lock()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mon.checkSingleNodeGroups(context.Background())
+		}()
+		select {
+		case <-done:
+			ConfigurationMu.Unlock()
+		case <-time.After(300 * time.Millisecond):
+			ConfigurationMu.Unlock()
+			<-done
+			t.Fatalf("%s: checkSingleNodeGroups blocked on ConfigurationMu instead of short-circuiting", name)
+		}
+	}
+
+	// 1. Standard node without allowInsecure -> zero auto-pin candidates.
+	normalObj, err := serverObj.NewFromLink("trojan", "trojan://pw@normal.example.com:443?sni=normal.example.com#normal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: normalObj}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 1, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := configure.NewSetting()
+	cfg.DnsMode = configure.DnsModeOff
+	tmplNormal, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmplNormal.Close()
+	if tmplNormal.HasAutoPinCandidates() || tmplNormal.HasUnobservedAutoPinCandidates() {
+		t.Fatalf("normal node template reported auto-pin candidates: has=%v unobserved=%v",
+			tmplNormal.HasAutoPinCandidates(), tmplNormal.HasUnobservedAutoPinCandidates())
+	}
+	assertSkipsLockAndDB("no-candidates", tmplNormal)
+
+	// 2. Multi-node MultiObservatory group with allowInsecure nodes -> handled by Observatory, not single-node ticker.
+	insec1, err := serverObj.NewFromLink("trojan", "trojan://pw@obs1.example.com:443?sni=m.ctrip.com&allowInsecure=1#obs1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	insec2, err := serverObj.NewFromLink("trojan", "trojan://pw@obs2.example.com:443?sni=m.ctrip.com&allowInsecure=1#obs2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: insec1}, {ServerObj: insec2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{2, 3} {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: id, Outbound: "proxy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tmplObserved, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmplObserved.Close()
+	if !tmplObserved.HasAutoPinCandidates() {
+		t.Fatal("multi-node allowInsecure group must report HasAutoPinCandidates=true")
+	}
+	if !tmplObserved.HasObservedGroup("proxy") {
+		t.Fatal("multi-node group must have MultiObservatory configured")
+	}
+	if tmplObserved.HasUnobservedAutoPinCandidates() {
+		t.Fatal("all-observed multi-node allowInsecure group must report HasUnobservedAutoPinCandidates=false")
+	}
+	assertSkipsLockAndDB("all-observed-multi-node", tmplObserved)
+
+	// 3. Single-node allowInsecure group -> must NOT skip (HasUnobservedAutoPinCandidates=true).
+	if err := configure.ClearConnects("proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 2, Outbound: "proxy"}); err != nil {
+		t.Fatal(err)
+	}
+	tmplSingle, err := v2ray.NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmplSingle.Close()
+	if !tmplSingle.HasUnobservedAutoPinCandidates() {
+		t.Fatal("single-node allowInsecure group must report HasUnobservedAutoPinCandidates=true")
+	}
+}
+

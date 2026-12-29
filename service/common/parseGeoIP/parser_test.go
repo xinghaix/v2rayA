@@ -15,8 +15,8 @@ import (
 func TestParserCache(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XRAY_LOCATION_ASSET", dir)
-	parserCache = make(map[parserCacheKey]parserResult)
-	t.Cleanup(func() { parserCache = make(map[parserCacheKey]parserResult) })
+	resetParserCache()
+	t.Cleanup(resetParserCache)
 	write := func(name string, generation int) {
 		t.Helper()
 		data, err := proto.Marshal(&GeoIPList{Entry: []*GeoIP{
@@ -135,3 +135,68 @@ func TestParseGeoIPRejectsMalformedData(t *testing.T) {
 		t.Fatal("parseGeoIP() accepted malformed data")
 	}
 }
+
+func TestParserCacheExpiresAfterTTL(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XRAY_LOCATION_ASSET", dir)
+
+	origTTL := parserCacheTTL
+	parserCacheTTL = 40 * time.Millisecond
+	resetParserCache()
+	t.Cleanup(func() {
+		parserCacheTTL = origTTL
+		resetParserCache()
+	})
+
+	data, err := proto.Marshal(&GeoIPList{Entry: []*GeoIP{
+		{CountryCode: "CN", Cidr: []*CIDR{{Ip: []byte{1, 1, 0, 0}, Prefix: 16}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ttl.dat"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	first, _, err := Parser("ttl.dat", "CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := Parser("ttl.dat", "CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 1 || len(second) != 1 || &first[0] != &second[0] {
+		t.Fatalf("expected cache hit within TTL, got %v / %v", first, second)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		parserCacheMu.Lock()
+		n := len(parserCache)
+		timer := parserCacheTimer
+		parserCacheMu.Unlock()
+		if n == 0 && timer == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	parserCacheMu.Lock()
+	remaining := len(parserCache)
+	timer := parserCacheTimer
+	parserCacheMu.Unlock()
+	if remaining != 0 || timer != nil {
+		t.Fatalf("after TTL expiry: entries=%d timerActive=%v, want 0/false", remaining, timer != nil)
+	}
+
+	// Subsequent parse after eviction must succeed cleanly and allocate a fresh slice.
+	third, _, err := Parser("ttl.dat", "CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third) != 1 || third[0] != "1.1.0.0/16" || &third[0] == &first[0] {
+		t.Fatalf("expected fresh parse after TTL eviction, got %v", third)
+	}
+}
+

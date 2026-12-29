@@ -1197,6 +1197,9 @@ func (m *certPinMonitor) checkSingleNodeGroups(ctx context.Context) {
 	if !certPinIsRunningFn() || ctx.Err() != nil {
 		return
 	}
+	if runningTmpl := certPinRunningTemplateFn(); runningTmpl != nil && !runningTmpl.HasUnobservedAutoPinCandidates() {
+		return
+	}
 
 	type activeMember struct {
 		ref            configure.NodeRef

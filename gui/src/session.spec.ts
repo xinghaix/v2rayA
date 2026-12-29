@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { onSessionTeardown, resetSession, setSessionStarter } from "./session";
+import {
+  beginAuthMutation,
+  clearPendingRevocation,
+  isAuthMutationInFlight,
+  onSessionTeardown,
+  resetSession,
+  runOrDeferRevocation,
+  setSessionStarter,
+} from "./session";
 import { openDialog, dialogState } from "./composables/useDialog";
 import { useNotify, noticeState } from "./composables/useNotify";
 import { openLoading, loadingState } from "./composables/useLoading";
@@ -33,5 +41,27 @@ describe("resetSession runs the teardown in order", () => {
     expect(noticeState.current).toBeNull();
     expect(loadingState.open.size).toBe(0);
     expect(localStorage.getItem("token")).toBe("tok-2");
+  });
+
+  test("defers external revocation during an in-flight auth mutation", () => {
+    const revoked = vi.fn();
+    expect(isAuthMutationInFlight()).toBe(false);
+    const end = beginAuthMutation();
+    expect(isAuthMutationInFlight()).toBe(true);
+
+    runOrDeferRevocation(revoked);
+    expect(revoked).not.toHaveBeenCalled();
+
+    end();
+    expect(isAuthMutationInFlight()).toBe(false);
+    expect(revoked).toHaveBeenCalledTimes(1);
+
+    // Clearing pending revocation suppresses the deferred callback.
+    const suppressed = vi.fn();
+    const end2 = beginAuthMutation();
+    runOrDeferRevocation(suppressed);
+    clearPendingRevocation();
+    end2();
+    expect(suppressed).not.toHaveBeenCalled();
   });
 });

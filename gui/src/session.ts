@@ -31,11 +31,50 @@ export interface SessionChange {
   backendAddress?: string;
 }
 
+// When this tab submits an auth mutation (such as changing the password), the
+// backend rotates the signing secret and closes active WebSockets with 4401
+// alongside the HTTP response. Deferring external revocation prevents aborting
+// the in-flight request before its own response arrives.
+let authMutationDepth = 0;
+let pendingRevocation: (() => void) | null = null;
+
+export function beginAuthMutation(): () => void {
+  authMutationDepth++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    authMutationDepth = Math.max(0, authMutationDepth - 1);
+    if (authMutationDepth === 0 && pendingRevocation) {
+      const fn = pendingRevocation;
+      pendingRevocation = null;
+      fn();
+    }
+  };
+}
+
+export function clearPendingRevocation(): void {
+  pendingRevocation = null;
+}
+
+export function isAuthMutationInFlight(): boolean {
+  return authMutationDepth > 0;
+}
+
+export function runOrDeferRevocation(fn: () => void): void {
+  if (authMutationDepth > 0) {
+    pendingRevocation = fn;
+    return;
+  }
+  fn();
+}
+
 /** resetSession tears the current session down in order and starts the next one. */
 export async function resetSession(
   change: SessionChange = {},
   pinia: Pinia | undefined = getActivePinia(),
 ): Promise<void> {
+  pendingRevocation = null;
   // 1. what the session started
   for (const fn of [...teardowns]) fn();
   teardowns.clear();

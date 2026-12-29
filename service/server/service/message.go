@@ -9,6 +9,10 @@ import (
 
 const (
 	writeWait = v2ray.ApiFeedInterval
+	// WsCloseSessionRevoked is an RFC 6455 application close code (4000-4999)
+	// telling connected clients that their session token has been revoked.
+	WsCloseSessionRevoked = 4401
+	closeWriteWait        = 200 * time.Millisecond
 )
 
 type MessageHandler struct {
@@ -23,6 +27,50 @@ type Message struct {
 	Body        interface{} `json:"body"`
 }
 
+var (
+	activeMessageHandlersMu sync.Mutex
+	activeMessageHandlers   = make(map[*MessageHandler]struct{})
+)
+
+func registerMessageHandler(h *MessageHandler) {
+	activeMessageHandlersMu.Lock()
+	activeMessageHandlers[h] = struct{}{}
+	activeMessageHandlersMu.Unlock()
+}
+
+func unregisterMessageHandler(h *MessageHandler) {
+	activeMessageHandlersMu.Lock()
+	delete(activeMessageHandlers, h)
+	activeMessageHandlersMu.Unlock()
+}
+
+// CloseAllMessageHandlers disconnects every active WebSocket client with
+// WsCloseSessionRevoked so already-upgraded connections stop receiving updates
+// and idle browsers can immediately sign out without polling.
+func CloseAllMessageHandlers() {
+	activeMessageHandlersMu.Lock()
+	handlers := make([]*MessageHandler, 0, len(activeMessageHandlers))
+	for h := range activeMessageHandlers {
+		handlers = append(handlers, h)
+		delete(activeMessageHandlers, h)
+	}
+	activeMessageHandlersMu.Unlock()
+	if len(handlers) == 0 {
+		return
+	}
+	closePayload := websocket.FormatCloseMessage(WsCloseSessionRevoked, "session revoked")
+	var wg sync.WaitGroup
+	for _, h := range handlers {
+		wg.Add(1)
+		go func(h *MessageHandler) {
+			defer wg.Done()
+			_ = h.conn.WriteControl(websocket.CloseMessage, closePayload, time.Now().Add(closeWriteWait))
+			_ = h.conn.Close()
+		}(h)
+	}
+	wg.Wait()
+}
+
 func NewMessageHandler(conn *websocket.Conn) *MessageHandler {
 	h := &MessageHandler{
 		conn:  conn,
@@ -32,17 +80,32 @@ func NewMessageHandler(conn *websocket.Conn) *MessageHandler {
 		box := v2ray.ApiFeed.SubscribeMessage(product)
 		h.boxes[product] = box
 	}
+	registerMessageHandler(h)
 	return h
+}
+
+// CloseWithCode sends a bounded RFC 6455 close control frame before closing.
+func (h *MessageHandler) CloseWithCode(code int, reason string) {
+	_ = h.conn.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(code, reason),
+		time.Now().Add(closeWriteWait),
+	)
+	h.Close()
+}
+
+// Close unregisters the handler, cancels feed subscriptions, and closes the socket.
+func (h *MessageHandler) Close() {
+	unregisterMessageHandler(h)
+	for product := range h.boxes {
+		h.boxes[product].Cancel()
+	}
+	_ = h.conn.Close()
 }
 
 // Read should be invoked only once
 func (h *MessageHandler) Read() {
-	defer func() {
-		for product := range h.boxes {
-			h.boxes[product].Cancel()
-		}
-		h.conn.Close()
-	}()
+	defer h.Close()
 	for {
 		if _, _, err := h.conn.ReadMessage(); err != nil {
 			//log.Println(err)

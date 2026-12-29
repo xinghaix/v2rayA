@@ -271,17 +271,26 @@ func Run() error {
 		noAuth.GET("account", controller.GetAccount)
 		noAuth.POST("account", controller.PostAccount)
 	}
+	requireAccount := func(ctx *gin.Context) {
+		if !configure.HasAnyAccounts() {
+			common.ResponseNoCache(ctx, common.UNAUTHORIZED, gin.H{
+				"first": true,
+			})
+			ctx.Abort()
+			return
+		}
+	}
+	authNoCache := root.Group("api",
+		nocache,
+		requireAccount,
+		jwt.JWTAuth(false),
+	)
+	{
+		authNoCache.PUT("password", controller.PutPassword)
+	}
 	auth := root.Group("api",
 		nocache,
-		func(ctx *gin.Context) {
-			if !configure.HasAnyAccounts() {
-				common.Response(ctx, common.UNAUTHORIZED, gin.H{
-					"first": true,
-				})
-				ctx.Abort()
-				return
-			}
-		},
+		requireAccount,
 		jwt.JWTAuth(false),
 		reqCache.ReqCache,
 	)

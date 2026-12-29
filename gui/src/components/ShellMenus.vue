@@ -2,23 +2,31 @@
 // The theme, language and account menus of the shell: icon buttons in
 // the top app bar (medium and compact windows), list items at the bottom
 // of the navigation drawer (expanded windows).
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   mdiAccountCircleOutline,
+  mdiKeyVariant,
   mdiLogout,
   mdiPalette,
   mdiTranslate,
 } from "@mdi/js";
+import { useDialog } from "@/composables/useDialog";
 import { ensureLocaleLoaded } from "@/plugins/i18n";
 import { resetSession } from "@/session";
 import { useAppStore } from "@/stores/app";
 import { languages } from "./languages";
 import ThemePanel from "./ThemePanel.vue";
 
+const ChangePasswordDialog = defineAsyncComponent(
+  () => import("@/dialogs/ChangePassword.vue"),
+);
+
 defineProps<{ variant: "icons" | "list" }>();
+const emit = defineEmits<{ action: [] }>();
 const { t, locale } = useI18n();
 const store = useAppStore();
+const { open } = useDialog();
 
 const currentLang = computed(
   () => languages.find((l) => l.flag === locale.value)?.label ?? locale.value,
@@ -28,7 +36,12 @@ async function setLanguage(flag: string) {
   store.setLanguage(flag);
   locale.value = flag;
 }
+function openChangePassword() {
+  emit("action");
+  open(ChangePasswordDialog, {}, { width: 420 });
+}
 function logout() {
+  emit("action");
   void resetSession({ token: "" });
 }
 </script>
@@ -116,6 +129,12 @@ function logout() {
         </v-list-item-title>
       </v-list-item>
       <v-divider />
+      <v-list-item
+        v-if="store.loggedIn"
+        :prepend-icon="mdiKeyVariant"
+        :title="t('operations.changePassword')"
+        @click="openChangePassword"
+      />
       <v-list-item
         :prepend-icon="mdiLogout"
         :title="t('operations.logout')"

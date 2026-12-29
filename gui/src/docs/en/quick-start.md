@@ -6,6 +6,8 @@ This page in the browser configures v2rayA and shows its state; the service runs
 
 The first account registered is the administrator; there is no other account. Registration asks for a username and a password of 6 to 32 characters and needs no existing credentials, so on a shared network restrict who can reach port 2017 before you register, or run the service with `--address 127.0.0.1:2017` for local use only.
 
+Once signed in, you can change the password from the account menu (**Change Password**). You must enter the current password and a different new password of 6 to 32 bytes; changing the password rotates the session signing key, disconnects active WebSockets, and signs out all sessions so you sign in again with the new password.
+
 A forgotten password is reset from the command line, with the service stopped:
 
 ```sh

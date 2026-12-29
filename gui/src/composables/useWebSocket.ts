@@ -11,10 +11,18 @@ export interface MessageSocket {
   stop(): void;
 }
 
-export function createMessageSocket(handlers: {
+export const WS_CLOSE_SESSION_REVOKED = 4401;
+
+export interface MessageSocketHandlers {
   onMessage(msg: WsMessage): void;
   onOpen(): void;
-}): MessageSocket {
+  onRevoked?(): void;
+  onDisconnectCheck?(): void;
+}
+
+export function createMessageSocket(
+  handlers: MessageSocketHandlers,
+): MessageSocket {
   let ws: WebSocket | null = null;
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -33,9 +41,11 @@ export function createMessageSocket(handlers: {
 
   function connect() {
     if (stopped) return;
+    let opened = false;
     const socket = new WebSocket(url());
     ws = socket;
     socket.onopen = () => {
+      opened = true;
       retries = 0;
       handlers.onOpen();
     };
@@ -50,15 +60,26 @@ export function createMessageSocket(handlers: {
       }
       handlers.onMessage(msg as Parameters<typeof handlers.onMessage>[0]);
     };
-    socket.onclose = () => {
+    socket.onclose = (ev) => {
       socket.onmessage = null;
       if (ws === socket) ws = null;
       if (stopped) return;
+      if (ev?.code === WS_CLOSE_SESSION_REVOKED) {
+        stopped = true;
+        handlers.onRevoked?.();
+        return;
+      }
+      // Browser WebSockets hide HTTP 401 on reconnect and reverse proxies may
+      // rewrite close code 4401 to 1006. Trigger a single auth check so idle
+      // revoked sessions sign out instead of retrying forever.
+      if (!opened || ev?.code === 1006) {
+        handlers.onDisconnectCheck?.();
+      }
       const delay = Math.min(1000 * 2 ** retries, 30_000);
       retries++;
       timer = setTimeout(() => {
         timer = null;
-        if (ws === null) connect();
+        if (ws === null && !stopped) connect();
       }, delay);
     };
   }
@@ -86,10 +107,9 @@ export function createMessageSocket(handlers: {
 }
 
 /** useMessageSocket binds a socket to the current effect scope: it stops when the scope does. */
-export function useMessageSocket(handlers: {
-  onMessage(msg: WsMessage): void;
-  onOpen(): void;
-}): MessageSocket {
+export function useMessageSocket(
+  handlers: MessageSocketHandlers,
+): MessageSocket {
   const socket = createMessageSocket(handlers);
   onScopeDispose(() => socket.stop());
   return socket;

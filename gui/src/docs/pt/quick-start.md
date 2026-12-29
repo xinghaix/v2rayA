@@ -6,6 +6,8 @@ Esta página no navegador configura o v2rayA e mostra seu estado; o serviço é 
 
 A primeira conta registrada é a de administrador; não há outra conta. O registro pede um nome de usuário e uma senha de 6 a 32 caracteres e não exige credenciais existentes; por isso, em uma rede compartilhada, restrinja quem pode acessar a porta 2017 antes de se registrar, ou execute o serviço com `--address 127.0.0.1:2017` para uso apenas local.
 
+Depois de entrar, você pode alterar a senha no menu da conta (**Alterar senha**). É necessário informar a senha atual e uma nova senha diferente de 6 a 32 bytes; a alteração rotaciona a chave de assinatura das sessões, desconecta os WebSockets ativos e encerra todas as sessões para que você entre novamente com a nova senha.
+
 Para redefinir uma senha esquecida, use a linha de comando com o serviço parado:
 
 ```sh

@@ -1,12 +1,14 @@
 package service
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 
 	"github.com/v2rayA/v2rayA/common"
 	"github.com/v2rayA/v2rayA/db/configure"
 	"github.com/v2rayA/v2rayA/pkg/server/jwt"
+	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
 func Login(username, password string) (token string, err error) {
@@ -36,6 +38,34 @@ func Register(username, password string) (token string, err error) {
 		return
 	}
 	return Login(username, password)
+}
+
+func ChangePassword(username, currentPassword, newPassword string) error {
+	if username == "" || !configure.ExistsAccount(username) {
+		return common.Coded("SESSION_INVALID", fmt.Errorf("the session token is not valid; sign in again"), nil)
+	}
+	if ok, err := ValidPasswordLength(newPassword); !ok {
+		return common.Coded("INVALID_PASSWORD_LENGTH", err, nil)
+	}
+	if !IsValidAccount(username, currentPassword) {
+		return common.Coded("WRONG_PASSWORD", fmt.Errorf("current password is incorrect"), nil)
+	}
+	if newPassword == currentPassword {
+		return common.Coded("SAME_PASSWORD", fmt.Errorf("new password must be different from current password"), nil)
+	}
+	hash, err := common.HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+	if err := jwt.RotateSecret(func(tx *sql.Tx) error {
+		return configure.SetAccountTx(tx, username, hash)
+	}); err != nil {
+		return err
+	}
+	common.RespCache.Purge()
+	CloseAllMessageHandlers()
+	log.Info("password changed for account %q", username)
+	return nil
 }
 
 func ValidPasswordLength(password string) (bool, error) {

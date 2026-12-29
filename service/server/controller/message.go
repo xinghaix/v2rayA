@@ -42,6 +42,10 @@ func WsMessage(ctx *gin.Context) {
 		return
 	}
 	h := service.NewMessageHandler(conn)
+	if !jwt.ValidateToken(token) {
+		h.CloseWithCode(service.WsCloseSessionRevoked, "session revoked")
+		return
+	}
 	go h.Write()
 	go h.Read()
 }

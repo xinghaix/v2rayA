@@ -683,6 +683,12 @@ func RemoveOutbound(outbound string) (err error) {
 func SetAccount(username, password string) (err error) {
 	return db.Set("accounts", username, password)
 }
+func SetAccountTx(tx *sql.Tx, username, password string) error {
+	if err := db.SetTx(tx, "accounts", username, password); err != nil {
+		return err
+	}
+	return db.DeleteLegacyAccountTx(tx, username)
+}
 func ResetAccounts() (err error) {
 	accounts, err := GetAccounts()
 	if err != nil {

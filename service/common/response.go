@@ -42,20 +42,7 @@ const (
 	RequestIdHeader = "X-V2raya-Request-Id"
 )
 
-// 当code为FAIL时，data为string类型返回给前端的消息
-func Response(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
-	if reqId := ctx.GetHeader(RequestIdHeader); reqId != "" {
-		if resp, ok := RespCache.Get(reqId); ok {
-			ctx.JSON(resp.Status, resp.Body)
-			return resp.Status, resp.Body
-		}
-		defer func() {
-			RespCache.Add(reqId, Resp{
-				Status: status,
-				Body:   body,
-			})
-		}()
-	}
+func writeResponse(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
 	status = http.StatusOK
 	if code == UNAUTHORIZED {
 		code = FAIL
@@ -92,6 +79,28 @@ func Response(ctx *gin.Context, code Code, data interface{}) (status int, body g
 	return status, body
 }
 
+// 当code为FAIL时，data为string类型返回给前端的消息
+func Response(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
+	if reqId := ctx.GetHeader(RequestIdHeader); reqId != "" {
+		if resp, ok := RespCache.Get(reqId); ok {
+			ctx.JSON(resp.Status, resp.Body)
+			return resp.Status, resp.Body
+		}
+		defer func() {
+			RespCache.Add(reqId, Resp{
+				Status: status,
+				Body:   body,
+			})
+		}()
+	}
+	return writeResponse(ctx, code, data)
+}
+
+// ResponseNoCache sends a JSON response without reading from or writing to RespCache.
+func ResponseNoCache(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
+	return writeResponse(ctx, code, data)
+}
+
 func ResponseError(ctx *gin.Context, err error) {
 	var coded *CodedError
 	if errors.As(err, &coded) {
@@ -100,6 +109,20 @@ func ResponseError(ctx *gin.Context, err error) {
 	}
 	Response(ctx, FAIL, err.Error())
 }
+
+func ResponseErrorNoCache(ctx *gin.Context, err error) {
+	var coded *CodedError
+	if errors.As(err, &coded) {
+		ResponseNoCache(ctx, FAIL, codedResponse{err: err, coded: coded})
+		return
+	}
+	ResponseNoCache(ctx, FAIL, err.Error())
+}
+
 func ResponseSuccess(ctx *gin.Context, data interface{}) {
 	Response(ctx, SUCCESS, data)
+}
+
+func ResponseSuccessNoCache(ctx *gin.Context, data interface{}) {
+	ResponseNoCache(ctx, SUCCESS, data)
 }

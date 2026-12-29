@@ -63,7 +63,13 @@ import { isSection } from "@/docs";
 import { getRepoLinks } from "@/lib/repo";
 import { languages } from "@/components/languages";
 import { shouldShowOnboarding } from "@/dialogs/onboardingState";
-import { onSessionTeardown, setSessionStarter } from "@/session";
+import {
+  isAuthMutationInFlight,
+  onSessionTeardown,
+  resetSession,
+  runOrDeferRevocation,
+  setSessionStarter,
+} from "@/session";
 import { setRefresher } from "@/session/refresh";
 import { useAppStore, type Running } from "@/stores/app";
 import { runningOf } from "@/views/nodes/model";
@@ -316,6 +322,18 @@ function onMessage(msg: WsMessage) {
   }
 }
 
+let signingOut = false;
+async function forceSignOut(announce = false) {
+  if (!store.loggedIn || signingOut) return;
+  signingOut = true;
+  try {
+    await resetSession({ token: "" });
+    if (announce) notify.warning(t("backend.SESSION_INVALID"));
+  } finally {
+    signingOut = false;
+  }
+}
+
 async function startSession() {
   onSessionTeardown(() => {
     traffic.reset();
@@ -346,6 +364,15 @@ async function startSession() {
     onMessage,
     // messages are not replayed: every open re-syncs the state
     onOpen: () => void pageRef.value?.sync?.(),
+    onRevoked: () => {
+      runOrDeferRevocation(() => void forceSignOut(true));
+    },
+    onDisconnectCheck: () => {
+      if (!store.loggedIn || isAuthMutationInFlight()) return;
+      void getOutbounds().catch(() => {
+        // 401 triggers clientHooks.onUnauthorized -> resetSession({ token: "" })
+      });
+    },
   });
   onSessionTeardown(() => socket.stop());
   socket.start();
@@ -471,12 +498,23 @@ function openHash() {
   store.view = "docs";
   history.replaceState(null, "", location.pathname + location.search);
 }
+function onStorage(ev: StorageEvent) {
+  if (ev.storageArea && ev.storageArea !== localStorage) return;
+  if (ev.key !== null && ev.key !== "token") return;
+  if (!ev.newValue && store.loggedIn) {
+    runOrDeferRevocation(() => void forceSignOut(false));
+  }
+}
 onMounted(() => {
   window.addEventListener("hashchange", openHash);
+  window.addEventListener("storage", onStorage);
   openHash();
   void startSession();
 });
-onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
+onBeforeUnmount(() => {
+  window.removeEventListener("hashchange", openHash);
+  window.removeEventListener("storage", onStorage);
+});
 </script>
 
 <template>
@@ -557,7 +595,7 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
                 barMenu = false;
               "
             />
-            <ShellMenus variant="list" />
+            <ShellMenus variant="list" @action="barMenu = false" />
           </v-list>
         </v-menu>
       </template>

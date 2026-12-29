@@ -2,6 +2,7 @@ package jwt
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"strings"
 	"sync"
@@ -59,6 +60,42 @@ func loadSecret() []byte {
 	}
 	persisted = true
 	return secret
+}
+
+// RotateSecret atomically runs beforeCommit (if non-nil) and persists a fresh
+// 32-byte signing secret in the same SQLite transaction, then swaps the
+// in-memory secret under secretMu so all previously issued tokens are revoked
+// immediately without maintaining a token blacklist.
+func RotateSecret(beforeCommit func(tx *sql.Tx) error) error {
+	newSecret := randomSecret()
+	secretMu.Lock()
+	defer secretMu.Unlock()
+
+	tx, err := db.GetDB().Begin()
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	if beforeCommit != nil {
+		if err := beforeCommit(tx); err != nil {
+			return err
+		}
+	}
+	if err := db.SetTx(tx, secretBucket, secretKey, hex.EncodeToString(newSecret)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	secret = newSecret
+	persisted = true
+	return nil
 }
 
 func randomSecret() []byte {

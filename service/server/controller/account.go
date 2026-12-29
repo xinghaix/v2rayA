@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -18,7 +19,10 @@ func GetAccount(ctx *gin.Context) {
 	})
 }
 
-var loginSessions = make(chan interface{}, 1)
+var (
+	loginSessions         = make(chan interface{}, 1)
+	passwordThrottleDelay = 500 * time.Millisecond
+)
 
 func PostLogin(ctx *gin.Context) {
 	var data struct {
@@ -88,4 +92,49 @@ func PostAccount(ctx *gin.Context) {
 	common.ResponseSuccess(ctx, gin.H{
 		"token": token,
 	})
+}
+
+func PutPassword(ctx *gin.Context) {
+	username := ctx.GetString("Name")
+	if username == "" {
+		common.ResponseNoCache(ctx, common.UNAUTHORIZED, common.Coded("SESSION_INVALID", logError("the session token is not valid; sign in again"), nil))
+		ctx.Abort()
+		return
+	}
+	var data struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	// Cap and decode the body before taking the one-at-a-time auth semaphore.
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 4096)
+	if err := ctx.ShouldBindJSON(&data); err != nil {
+		err := badRequest("currentPassword and newPassword", "request body must be {\"currentPassword\": string, \"newPassword\": string}")
+		ctx.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
+			"code": common.FAIL, "message": err.Error(), "data": nil, "errorCode": "BAD_REQUEST",
+			"params": gin.H{"field": "currentPassword and newPassword"},
+		})
+		return
+	}
+	select {
+	case loginSessions <- nil:
+	case <-ctx.Request.Context().Done():
+		return
+	}
+	defer func() {
+		if passwordThrottleDelay > 0 {
+			time.Sleep(passwordThrottleDelay)
+		}
+		<-loginSessions
+	}()
+	if err := service.ChangePassword(username, data.CurrentPassword, data.NewPassword); err != nil {
+		var coded *common.CodedError
+		if errors.As(err, &coded) && coded.Code == "SESSION_INVALID" {
+			common.ResponseNoCache(ctx, common.UNAUTHORIZED, common.Coded(coded.Code, logError(err), coded.Params))
+			ctx.Abort()
+			return
+		}
+		common.ResponseErrorNoCache(ctx, logError(err))
+		return
+	}
+	common.ResponseSuccessNoCache(ctx, nil)
 }

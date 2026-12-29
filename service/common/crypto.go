@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,17 +19,27 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// HashPassword hashes a password with bcrypt and returns an error instead of
+// falling back to the legacy MD5 format.
+func HashPassword(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
 // CryptoPwd 使用 bcrypt 加密密码。
 // 如果 bcrypt 失败（极少情况），回退到旧版 MD5 哈希方式以保持兼容。
 func CryptoPwd(password string) string {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := HashPassword(password)
 	if err != nil {
 		// fallback to legacy hash on error
 		shaed := sha512.Sum512_256([]byte(password))
 		pwd := md5.Sum(shaed[:])
 		return fmt.Sprintf("%x", pwd)
 	}
-	return string(hash)
+	return hash
 }
 
 // isBcryptHash 判断字符串是否为 bcrypt 哈希（以 $2a$、$2b$ 或 $2y$ 开头）
@@ -56,7 +67,8 @@ func CheckPassword(password, hash string) bool {
 	if isLegacyMD5Hash(hash) {
 		shaed := sha512.Sum512_256([]byte(password))
 		pwd := md5.Sum(shaed[:])
-		return fmt.Sprintf("%x", pwd) == hash
+		sum := fmt.Sprintf("%x", pwd)
+		return subtle.ConstantTimeCompare([]byte(sum), []byte(strings.ToLower(hash))) == 1
 	}
 	return false
 }

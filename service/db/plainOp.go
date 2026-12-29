@@ -150,6 +150,16 @@ func Delete(bucket string, key string) error {
 	return err
 }
 
+// DeleteLegacyAccountTx removes any legacy unprefixed account key in system_config
+// inside an existing transaction so password updates do not leave stale hashes behind.
+func DeleteLegacyAccountTx(tx *sql.Tx, username string) error {
+	if username == "" || strings.Contains(username, ":") {
+		return nil
+	}
+	_, err := tx.Exec("DELETE FROM system_config WHERE key = ?", username)
+	return err
+}
+
 // BucketClear removes all entries from the specified bucket in system_config table.
 func BucketClear(bucket string) error {
 	db := GetDB()

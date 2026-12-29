@@ -39,6 +39,10 @@ export const postAccount = (body: { username: string; password: string }) =>
   call<{ token: string }>({ url: "account", method: "post", data: body });
 export const postLogin = (body: { username: string; password: string }) =>
   call<{ token: string }>({ url: "login", method: "post", data: body });
+export const putPassword = (body: {
+  currentPassword: string;
+  newPassword: string;
+}) => call<null>({ url: "password", method: "put", data: body });
 export const getVersion = () =>
   call<VersionResponse>({ url: "version", method: "get" });
 export const getParams = () =>

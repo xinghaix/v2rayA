@@ -136,6 +136,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.ref }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           name: linux-amd64
@@ -182,9 +183,59 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          REPO: ${{ github.repository }}
+          LOWERCASE_OWNER: ${{ github.repository_owner }}
         run: |
+          NOTES_FILE=".github/release-notes/${TAG}.md"
+          if [ ! -s "$NOTES_FILE" ]; then
+            NOTES_FILE="$(mktemp)"
+            PREV_TAG="$(git tag --list 'v*.*.*-*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+            if [ -n "$PREV_TAG" ]; then
+              COMMITS="$(git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..${TAG}")"
+              COMPARE_LINE="**Full Changelog / 完整变更记录**: https://github.com/${REPO}/compare/${PREV_TAG}...${TAG}"
+            else
+              COMMITS="$(git log --no-merges -n 20 --pretty=format:'- %s (%h)' "${TAG}")"
+              COMPARE_LINE="**Full Changelog / 完整变更记录**: https://github.com/${REPO}/commits/${TAG}"
+            fi
+            OWNER_LOWER="${LOWERCASE_OWNER,,}"
+            {
+              echo "## English"
+              echo ""
+              echo "### What's Changed"
+              if [ -n "$COMMITS" ]; then
+                printf '%s\n' "$COMMITS"
+              else
+                echo "- Maintenance release."
+              fi
+              echo ""
+              echo "### Docker & Binaries"
+              echo "- **Multi-arch Docker image (GHCR)**: \`ghcr.io/${OWNER_LOWER}/v2raya:${TAG}\` (\`linux/amd64\`, \`linux/arm64\`, \`linux/arm/v7\`, \`linux/riscv64\`)"
+              echo "- **Prebuilt binaries**: \`v2raya\` and \`v2raya_core\` for \`x64\`, \`arm64\`, \`armv7\`, and \`riscv64\`, plus \`web.tar.gz\` and \`.sha256.txt\` checksums attached below."
+              echo ""
+              echo "---"
+              echo ""
+              echo "## 中文"
+              echo ""
+              echo "### 更新内容"
+              if [ -n "$COMMITS" ]; then
+                printf '%s\n' "$COMMITS"
+              else
+                echo "- 常规维护版本发布。"
+              fi
+              echo ""
+              echo "### Docker 与二进制包"
+              echo "- **多架构 Docker 镜像（GHCR）**：\`ghcr.io/${OWNER_LOWER}/v2raya:${TAG}\`（支持 \`linux/amd64\`、\`linux/arm64\`、\`linux/arm/v7\`、\`linux/riscv64\`）"
+              echo "- **预编译二进制**：下方附件包含 \`x64\`、\`arm64\`、\`armv7\`、\`riscv64\` 架构的 \`v2raya\` / \`v2raya_core\`、\`web.tar.gz\` 以及对应 \`.sha256.txt\` 校验文件。"
+              echo ""
+              echo "---"
+              echo ""
+              echo "$COMPARE_LINE"
+            } > "$NOTES_FILE"
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
           fi
           gh release upload "$TAG" release/* --clobber
       - name: Set up QEMU

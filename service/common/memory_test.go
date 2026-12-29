@@ -19,6 +19,9 @@ func allocateTransientBurst() {
 }
 
 func TestFreeOSMemoryReclamationMatchesDoubleGC(t *testing.T) {
+	prevGC := debug.SetGCPercent(-1)
+	defer debug.SetGCPercent(prevGC)
+
 	measure := func(label string, fn func()) (dur time.Duration, gcDelta uint32, heapAlloc, heapReleased uint64) {
 		debug.FreeOSMemory()
 		allocateTransientBurst()

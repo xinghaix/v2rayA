@@ -3,6 +3,7 @@ package conf
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -495,3 +496,121 @@ func TestLoaderIsolatesDirectlyRoutedAndSecondaryAllBadGroupWithBlackhole(t *tes
 		}
 	})
 }
+
+func TestLoaderParsesStickyPolicyAndPrunesDroppedTags(t *testing.T) {
+	t.Run("preserves valid stickyPolicy fields on multiObservatory entry", func(t *testing.T) {
+		doc := `{
+  "outbounds": [
+    {"tag": "『good-a』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1081}]}},
+    {"tag": "『good-b』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1082}]}},
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "balancerTag": "proxy"}],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["『good-a』", "『good-b』"],
+      "fallbackTag": "『good-a』",
+      "strategy": {"type": "leastping"}
+    }]
+  },
+  "multiObservatory": {
+    "observers": [{
+      "tag": "proxy",
+      "settings": {
+        "subjectSelector": ["『good-a』", "『good-b』"],
+        "probeURL": "https://www.gstatic.com/generate_204",
+        "probeInterval": "60s"
+      },
+      "stickyPolicy": {
+        "type": "stickyfailover",
+        "preferredTag": "『good-b』",
+        "initialStickyTag": "『good-a』",
+        "consecutiveFailures": 4,
+        "recoveryMode": "faster",
+        "recoverySuccesses": 6,
+        "recoveryMinDwellMinutes": 15,
+        "recoveryAdvantageMs": 40
+      }
+    }]
+  }
+}`
+		cfg := loadBothWays(t, []byte(doc))
+		mo := multiObsConfigOf(t, cfg)
+		if len(mo.Observers) != 1 {
+			t.Fatalf("observers = %d, want 1", len(mo.Observers))
+		}
+		var pol multiobs.StickyPolicy
+		if err := json.Unmarshal(mo.Observers[0].GetPolicyJson(), &pol); err != nil {
+			t.Fatalf("unmarshal PolicyJson: %v", err)
+		}
+		if pol.Type != "stickyfailover" || pol.PreferredTag != "『good-b』" || pol.InitialStickyTag != "『good-a』" {
+			t.Fatalf("unexpected stickyPolicy: %+v", pol)
+		}
+		if pol.ConsecutiveFailures != 4 || pol.RecoveryMode != "faster" || pol.RecoverySuccesses != 6 ||
+			pol.RecoveryMinDwellMinutes == nil || *pol.RecoveryMinDwellMinutes != 15 || pol.RecoveryAdvantageMs != 40 {
+			t.Fatalf("unexpected failover params: %+v", pol)
+		}
+	})
+
+	t.Run("prunes dropped invalid outbound tags from preferredTag and initialStickyTag", func(t *testing.T) {
+		doc := `{
+  "outbounds": [
+    {
+      "tag": "『bad-reality』",
+      "protocol": "vless",
+      "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "b831381d-6324-4d53-ad4f-8cda48b30811", "encryption": "none"}]}]},
+      "streamSettings": {"network": "ws", "security": "reality", "realitySettings": {"serverName": "example.com", "fingerprint": "chrome", "publicKey": "short"}}
+    },
+    {"tag": "『good-a』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1081}]}},
+    {"tag": "『good-b』", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 1082}]}},
+    {"tag": "direct", "protocol": "freedom"}
+  ],
+  "routing": {
+    "rules": [{"type": "field", "port": "0-65535", "balancerTag": "proxy"}],
+    "balancers": [{
+      "tag": "proxy",
+      "selector": ["『bad-reality』", "『good-a』", "『good-b』"],
+      "fallbackTag": "『bad-reality』",
+      "strategy": {"type": "leastping"}
+    }]
+  },
+  "multiObservatory": {
+    "observers": [{
+      "tag": "proxy",
+      "settings": {
+        "subjectSelector": ["『bad-reality』", "『good-a』", "『good-b』"],
+        "probeURL": "https://www.gstatic.com/generate_204",
+        "probeInterval": "60s"
+      },
+      "stickyPolicy": {
+        "type": "stickyfailover",
+        "preferredTag": "『bad-reality』",
+        "initialStickyTag": "『bad-reality』",
+        "consecutiveFailures": 3,
+        "recoveryMode": "return"
+      }
+    }]
+  }
+}`
+		cfg := loadBothWays(t, []byte(doc))
+		mo := multiObsConfigOf(t, cfg)
+		if len(mo.Observers) != 1 {
+			t.Fatalf("observers = %d, want 1", len(mo.Observers))
+		}
+		if want := []string{"『good-a』", "『good-b』"}; !reflect.DeepEqual(mo.Observers[0].SubjectSelector, want) {
+			t.Fatalf("subjectSelector = %v, want %v", mo.Observers[0].SubjectSelector, want)
+		}
+		var pol multiobs.StickyPolicy
+		if err := json.Unmarshal(mo.Observers[0].GetPolicyJson(), &pol); err != nil {
+			t.Fatalf("unmarshal PolicyJson: %v", err)
+		}
+		if pol.PreferredTag != "" {
+			t.Fatalf("expected dropped preferredTag to be cleared, got %q", pol.PreferredTag)
+		}
+		if pol.InitialStickyTag != "" {
+			t.Fatalf("expected dropped initialStickyTag to be cleared, got %q", pol.InitialStickyTag)
+		}
+	})
+}
+

@@ -882,9 +882,66 @@ export default {
     probeInterval: "Интервал проверки",
     type: "Тип",
     strategies: {
+      stickyLeastPing: "Приоритет стабильности",
+      stickyLeastPingRecommended: "Приоритет стабильности (Рекомендуется)",
+      stickyFailover: "Приоритет отказоустойчивости",
       leastLoad: "Наименьшая нагрузка",
       roundRobin: "По очереди",
       random: "Случайно",
+    },
+    sticky: {
+      customSettings: "Дополнительные настройки",
+      recommendedBadge: "Рекомендуемые",
+      customizedBadge: "Изменено",
+      resetRecommended: "Сбросить к рекомендуемым",
+      tolerance: "Порог переключения",
+      consecutiveWins: "Побед подряд",
+      minDwell: "Мин. время удержания",
+      timesSuffix: "раз",
+      minutesSuffix: "мин",
+      dwellHint:
+        "0 отключает минимальное время удержания. Аварийное переключение не ждёт.",
+      preferredNode: "Предпочтительный узел",
+      preferredAuto: "Автовыбор узла с наименьшей задержкой",
+      consecutiveFailures: "Сбоев подряд",
+      recoveryPolicy: "Политика возврата",
+      recoveryKeep: "Оставаться на текущем узле",
+      recoveryReturn: "Вернуться после восстановления",
+      recoveryFaster: "Вернуться, если заметно быстрее",
+      recoverySuccesses: "Успехов для возврата",
+      recoveryAdvantage: "Преимущество по задержке",
+      recoveryDwellHint:
+        "Время удержания отсчитывается с момента перехода на резервный узел; 0 — без ограничения. Аварийное переключение не ждёт.",
+      invalidUrl: "Введите корректный URL проверки HTTP или HTTPS",
+      invalidInterval: "Укажите интервал от 1с до 365д (например, 60s или 1m)",
+      invalidIntegerRange: "Введите целое число от {min} до {max}",
+      summaryStableInvalid: "Проверьте параметры переключения ниже.",
+      summaryStableDwellLead:
+        "Удерживает текущий узел не менее {stay} мин. Переключается, только если один и тот же кандидат быстрее более чем на {gap} ms в {wins} проверках подряд. При сбое — сразу.",
+      summaryStableDwellLower:
+        "Удерживает текущий узел не менее {stay} мин. Переключается, только если один и тот же кандидат быстрее в {wins} проверках подряд. При сбое — сразу.",
+      summaryStableNoDwellLead:
+        "Переключается, только если один и тот же кандидат быстрее более чем на {gap} ms в {wins} проверках подряд. При сбое — сразу.",
+      summaryStableNoDwellLower:
+        "Переключается, только если один и тот же кандидат быстрее в {wins} проверках подряд. При сбое — сразу.",
+      summaryFailoverInvalid: "Проверьте количество сбоев подряд ниже.",
+      summaryFailoverAuto:
+        "Сначала выбирает узел с наименьшей задержкой. После {miss} сбоев проверки подряд переключается на самый быстрый доступный узел.",
+      summaryFailoverManual:
+        "Предпочитает {node}. После {miss} сбоев проверки подряд переключается на самый быстрый доступный узел.",
+      recoveryDescKeep:
+        "Остаётся на резервном узле, пока он работает, даже после восстановления основного.",
+      recoveryDescInvalid: "Проверьте параметры возврата ниже.",
+      recoveryTargetAuto: "первоначальный узел",
+      recoveryTargetManual: "предпочтительный узел",
+      recoveryDescReturnDwell:
+        "Возвращается, когда резервный узел проработал не менее {stay} мин, а {target} прошёл {success} успешных проверок подряд.",
+      recoveryDescReturnNoDwell:
+        "Возвращается, когда {target} прошёл {success} успешных проверок подряд.",
+      recoveryDescFasterDwell:
+        "Возвращается, когда резервный узел проработал не менее {stay} мин, а {target} прошёл {success} успешных проверок подряд и быстрее минимум на {gap} ms.",
+      recoveryDescFasterNoDwell:
+        "Возвращается, когда {target} прошёл {success} успешных проверок подряд и быстрее минимум на {gap} ms.",
     },
   },
   proxyGroup: {

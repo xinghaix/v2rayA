@@ -869,9 +869,66 @@ export default {
     probeInterval: "탐색 간격",
     type: "유형",
     strategies: {
+      stickyLeastPing: "안정 우선",
+      stickyLeastPingRecommended: "안정 우선 (권장)",
+      stickyFailover: "장애 조치 우선",
       leastLoad: "최소 부하",
       roundRobin: "순차 선택",
       random: "무작위 선택",
+    },
+    sticky: {
+      customSettings: "사용자 지정 설정",
+      recommendedBadge: "권장값",
+      customizedBadge: "사용자 지정됨",
+      resetRecommended: "권장값 복원",
+      tolerance: "전환 허용 오차",
+      consecutiveWins: "연속 우세 횟수",
+      minDwell: "최소 유지 시간",
+      timesSuffix: "회",
+      minutesSuffix: "분",
+      dwellHint:
+        "0으로 설정하면 최소 유지 시간을 제한하지 않습니다. 장애 조치 시에는 기다리지 않습니다.",
+      preferredNode: "선호 노드",
+      preferredAuto: "지연이 가장 낮은 노드 자동 선택",
+      consecutiveFailures: "연속 실패 횟수",
+      recoveryPolicy: "복구 정책",
+      recoveryKeep: "현재 노드 유지",
+      recoveryReturn: "복구 후 되돌아가기",
+      recoveryFaster: "복구되고 뚜렷이 빠를 때 되돌아가기",
+      recoverySuccesses: "연속 복구 성공 횟수",
+      recoveryAdvantage: "복귀 지연 우위",
+      recoveryDwellHint:
+        "유지 시간은 예비 노드로 전환한 시점부터 계산되며 0은 제한 없음입니다. 장애 발생 시에는 기다리지 않습니다.",
+      invalidUrl: "유효한 HTTP 또는 HTTPS 탐색 주소를 입력하세요",
+      invalidInterval: "탐색 간격은 1초에서 365일 사이여야 합니다(예: 60s 또는 1m)",
+      invalidIntegerRange: "{min}~{max} 사이의 정수를 입력하세요",
+      summaryStableInvalid: "아래 전환 조건을 확인하세요.",
+      summaryStableDwellLead:
+        "현재 노드를 최소 {stay}분 유지합니다. 동일 후보가 연속 {wins}회 {gap} ms 초과로 더 빠를 때만 전환하며, 장애 시 즉시 전환합니다.",
+      summaryStableDwellLower:
+        "현재 노드를 최소 {stay}분 유지합니다. 동일 후보가 연속 {wins}회 더 낮은 지연을 보일 때만 전환하며, 장애 시 즉시 전환합니다.",
+      summaryStableNoDwellLead:
+        "동일 후보가 연속 {wins}회 {gap} ms 초과로 더 빠를 때만 전환하며, 장애 시 즉시 전환합니다.",
+      summaryStableNoDwellLower:
+        "동일 후보가 연속 {wins}회 더 낮은 지연을 보일 때만 전환하며, 장애 시 즉시 전환합니다.",
+      summaryFailoverInvalid: "연속 실패 횟수를 확인하세요.",
+      summaryFailoverAuto:
+        "처음에는 지연이 가장 낮은 노드를 선택합니다. 현재 노드가 연속 {miss}회 탐색에 실패하면 그룹 내 가장 빠른 정상 노드로 전환합니다.",
+      summaryFailoverManual:
+        "{node} 노드를 우선 사용합니다. 현재 노드가 연속 {miss}회 탐색에 실패하면 그룹 내 가장 빠른 정상 노드로 전환합니다.",
+      recoveryDescKeep:
+        "현재 노드가 정상인 동안 기본 노드가 복구되어도 되돌아가지 않습니다.",
+      recoveryDescInvalid: "아래 복귀 조건을 확인하세요.",
+      recoveryTargetAuto: "처음 선택된 노드",
+      recoveryTargetManual: "선호 노드",
+      recoveryDescReturnDwell:
+        "예비 노드를 최소 {stay}분 사용한 뒤 {target}이(가) 연속 {success}회 탐색에 성공하면 되돌아갑니다.",
+      recoveryDescReturnNoDwell:
+        "{target}이(가) 연속 {success}회 탐색에 성공하면 되돌아갑니다.",
+      recoveryDescFasterDwell:
+        "예비 노드를 최소 {stay}분 사용한 뒤 {target}이(가) 연속 {success}회 탐색에 성공하고 현재 노드보다 최소 {gap} ms 빠를 때 되돌아갑니다.",
+      recoveryDescFasterNoDwell:
+        "{target}이(가) 연속 {success}회 탐색에 성공하고 현재 노드보다 최소 {gap} ms 빠를 때 되돌아갑니다.",
     },
   },
   proxyGroup: {

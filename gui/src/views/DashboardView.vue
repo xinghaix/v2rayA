@@ -37,6 +37,7 @@ const {
   error,
   members,
   nodeInUse,
+  stickySelectedKey,
   stateLabel,
   canToggle,
   quick,
@@ -128,6 +129,9 @@ const isFallback = computed(
 const egressWatchKey = computed(() => {
   if (nodeInUse.value?.which.selected || members.value.length <= 1) {
     return nodeInUse.value?.key ?? "";
+  }
+  if (stickySelectedKey.value) {
+    return `sticky:${stickySelectedKey.value}`;
   }
   const aliveKeys = members.value
     .filter((m) => m.alive)

@@ -48,6 +48,7 @@ type multiObsEntryJSON struct {
 	SubjectSelector []string             `json:"subjectSelector"`
 	Settings        *obsSettingsJSON     `json:"settings"`
 	Burst           *burstObsJSON        `json:"burstObservatory"`
+	StickyPolicy    json.RawMessage      `json:"stickyPolicy,omitempty"`
 }
 
 // pingConfigJSON is the v5 PingConfigObject used by burstObservatory.
@@ -424,11 +425,28 @@ func normalizeObserverConfig(e multiObsEntryJSON, skipped map[string]bool) *mult
 		return nil
 	}
 
+	var policyJSON []byte
+	if len(e.StickyPolicy) > 0 {
+		var policy multiobs.StickyPolicy
+		if err := json.Unmarshal(e.StickyPolicy, &policy); err == nil && strings.TrimSpace(policy.Type) != "" {
+			if policy.PreferredTag != "" && skipped[policy.PreferredTag] {
+				policy.PreferredTag = ""
+			}
+			if policy.InitialStickyTag != "" && skipped[policy.InitialStickyTag] {
+				policy.InitialStickyTag = ""
+			}
+			if b, err := json.Marshal(policy); err == nil {
+				policyJSON = b
+			}
+		}
+	}
+
 	return &multiobs.ObserverConfig{
 		Tag:             e.Tag,
 		ProbeUrl:        probeURL,
 		ProbeInterval:   int64(probeInterval),
 		SubjectSelector: subjectSelector,
+		PolicyJson:      policyJSON,
 	}
 }
 

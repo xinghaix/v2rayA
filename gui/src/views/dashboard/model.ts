@@ -188,9 +188,17 @@ export function useDashboard() {
     }
     return result;
   });
+  const coreSelectedMember = computed(() => {
+    const coreSelected = store.observatorySelected[store.outboundName];
+    if (!coreSelected) return undefined;
+    return members.value.find((member) =>
+      sameWhich(member.which, coreSelected),
+    );
+  });
   const nodeInUse = computed(() => {
     const pinned = members.value.find((member) => member.which.selected);
     if (pinned) return pinned;
+    if (coreSelectedMember.value) return coreSelectedMember.value;
     let best: DashboardMember | undefined;
     for (const member of members.value) {
       if (
@@ -201,6 +209,16 @@ export function useDashboard() {
         best = member;
     }
     return best ?? (members.value.length === 1 ? members.value[0] : undefined);
+  });
+  const stickySelectedKey = computed(() => {
+    const strategy = store.observatoryMeta[store.outboundName]?.strategy;
+    if (
+      (strategy === "stickyleastping" || strategy === "stickyfailover") &&
+      coreSelectedMember.value
+    ) {
+      return coreSelectedMember.value.key;
+    }
+    return "";
   });
   const subscriptions = computed(() => {
     const mapped = (touch.value?.subscriptions ?? []).map((subscription) => {
@@ -734,6 +752,7 @@ export function useDashboard() {
     error,
     members,
     nodeInUse,
+    stickySelectedKey,
     editPorts,
     editRoutingA,
     editGroup,

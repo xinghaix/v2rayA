@@ -186,15 +186,41 @@ export const deleteV2ray = () =>
 // ---- outbound groups ---------------------------------------------------------
 export const getOutbounds = () =>
   call<OutboundsResponse>({ url: "outbounds", method: "get" });
+export interface StickyLeastPingSetting {
+  toleranceMs?: number;
+  consecutiveWins?: number;
+  minDwellMinutes?: number;
+}
+export type FailoverRecoveryMode = "keep" | "return" | "faster";
+export interface FailoverRecoverySetting {
+  mode?: FailoverRecoveryMode;
+  consecutiveSuccesses?: number;
+  minDwellMinutes?: number;
+  latencyAdvantageMs?: number;
+}
+export interface StickyFailoverSetting {
+  preferredNode?: string;
+  consecutiveFailures?: number;
+  autoRecovery?: FailoverRecoverySetting;
+  manualRecovery?: FailoverRecoverySetting;
+}
+export interface OutboundMemberOption {
+  link: string;
+  name: string;
+  address: string;
+  net: string;
+}
 export interface OutboundSetting {
   probeURL: string;
   probeInterval: string;
   type: string;
   /** the share link of the member routed through alone; empty balances */
   selected?: string;
+  stickyLeastPing?: StickyLeastPingSetting;
+  stickyFailover?: StickyFailoverSetting;
 }
 export const getOutbound = (outbound: string) =>
-  call<{ setting: OutboundSetting }>({
+  call<{ setting: OutboundSetting; members?: OutboundMemberOption[] }>({
     url: "outbound",
     method: "get",
     params: { outbound },
@@ -432,4 +458,3 @@ export const postCloseRequests = (
     data: body,
     ...o,
   });
-

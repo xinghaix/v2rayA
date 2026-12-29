@@ -874,9 +874,66 @@ export default {
     probeInterval: "فاصله آزمون",
     type: "نوع",
     strategies: {
+      stickyLeastPing: "پایداری با کمترین تأخیر",
+      stickyLeastPingRecommended: "پایداری با کمترین تأخیر (پیشنهادی)",
+      stickyFailover: "اولویت جایگزینی هنگام خطا",
       leastLoad: "کمترین بار",
       roundRobin: "چرخشی",
       random: "تصادفی",
+    },
+    sticky: {
+      customSettings: "تنظیمات سفارشی",
+      recommendedBadge: "پیشنهادی",
+      customizedBadge: "سفارشی‌شده",
+      resetRecommended: "بازنشانی به مقدار پیشنهادی",
+      tolerance: "آستانهٔ تغییر",
+      consecutiveWins: "برتری‌های پیاپی",
+      minDwell: "حداقل زمان ماندگاری",
+      timesSuffix: "بار",
+      minutesSuffix: "دقیقه",
+      dwellHint:
+        "مقدار 0 محدودیت زمان ماندگاری را برمی‌دارد. جایگزینی هنگام خطا منتظر این زمان نمی‌ماند.",
+      preferredNode: "گرهٔ ترجیحی",
+      preferredAuto: "انتخاب خودکار گره با کمترین تأخیر",
+      consecutiveFailures: "خطاهای پیاپی",
+      recoveryPolicy: "سیاست بازگشت",
+      recoveryKeep: "نگه‌داشتن گرهٔ فعلی",
+      recoveryReturn: "بازگشت پس از بازیابی",
+      recoveryFaster: "بازگشت هنگام سریع‌تر بودن محسوس",
+      recoverySuccesses: "موفقیت پیاپی بازگشت",
+      recoveryAdvantage: "اختلاف تأخیر برای بازگشت",
+      recoveryDwellHint:
+        "زمان ماندگاری از لحظهٔ رفتن به گرهٔ پشتیبان حساب می‌شود؛ 0 یعنی بدون محدودیت. جایگزینی اضطراری منتظر نمی‌ماند.",
+      invalidUrl: "نشانی آزمون معتبر HTTP یا HTTPS وارد کنید",
+      invalidInterval: "بازهٔ آزمون باید بین 1 ثانیه تا 365 روز باشد (مثلاً 60s یا 1m)",
+      invalidIntegerRange: "عددی صحیح بین {min} تا {max} وارد کنید",
+      summaryStableInvalid: "شرایط تغییر در پایین را بررسی کنید.",
+      summaryStableDwellLead:
+        "حداقل {stay} دقیقه روی گرهٔ فعلی می‌ماند. تنها پس از {wins} بار برتری پیاپی همان گرهٔ جایگزین با اختلاف بیش از {gap} ms تغییر می‌دهد. در صورت خرابی فوراً جابه‌جا می‌شود.",
+      summaryStableDwellLower:
+        "حداقل {stay} دقیقه روی گرهٔ فعلی می‌ماند. تنها پس از {wins} بار تأخیر کمتر پیاپی همان گرهٔ جایگزین تغییر می‌دهد. در صورت خرابی فوراً جابه‌جا می‌شود.",
+      summaryStableNoDwellLead:
+        "تنها پس از {wins} بار برتری پیاپی همان گرهٔ جایگزین با اختلاف بیش از {gap} ms تغییر می‌دهد. در صورت خرابی فوراً جابه‌جا می‌شود.",
+      summaryStableNoDwellLower:
+        "تنها پس از {wins} بار تأخیر کمتر پیاپی همان گرهٔ جایگزین تغییر می‌دهد. در صورت خرابی فوراً جابه‌جا می‌شود.",
+      summaryFailoverInvalid: "تعداد خطاهای پیاپی را بررسی کنید.",
+      summaryFailoverAuto:
+        "در ابتدا گره با کمترین تأخیر انتخاب می‌شود. پس از {miss} خطای پیاپی روی گرهٔ فعلی، به سالم‌ترین گره با کمترین تأخیر جابه‌جا می‌شود.",
+      summaryFailoverManual:
+        "گرهٔ ترجیحی {node} است. پس از {miss} خطای پیاپی روی گرهٔ فعلی، به سالم‌ترین گره با کمترین تأخیر جابه‌جا می‌شود.",
+      recoveryDescKeep:
+        "تا زمانی که گرهٔ فعلی سالم باشد، حتی پس از بازیابی گرهٔ اصلی هم بازنمی‌گردد.",
+      recoveryDescInvalid: "شرایط بازگشت در پایین را بررسی کنید.",
+      recoveryTargetAuto: "گرهٔ نخستین انتخاب‌شده",
+      recoveryTargetManual: "گرهٔ ترجیحی",
+      recoveryDescReturnDwell:
+        "تنها زمانی بازمی‌گردد که گرهٔ پشتیبان حداقل {stay} دقیقه استفاده شده و {target} در {success} آزمون پیاپی موفق باشد.",
+      recoveryDescReturnNoDwell:
+        "تنها زمانی بازمی‌گردد که {target} در {success} آزمون پیاپی موفق باشد.",
+      recoveryDescFasterDwell:
+        "تنها زمانی بازمی‌گردد که گرهٔ پشتیبان حداقل {stay} دقیقه استفاده شده و {target} با {success} آزمون موفق پیاپی حداقل {gap} ms سریع‌تر از گرهٔ فعلی باشد.",
+      recoveryDescFasterNoDwell:
+        "تنها زمانی بازمی‌گردد که {target} با {success} آزمون موفق پیاپی حداقل {gap} ms سریع‌تر از گرهٔ فعلی باشد.",
     },
   },
   proxyGroup: {

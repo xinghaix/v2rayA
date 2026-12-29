@@ -2,6 +2,7 @@ package v2ray
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"strconv"
 	"strings"
@@ -16,7 +17,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
+
+const balancerStateServiceName = "v2raya.core.app.observatory.BalancerStateService"
 
 var (
 	ApiProducts = []string{
@@ -37,6 +41,31 @@ var OnObservatoryUpdateHook func(outboundName string, statuses []OutboundStatus)
 // When nil, any non-nil OnObservatoryUpdateHook polls at the producer's
 // background interval.
 var OnObservatoryHookNeeded func(p *Process) bool
+
+// BalancerGroupState mirrors core/hint/app/observatory/multiobservatory.BalancerGroupState.
+type BalancerGroupState struct {
+	Tag            string `json:"tag"`
+	Strategy       string `json:"strategy,omitempty"`
+	SelectedTag    string `json:"selectedTag,omitempty"`
+	PrimaryTag     string `json:"primaryTag,omitempty"`
+	FailoverActive bool   `json:"failoverActive,omitempty"`
+	StickySince    int64  `json:"stickySince,omitempty"`
+}
+
+// BalancerStatePayload is the optional live balancer selection summary emitted
+// alongside outboundStatus in WebSocket "observatory" frames.
+type BalancerStatePayload struct {
+	Strategy       string           `json:"strategy,omitempty"`
+	SelectedTag    string           `json:"selectedTag,omitempty"`
+	PrimaryWhich   *configure.Which `json:"primaryWhich,omitempty"`
+	FailoverActive bool             `json:"failoverActive,omitempty"`
+	StickySince    int64            `json:"stickySince,omitempty"`
+}
+
+// OnBalancerStateUpdateHook is called whenever a group's live core-selected
+// outbound tag changes, so server/service can persist sticky node hints and
+// invalidate cached egress probes without writing every poll tick.
+var OnBalancerStateUpdateHook func(outboundName string, state BalancerGroupState, selectedLink string)
 
 const (
 	ApiFeedBoxSize                  = 10
@@ -116,6 +145,49 @@ func observatoryBackgroundInterval(minProbeInterval time.Duration) time.Duration
 	return interval
 }
 
+func getBalancerStates(ctx context.Context, conn *grpc.ClientConn, tags []string) (map[string]BalancerGroupState, error) {
+	if conn == nil || len(tags) == 0 {
+		return nil, nil
+	}
+	reqBytes, err := json.Marshal(struct {
+		Tags []string `json:"tags"`
+	}{Tags: tags})
+	if err != nil {
+		return nil, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var resp wrapperspb.BytesValue
+	if err := conn.Invoke(callCtx, "/"+balancerStateServiceName+"/GetBalancerStates", wrapperspb.Bytes(reqBytes), &resp); err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		States []BalancerGroupState `json:"states"`
+	}
+	if err := json.Unmarshal(resp.GetValue(), &parsed); err != nil {
+		return nil, nil
+	}
+	out := make(map[string]BalancerGroupState, len(parsed.States))
+	for _, st := range parsed.States {
+		if st.Tag != "" {
+			out[st.Tag] = st
+		}
+	}
+	return out, nil
+}
+
+func processHasStickyGroup(p *Process) bool {
+	if p == nil || p.template == nil {
+		return false
+	}
+	for _, strategy := range p.template.GroupStrategies {
+		if configure.ObservatoryType(strategy).IsSticky() {
+			return true
+		}
+	}
+	return false
+}
+
 // ObservatoryProducer monitors outbound status through the core's v2ray-compatible
 // observatory gRPC service and publishes to ApiFeed.
 func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func()) {
@@ -160,6 +232,21 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 			}
 		}
 
+		notifyBalancerState := func(p *Process, outboundName string, st BalancerGroupState) {
+			if st.Strategy == "" && p.template != nil {
+				st.Strategy = p.template.GroupStrategies[outboundName]
+			}
+			if p.setSelectedTag(outboundName, st.SelectedTag) {
+				if balancerHook := OnBalancerStateUpdateHook; balancerHook != nil {
+					var selectedLink string
+					if p.template != nil && st.SelectedTag != "" {
+						selectedLink = p.template.Tag2Link[st.SelectedTag]
+					}
+					balancerHook(outboundName, st, selectedLink)
+				}
+			}
+		}
+
 		for {
 			hasSub := ApiFeed.SubscriberCount(product) > 0
 			hook := OnObservatoryUpdateHook
@@ -172,8 +259,9 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 					needHook = hasAutoPinCandidates
 				}
 			}
+			needBalancerHook := OnBalancerStateUpdateHook != nil && processHasStickyGroup(p)
 
-			if !hasSub && !needHook {
+			if !hasSub && !needHook && !needBalancerHook {
 				if !ApiFeed.WaitForSubscriber(ctx, product) {
 					return
 				}
@@ -214,6 +302,32 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 				}
 				conn = c
 			}
+
+			// When idle without WebSocket subscribers or auto-pin hooks, only poll
+			// lightweight BalancerStateService so sticky selections still persist.
+			if !hasSub && !needHook && needBalancerHook {
+				statesByTag, err := getBalancerStates(ctx, conn, observatoryTags)
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					if status.Code(err) == codes.Unavailable {
+						_ = conn.Close()
+						conn = nil
+					}
+				} else {
+					for _, tag := range observatoryTags {
+						if st, ok := statesByTag[tag]; ok {
+							notifyBalancerState(p, tag, st)
+						}
+					}
+				}
+				if !sleepOrWake(waitDur, true) {
+					return
+				}
+				continue
+			}
+
 			resps, err := getObservatoryResponses(conn, observatoryTags)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -238,6 +352,10 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 					}
 				}
 				publishSub := ApiFeed.SubscriberCount(product) > 0
+				var statesByTag map[string]BalancerGroupState
+				if publishSub || needBalancerHook {
+					statesByTag, _ = getBalancerStates(ctx, conn, observatoryTags)
+				}
 				for _, r := range resps {
 					outboundStatus := r.Resp.GetStatus().GetStatus()
 					os := make([]OutboundStatus, 0, len(outboundStatus))
@@ -262,10 +380,39 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 							ProbeFail:    probeFail,
 						})
 					}
+					st, hasState := statesByTag[r.OutboundName]
+					if hasState {
+						if st.Strategy == "" && p.template != nil {
+							st.Strategy = p.template.GroupStrategies[r.OutboundName]
+						}
+						notifyBalancerState(p, r.OutboundName, st)
+					}
 					if publishSub {
 						msg := gin.H{
 							"outboundName":   r.OutboundName,
 							"outboundStatus": os,
+						}
+						if hasState {
+							var selectedWhich *configure.Which
+							if st.SelectedTag != "" {
+								if ref, resolved := p.resolveObservedRef(r.OutboundName, st.SelectedTag, cachedRefs); resolved {
+									selectedWhich = &configure.Which{NodeRef: ref}
+								}
+							}
+							var primaryWhich *configure.Which
+							if st.PrimaryTag != "" {
+								if ref, resolved := p.resolveObservedRef(r.OutboundName, st.PrimaryTag, cachedRefs); resolved {
+									primaryWhich = &configure.Which{NodeRef: ref}
+								}
+							}
+							msg["selectedWhich"] = selectedWhich
+							msg["balancerState"] = BalancerStatePayload{
+								Strategy:       st.Strategy,
+								SelectedTag:    st.SelectedTag,
+								PrimaryWhich:   primaryWhich,
+								FailoverActive: st.FailoverActive,
+								StickySince:    st.StickySince,
+							}
 						}
 						ApiFeed.ProductMessage(product, msg)
 					}

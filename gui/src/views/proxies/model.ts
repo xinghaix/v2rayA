@@ -247,7 +247,7 @@ export function useProxies() {
       selected.value.every((r) => r._type === "server"),
   );
   const preferred = computed(() => inUse(store.outboundName));
-  /** Definite single/pinned egress node of the effective group while running. */
+  /** Definite single, pinned, or sticky egress node of the effective group while running. */
   const egressRow = computed<Row | null>(() => {
     if (store.running !== "running") return null;
     const group =
@@ -259,6 +259,15 @@ export function useProxies() {
     const pinned = connected.find((w) => w.selected);
     if (pinned) return locate(nodes.touch.value, pinned);
     if (connected.length === 1) return locate(nodes.touch.value, connected[0]);
+    const strategy = store.observatoryMeta[group]?.strategy;
+    const coreSelected = store.observatorySelected[group];
+    if (
+      coreSelected &&
+      (strategy === "stickyleastping" || strategy === "stickyfailover")
+    ) {
+      const matched = connected.find((w) => sameWhich(w, coreSelected));
+      if (matched) return locate(nodes.touch.value, matched);
+    }
     return null;
   });
   const egressRowKey = computed(() =>
@@ -312,6 +321,11 @@ export function useProxies() {
     );
     const chosen = connected.find((w) => w.selected);
     if (chosen) return locate(nodes.touch.value, chosen);
+    const coreSelected = store.observatorySelected[group];
+    if (coreSelected) {
+      const matched = connected.find((w) => sameWhich(w, coreSelected));
+      if (matched) return locate(nodes.touch.value, matched);
+    }
     let best: Which | null = null;
     let delay = Infinity;
     for (const status of store.observatory[group] ?? []) {

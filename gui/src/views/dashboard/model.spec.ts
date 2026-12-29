@@ -758,4 +758,81 @@ describe("dashboard", () => {
       "text-error",
     );
   });
+
+  test("follows live core observatorySelected node even when another member has lower latency", async () => {
+    vi.useFakeTimers();
+    try {
+      const data = response(true);
+      data.touch.servers = [
+        { ...server("FastNode"), id: 1, pingLatency: "80ms" },
+        { ...server("StickyNode"), id: 2, pingLatency: "104ms" },
+      ];
+      data.touch.connectedServer = [
+        { _type: "server", id: 1, outbound: "proxy" },
+        { _type: "server", id: 2, outbound: "proxy" },
+      ];
+      vi.mocked(getTouch).mockResolvedValueOnce(data);
+
+      wrapper = mountWithApp(DashboardView);
+      await flushPromises();
+
+      const store = useAppStore();
+      store.observatory = {
+        proxy: [
+          {
+            alive: true,
+            delay: 80,
+            outbound_tag: "『FastNode』",
+            which: { _type: "server", id: 1, outbound: "proxy" },
+            last_seen_time: 100,
+            last_try_time: 100,
+          },
+          {
+            alive: true,
+            delay: 104,
+            outbound_tag: "『StickyNode』",
+            which: { _type: "server", id: 2, outbound: "proxy" },
+            last_seen_time: 100,
+            last_try_time: 100,
+          },
+        ],
+      };
+      store.observatorySelected = {
+        proxy: { _type: "server", id: 2, outbound: "proxy" },
+      };
+      store.observatoryMeta = {
+        proxy: {
+          strategy: "stickyleastping",
+          selectedTag: "『StickyNode』",
+        },
+      };
+      await vi.advanceTimersByTimeAsync(1300);
+      await flushPromises();
+
+      // Dashboard shows the core-selected sticky node instead of the 80ms fastest node.
+      expect(wrapper.get(".dashboard-connection").text()).toContain(
+        "StickyNode",
+      );
+      const callsBefore = vi.mocked(getEgress).mock.calls.length;
+
+      // When core switches sticky node to FastNode, Dashboard updates and refreshes egress.
+      store.observatorySelected = {
+        proxy: { _type: "server", id: 1, outbound: "proxy" },
+      };
+      store.observatoryMeta = {
+        proxy: {
+          strategy: "stickyleastping",
+          selectedTag: "『FastNode』",
+        },
+      };
+      await vi.advanceTimersByTimeAsync(1300);
+      await flushPromises();
+      expect(wrapper.get(".dashboard-connection").text()).toContain("FastNode");
+      expect(vi.mocked(getEgress).mock.calls.length).toBeGreaterThan(
+        callsBefore,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

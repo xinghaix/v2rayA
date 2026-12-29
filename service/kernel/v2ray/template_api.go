@@ -36,13 +36,18 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 	if serverData != nil {
 		var minProbeInterval time.Duration
 		outbounds := t.outNames()
+		if t.GroupStrategies == nil {
+			t.GroupStrategies = make(map[string]string)
+		}
 		for outbound, isGroup := range outbounds {
 			if !isGroup {
 				continue
 			}
 
-			strategy := serverData.OutboundName2Setting[outbound].Type
-			interval, err := time.ParseDuration(serverData.OutboundName2Setting[outbound].ProbeInterval)
+			setting := serverData.OutboundName2Setting[outbound]
+			strategy := setting.Type
+			t.GroupStrategies[outbound] = strategy.String()
+			interval, err := time.ParseDuration(setting.ProbeInterval)
 			if err != nil {
 				log.Warn("observatory: %v", err)
 				interval = 10 * time.Second
@@ -51,14 +56,69 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 				minProbeInterval = interval
 			}
 			var selector []string
-
+			selectorSet := make(map[string]struct{}, len(serverData.OutboundName2ServerObjs[outbound]))
 			for _, vi := range serverData.OutboundName2ServerObjs[outbound] {
-				selector = append(selector, GroupWrapper(vi.GetName()))
+				tag := GroupWrapper(vi.GetName())
+				selector = append(selector, tag)
+				selectorSet[tag] = struct{}{}
 			}
+
+			resolveMemberTag := func(link string) string {
+				if link == "" {
+					return ""
+				}
+				obj, ok := serverData.Link2ServerObj[link]
+				if !ok || obj == nil {
+					return ""
+				}
+				tag := GroupWrapper(obj.GetName())
+				if _, inGroup := selectorSet[tag]; inGroup {
+					return tag
+				}
+				return ""
+			}
+
 			// Keep fallback inside this group, never the global default or direct.
 			fallback := "block"
 			if len(selector) > 0 {
 				fallback = selector[0]
+			}
+
+			var stickyPolicy *coreObj.StickyPolicy
+			if strategy.IsSticky() {
+				initialStickyTag := resolveMemberTag(configure.GetOutboundStickyNode(outbound))
+				if strategy == configure.StickyFailover {
+					sf := setting.StickyFailover.Normalized()
+					preferredTag := resolveMemberTag(sf.PreferredNode)
+					rec := sf.ActiveRecovery(preferredTag != "")
+					stickyPolicy = &coreObj.StickyPolicy{
+						Type:                    strategy.String(),
+						InitialStickyTag:        initialStickyTag,
+						PreferredTag:            preferredTag,
+						ConsecutiveFailures:     *sf.ConsecutiveFailures,
+						RecoveryMode:            rec.Mode,
+						RecoverySuccesses:       *rec.ConsecutiveSuccesses,
+						RecoveryMinDwellMinutes: rec.MinDwellMinutes,
+						RecoveryAdvantageMs:     *rec.LatencyAdvantageMs,
+					}
+					if preferredTag != "" && !(rec.Mode == configure.FailoverRecoveryKeep && initialStickyTag != "") {
+						fallback = preferredTag
+					} else if initialStickyTag != "" {
+						fallback = initialStickyTag
+					}
+				} else {
+					slp := setting.StickyLeastPing.Normalized()
+					stickyPolicy = &coreObj.StickyPolicy{
+						Type:             strategy.String(),
+						InitialStickyTag: initialStickyTag,
+						ToleranceMs:      slp.ToleranceMs,
+						ConsecutiveWins:  *slp.ConsecutiveWins,
+						MinDwellMinutes:  slp.MinDwellMinutes,
+					}
+					if initialStickyTag != "" {
+						fallback = initialStickyTag
+					}
+				}
 			}
 
 			t.Routing.Balancers = append(t.Routing.Balancers, coreObj.Balancer{
@@ -66,11 +126,11 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 				Selector:    selector,
 				FallbackTag: fallback,
 				Strategy: coreObj.BalancerStrategy{
-					Type: strategy.String(),
+					Type: strategy.NativeBalancerStrategy(),
 				},
 			})
 
-			probeUrl := serverData.OutboundName2Setting[outbound].ProbeURL
+			probeUrl := setting.ProbeURL
 			if _, err := url.Parse(probeUrl); err != nil {
 				log.Warn("observatory: %v", err)
 				probeUrl = "https://gstatic.com/generate_204"
@@ -87,6 +147,7 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 					ProbeURL:        probeUrl,
 					ProbeInterval:   interval.String(),
 				},
+				StickyPolicy: stickyPolicy,
 			})
 		}
 		if t.MultiObservatory != nil || t.Observatory != nil {

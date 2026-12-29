@@ -645,6 +645,7 @@ func storeSubscriptionUpdateWithBase(index int, old *configure.SubscriptionRaw, 
 		}
 	}
 	retainedIDs := map[int]int{}
+	remappedLinksByOutbound := map[string]map[string]string{}
 	for _, ref := range previousRefs {
 		copy := *ref
 		if ref.TYPE == configure.SubscriptionServerType && ref.Sub == index {
@@ -672,8 +673,26 @@ func storeSubscriptionUpdateWithBase(index int, old *configure.SubscriptionRaw, 
 					retainedIDs[ref.ID] = copy.ID
 				}
 			}
-			if copy.ID != ref.ID || next.Servers[copy.ID-1].ServerObj.ExportToURL() != raw.ServerObj.ExportToURL() {
+			oldURL := ""
+			if raw.ServerObj != nil {
+				oldURL = raw.ServerObj.ExportToURL()
+			}
+			newURL := ""
+			if next.Servers[copy.ID-1].ServerObj != nil {
+				newURL = next.Servers[copy.ID-1].ServerObj.ExportToURL()
+			}
+			if copy.ID != ref.ID || newURL != oldURL {
 				affected = true
+				if oldURL != "" && newURL != "" && oldURL != newURL {
+					out := ref.Outbound
+					if out == "" {
+						out = configure.DefaultOutboundName
+					}
+					if remappedLinksByOutbound[out] == nil {
+						remappedLinksByOutbound[out] = map[string]string{}
+					}
+					remappedLinksByOutbound[out][oldURL] = newURL
+				}
 			}
 		}
 		updated.Add(copy)
@@ -686,7 +705,49 @@ func storeSubscriptionUpdateWithBase(index int, old *configure.SubscriptionRaw, 
 		recordSuccessfulSubscriptionUpdate(old)
 		return nil
 	}
+	previousSettings := map[string]configure.OutboundSetting{}
+	previousSticky := map[string]string{}
+	restoreOutboundRefs := func() {
+		for outbound, st := range previousSettings {
+			_ = configure.SetOutboundSetting(outbound, st)
+		}
+		for outbound, link := range previousSticky {
+			_ = configure.SetOutboundStickyNode(outbound, link)
+		}
+	}
+	for outbound, remapped := range remappedLinksByOutbound {
+		st := configure.GetOutboundSetting(outbound)
+		changed := false
+		if nextURL, ok := remapped[st.Selected]; ok {
+			if _, saved := previousSettings[outbound]; !saved {
+				previousSettings[outbound] = st
+			}
+			st.Selected = nextURL
+			changed = true
+		}
+		if st.StickyFailover != nil && st.StickyFailover.PreferredNode != "" {
+			if nextURL, ok := remapped[st.StickyFailover.PreferredNode]; ok {
+				if _, saved := previousSettings[outbound]; !saved {
+					previousSettings[outbound] = st
+				}
+				sfCopy := *st.StickyFailover
+				sfCopy.PreferredNode = nextURL
+				st.StickyFailover = &sfCopy
+				changed = true
+			}
+		}
+		if changed {
+			_ = configure.SetOutboundSetting(outbound, st)
+		}
+		if sticky := configure.GetOutboundStickyNode(outbound); sticky != "" {
+			if nextURL, ok := remapped[sticky]; ok {
+				previousSticky[outbound] = sticky
+				_ = configure.SetOutboundStickyNode(outbound, nextURL)
+			}
+		}
+	}
 	if err := configure.SetSubscriptionAndConnects(index, &next, updated); err != nil {
+		restoreOutboundRefs()
 		return err
 	}
 	if v2ray.ProcessManager.Running() {
@@ -694,6 +755,7 @@ func storeSubscriptionUpdateWithBase(index int, old *configure.SubscriptionRaw, 
 			if rbErr := configure.SetSubscriptionAndConnects(index, old, previous); rbErr != nil {
 				log.Warn("[Subscriptions] failed to rollback subscription %d in DB: %v", index+1, rbErr)
 			}
+			restoreOutboundRefs()
 			if rbCoreErr := v2ray.UpdateV2RayConfig(); rbCoreErr != nil {
 				log.Warn("[Subscriptions] failed to restore running core after rollback of subscription %d: %v", index+1, rbCoreErr)
 			}
@@ -937,28 +999,56 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 			updatedConnects.Add(copyRef)
 		}
 		previousSettings := map[string]configure.OutboundSetting{}
+		previousSticky := map[string]string{}
+		restoreSettingsAndSticky := func() {
+			for outbound, st := range previousSettings {
+				_ = configure.SetOutboundSetting(outbound, st)
+			}
+			for outbound, link := range previousSticky {
+				_ = configure.SetOutboundStickyNode(outbound, link)
+			}
+		}
 		for outbound, links := range removedLinksByOutbound {
 			st := configure.GetOutboundSetting(outbound)
+			changed := false
 			if st.Selected != "" {
 				if _, matched := links[st.Selected]; matched {
-					previousSettings[outbound] = st
+					if _, saved := previousSettings[outbound]; !saved {
+						previousSettings[outbound] = st
+					}
 					st.Selected = ""
-					_ = configure.SetOutboundSetting(outbound, st)
+					changed = true
+				}
+			}
+			if st.StickyFailover != nil && st.StickyFailover.PreferredNode != "" {
+				if _, matched := links[st.StickyFailover.PreferredNode]; matched {
+					if _, saved := previousSettings[outbound]; !saved {
+						previousSettings[outbound] = st
+					}
+					sfCopy := *st.StickyFailover
+					sfCopy.PreferredNode = ""
+					st.StickyFailover = &sfCopy
+					changed = true
+				}
+			}
+			if changed {
+				_ = configure.SetOutboundSetting(outbound, st)
+			}
+			if sticky := configure.GetOutboundStickyNode(outbound); sticky != "" {
+				if _, matched := links[sticky]; matched {
+					previousSticky[outbound] = sticky
+					_ = configure.ClearOutboundStickyNode(outbound)
 				}
 			}
 		}
 		if err := configure.SetSubscriptionAndConnects(index, raw, updatedConnects); err != nil {
-			for outbound, st := range previousSettings {
-				_ = configure.SetOutboundSetting(outbound, st)
-			}
+			restoreSettingsAndSticky()
 			return err
 		}
 		if removedAny && v2ray.ProcessManager.Running() {
 			if err := v2ray.UpdateV2RayConfig(); err != nil {
 				_ = configure.SetSubscriptionAndConnects(index, &previous, previousConnects)
-				for outbound, st := range previousSettings {
-					_ = configure.SetOutboundSetting(outbound, st)
-				}
+				restoreSettingsAndSticky()
 				_ = v2ray.UpdateV2RayConfig()
 				return subscriptionCoreApplyError(err)
 			}

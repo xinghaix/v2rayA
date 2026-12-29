@@ -69,9 +69,13 @@ func (t *Template) buildReqMeta() {
 		if b.Tag == "" {
 			continue
 		}
+		strategy := b.Strategy.Type
+		if configured := t.GroupStrategies[b.Tag]; configured != "" {
+			strategy = configured
+		}
 		meta.Balancers[b.Tag] = ReqBalancerMeta{
 			Tag:         b.Tag,
-			Strategy:    b.Strategy.Type,
+			Strategy:    strategy,
 			FallbackTag: b.FallbackTag,
 		}
 	}

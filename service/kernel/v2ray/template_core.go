@@ -42,9 +42,10 @@ type Template struct {
 	CoreVersion       string                 `json:"-"`
 	OutboundTags      []string               `json:"-"`
 	OutboundRefs      []configure.NodeRef    `json:"-"`
-	EffectiveOutbound string                 `json:"-"`
-	IsolatedByLink    map[string]string      `json:"-"`
-	Tag2Link          map[string]string      `json:"-"`
+	EffectiveOutbound string                             `json:"-"`
+	GroupStrategies   map[string]string                  `json:"-"`
+	IsolatedByLink    map[string]string                  `json:"-"`
+	Tag2Link          map[string]string                  `json:"-"`
 	ApiCloses         []func()                           `json:"-"`
 	ApiPort           int                                `json:"-"`
 	Setting           *configure.Setting                 `json:"-"`

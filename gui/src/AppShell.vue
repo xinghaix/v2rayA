@@ -298,6 +298,35 @@ function sameObservatoryFrame(
   return true;
 }
 
+function sameWhichRef(
+  a: ObservatoryMessage["body"]["selectedWhich"],
+  b: ObservatoryMessage["body"]["selectedWhich"],
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a._type === b._type &&
+    a.id === b.id &&
+    (a.sub ?? 0) === (b.sub ?? 0) &&
+    (a.outbound ?? "proxy") === (b.outbound ?? "proxy")
+  );
+}
+
+function sameBalancerState(
+  a: ObservatoryMessage["body"]["balancerState"],
+  b: ObservatoryMessage["body"]["balancerState"],
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.strategy === b.strategy &&
+    a.selectedTag === b.selectedTag &&
+    !!a.failoverActive === !!b.failoverActive &&
+    (a.stickySince ?? 0) === (b.stickySince ?? 0) &&
+    sameWhichRef(a.primaryWhich, b.primaryWhich)
+  );
+}
+
 function onMessage(msg: WsMessage) {
   if (msg.type === "observatory") {
     const { body } = msg as ObservatoryMessage;
@@ -305,6 +334,27 @@ function onMessage(msg: WsMessage) {
       const next = body.outboundStatus ?? [];
       if (!sameObservatoryFrame(store.observatory[body.outboundName], next)) {
         store.observatory[body.outboundName] = next;
+      }
+      if ("selectedWhich" in body) {
+        const nextSelected = body.selectedWhich ?? null;
+        if (
+          !sameWhichRef(
+            store.observatorySelected[body.outboundName],
+            nextSelected,
+          )
+        ) {
+          store.observatorySelected[body.outboundName] = nextSelected;
+        }
+      }
+      if (body.balancerState !== undefined) {
+        if (
+          !sameBalancerState(
+            store.observatoryMeta[body.outboundName],
+            body.balancerState,
+          )
+        ) {
+          store.observatoryMeta[body.outboundName] = body.balancerState;
+        }
       }
     }
   } else if (msg.type === "traffic") {

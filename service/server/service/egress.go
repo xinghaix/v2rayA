@@ -342,6 +342,8 @@ func outboundFingerprint(outbound string) string {
 	setting := configure.GetOutboundSetting(outbound)
 	b.WriteString(setting.Selected)
 	b.WriteByte('|')
+	b.WriteString(v2ray.ProcessManager.SelectedTag(outbound))
+	b.WriteByte('|')
 	if members := configure.GetConnectedServersByOutbound(outbound); members != nil {
 		for _, m := range members.Get() {
 			b.WriteString(string(m.TYPE))

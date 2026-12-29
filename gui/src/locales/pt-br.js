@@ -892,9 +892,66 @@ export default {
     probeInterval: "Intervalo de sondagem",
     type: "Tipo",
     strategies: {
+      stickyLeastPing: "Estabilidade primeiro",
+      stickyLeastPingRecommended: "Estabilidade primeiro (Recomendado)",
+      stickyFailover: "Failover fixo",
       leastLoad: "Menor carga",
       roundRobin: "Rodízio",
       random: "Aleatório",
+    },
+    sticky: {
+      customSettings: "Configurações personalizadas",
+      recommendedBadge: "Recomendado",
+      customizedBadge: "Personalizado",
+      resetRecommended: "Restaurar recomendado",
+      tolerance: "Tolerância de troca",
+      consecutiveWins: "Vantagens consecutivas",
+      minDwell: "Tempo mínimo de permanência",
+      timesSuffix: "vezes",
+      minutesSuffix: "min",
+      dwellHint:
+        "Defina 0 para não limitar o tempo mínimo. O failover ignora esse limite.",
+      preferredNode: "Nó preferencial",
+      preferredAuto: "Selecionar automaticamente o nó mais rápido",
+      consecutiveFailures: "Falhas consecutivas",
+      recoveryPolicy: "Política de recuperação",
+      recoveryKeep: "Manter nó atual",
+      recoveryReturn: "Voltar após recuperação",
+      recoveryFaster: "Voltar se claramente mais rápido",
+      recoverySuccesses: "Sucessos para retorno",
+      recoveryAdvantage: "Vantagem de latência para retorno",
+      recoveryDwellHint:
+        "A permanência começa ao alternar para o nó reserva; 0 remove o limite. O failover emergencial nunca espera.",
+      invalidUrl: "Informe uma URL de sondagem HTTP ou HTTPS válida",
+      invalidInterval: "Use uma duração entre 1s e 365d (ex.: 60s ou 1m)",
+      invalidIntegerRange: "Informe um número inteiro entre {min} e {max}",
+      summaryStableInvalid: "Verifique os parâmetros de troca abaixo.",
+      summaryStableDwellLead:
+        "Permanece no nó atual por pelo menos {stay} min. Só alterna quando o mesmo candidato lidera por mais de {gap} ms em {wins} verificações consecutivas. Failover imediato.",
+      summaryStableDwellLower:
+        "Permanece no nó atual por pelo menos {stay} min. Só alterna quando o mesmo candidato tiver menor latência em {wins} verificações consecutivas. Failover imediato.",
+      summaryStableNoDwellLead:
+        "Só alterna quando o mesmo candidato lidera por mais de {gap} ms em {wins} verificações consecutivas. Failover imediato.",
+      summaryStableNoDwellLower:
+        "Só alterna quando o mesmo candidato tiver menor latência em {wins} verificações consecutivas. Failover imediato.",
+      summaryFailoverInvalid: "Verifique as falhas consecutivas abaixo.",
+      summaryFailoverAuto:
+        "Escolhe inicialmente o nó com menor latência. Após {miss} falhas consecutivas de sondagem no nó atual, alterna para o membro saudável mais rápido.",
+      summaryFailoverManual:
+        "Prefere {node}. Após {miss} falhas consecutivas de sondagem no nó atual, alterna para o membro saudável mais rápido.",
+      recoveryDescKeep:
+        "Permanece no nó reserva enquanto estiver saudável, mesmo que o principal se recupere.",
+      recoveryDescInvalid: "Verifique os parâmetros de retorno abaixo.",
+      recoveryTargetAuto: "o nó inicial",
+      recoveryTargetManual: "o nó preferencial",
+      recoveryDescReturnDwell:
+        "Retorna quando o nó reserva tiver sido usado por pelo menos {stay} min e {target} concluir {success} verificações consecutivas com sucesso.",
+      recoveryDescReturnNoDwell:
+        "Retorna quando {target} concluir {success} verificações consecutivas com sucesso.",
+      recoveryDescFasterDwell:
+        "Retorna quando o nó reserva tiver sido usado por pelo menos {stay} min e {target} concluir {success} verificações consecutivas com sucesso, sendo ao menos {gap} ms mais rápido.",
+      recoveryDescFasterNoDwell:
+        "Retorna quando {target} concluir {success} verificações consecutivas com sucesso, sendo ao menos {gap} ms mais rápido.",
     },
   },
   proxyGroup: {

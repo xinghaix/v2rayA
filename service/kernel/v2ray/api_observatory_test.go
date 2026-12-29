@@ -2,7 +2,9 @@ package v2ray
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type observatoryTestServer struct {
@@ -253,3 +256,207 @@ func TestObservatoryBurstHealthPingAndPinnedGroupRefAttribution(t *testing.T) {
 		t.Fatal("timed out waiting for ObservatoryProducer hook")
 	}
 }
+
+type fakeBalancerStateServer struct {
+	mu     sync.Mutex
+	states map[string]BalancerGroupState
+}
+
+func (s *fakeBalancerStateServer) register(srv *grpc.Server) {
+	srv.RegisterService(&grpc.ServiceDesc{
+		ServiceName: balancerStateServiceName,
+		HandlerType: (*interface{})(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "GetBalancerStates",
+				Handler: func(_ interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+					var req wrapperspb.BytesValue
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					var parsed struct {
+						Tags []string `json:"tags"`
+					}
+					_ = json.Unmarshal(req.GetValue(), &parsed)
+					s.mu.Lock()
+					out := make([]BalancerGroupState, 0, len(parsed.Tags))
+					for _, tag := range parsed.Tags {
+						if st, ok := s.states[tag]; ok {
+							out = append(out, st)
+						}
+					}
+					s.mu.Unlock()
+					payload, _ := json.Marshal(struct {
+						States []BalancerGroupState `json:"states"`
+					}{States: out})
+					return wrapperspb.Bytes(payload), nil
+				},
+			},
+		},
+	}, struct{}{})
+}
+
+func TestObservatoryBalancerStateAndHook(t *testing.T) {
+	setupActiveOutboundTest(t, []string{"jp"}, "jp")
+
+	baseID := configure.GetLenServers()
+	for i := 1; i <= 2; i++ {
+		obj := &serverObj.SOCKS{
+			Name:     "jp-" + string(rune('0'+i)),
+			Server:   "198.51.100." + string(rune('0'+i)),
+			Port:     1080,
+			Protocol: "socks5",
+		}
+		if err := configure.AppendServers([]*configure.ServerRaw{{ServerObj: obj}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id1 := baseID + 1
+	id2 := baseID + 2
+	setting := configure.GetOutboundSetting("jp")
+	setting.Type = configure.StickyLeastPing
+	if err := configure.SetOutboundSetting("jp", setting); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{id1, id2} {
+		if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: id, Outbound: "jp"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := configure.NewSetting()
+	cfg.DnsMode = configure.DnsModeOff
+	tmpl, err := NewTemplateFromConnectedServers(cfg)
+	if err != nil {
+		t.Fatalf("NewTemplateFromConnectedServers: %v", err)
+	}
+	defer tmpl.Close()
+
+	tag1 := GroupWrapper("jp-1")
+	tag2 := GroupWrapper("jp-2")
+	stateSrv := &fakeBalancerStateServer{
+		states: map[string]BalancerGroupState{
+			"jp": {
+				Tag:         "jp",
+				Strategy:    string(configure.StickyLeastPing),
+				SelectedTag: tag2,
+				PrimaryTag:  tag2,
+				StickySince: 1700000000,
+			},
+		},
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	pb.RegisterObservatoryServiceServer(server, &burstObservatoryTestServer{
+		byTag: map[string][]*observatory.OutboundStatus{
+			"jp": {
+				{OutboundTag: tag1, Alive: true, Delay: 50},
+				{OutboundTag: tag2, Alive: true, Delay: 95},
+			},
+		},
+	})
+	stateSrv.register(server)
+	go server.Serve(listener)
+	defer server.Stop()
+
+	proc := &Process{template: tmpl}
+	proc.initObservedRefs(tmpl)
+	ProcessManager.mu.Lock()
+	previous := ProcessManager.p
+	ProcessManager.p = proc
+	ProcessManager.mu.Unlock()
+	defer func() {
+		ProcessManager.mu.Lock()
+		ProcessManager.p = previous
+		ProcessManager.mu.Unlock()
+	}()
+
+	type hookEvent struct {
+		group string
+		state BalancerGroupState
+		link  string
+	}
+	hookCh := make(chan hookEvent, 8)
+	prevHook := OnBalancerStateUpdateHook
+	OnBalancerStateUpdateHook = func(outboundName string, state BalancerGroupState, selectedLink string) {
+		hookCh <- hookEvent{group: outboundName, state: state, link: selectedLink}
+	}
+	defer func() { OnBalancerStateUpdateHook = prevHook }()
+
+	box := ApiFeed.SubscribeMessage("observatory")
+	defer box.Cancel()
+
+	stop := ObservatoryProducer(listener.Addr().(*net.TCPAddr).Port, []string{"jp"})
+	defer stop()
+
+	// First tick: jp-2 is reported even though jp-1 has lower latency.
+	select {
+	case msg := <-box.Messages:
+		body := msg.Body.(gin.H)
+		sel, ok := body["selectedWhich"].(*configure.Which)
+		if !ok || sel == nil || sel.ID != id2 || sel.Outbound != "jp" {
+			t.Fatalf("selectedWhich = %#v, want ID=%d Outbound=jp", body["selectedWhich"], id2)
+		}
+		bs, ok := body["balancerState"].(BalancerStatePayload)
+		if !ok || bs.Strategy != string(configure.StickyLeastPing) || bs.SelectedTag != tag2 || bs.PrimaryWhich == nil || bs.PrimaryWhich.ID != id2 {
+			t.Fatalf("balancerState = %#v", body["balancerState"])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for observatory message")
+	}
+
+	if got := ProcessManager.SelectedTag("jp"); got != tag2 {
+		t.Fatalf("ProcessManager.SelectedTag(jp) = %q, want %q", got, tag2)
+	}
+
+	// Hook must fire once for initial selection with matching share link.
+	select {
+	case ev := <-hookCh:
+		if ev.group != "jp" || ev.state.SelectedTag != tag2 || ev.link != tmpl.Tag2Link[tag2] {
+			t.Fatalf("unexpected first hook event: %+v (want link %q)", ev, tmpl.Tag2Link[tag2])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial OnBalancerStateUpdateHook")
+	}
+
+	// Wait through another poll tick with unchanged state; hook must NOT refire.
+	select {
+	case <-box.Messages:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second poll tick")
+	}
+	select {
+	case ev := <-hookCh:
+		t.Fatalf("hook should not fire when selectedTag is unchanged, got %+v", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Flip selectedTag to jp-1 and confirm hook fires once with the new link.
+	stateSrv.mu.Lock()
+	stateSrv.states["jp"] = BalancerGroupState{
+		Tag:            "jp",
+		Strategy:       string(configure.StickyLeastPing),
+		SelectedTag:    tag1,
+		PrimaryTag:     tag2,
+		FailoverActive: true,
+		StickySince:    1700000100,
+	}
+	stateSrv.mu.Unlock()
+
+	select {
+	case ev := <-hookCh:
+		if ev.state.SelectedTag != tag1 || !ev.state.FailoverActive || ev.link != tmpl.Tag2Link[tag1] {
+			t.Fatalf("unexpected second hook event: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for switched OnBalancerStateUpdateHook")
+	}
+	if got := ProcessManager.SelectedTag("jp"); got != tag1 {
+		t.Fatalf("ProcessManager.SelectedTag(jp) after switch = %q, want %q", got, tag1)
+	}
+}
+

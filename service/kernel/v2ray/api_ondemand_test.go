@@ -196,3 +196,77 @@ func TestObservatoryBackgroundIntervalClamping(t *testing.T) {
 		}
 	}
 }
+
+func TestObservatoryProducerBackgroundStickyPersistenceWithoutSubscribers(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	observer := &observatoryTestServer{}
+	pb.RegisterObservatoryServiceServer(server, observer)
+	stateSrv := &fakeBalancerStateServer{
+		states: map[string]BalancerGroupState{
+			"proxy": {
+				Tag:         "proxy",
+				Strategy:    "stickyleastping",
+				SelectedTag: "『jp-02』",
+			},
+		},
+	}
+	stateSrv.register(server)
+	t.Cleanup(server.Stop)
+	go server.Serve(listener)
+
+	proc := &Process{
+		template: &Template{
+			hasAutoPinCandidates: false,
+			GroupStrategies:      map[string]string{"proxy": "stickyleastping"},
+			Tag2Link:             map[string]string{"『jp-02』": "socks5://127.0.0.1:1080#jp-02"},
+		},
+		tag2WhichIndex: map[string]int{},
+	}
+	ProcessManager.mu.Lock()
+	previous := ProcessManager.p
+	ProcessManager.p = proc
+	ProcessManager.mu.Unlock()
+	t.Cleanup(func() {
+		ProcessManager.mu.Lock()
+		ProcessManager.p = previous
+		ProcessManager.mu.Unlock()
+	})
+
+	prevHook := OnObservatoryUpdateHook
+	prevNeeded := OnObservatoryHookNeeded
+	prevBalancer := OnBalancerStateUpdateHook
+	OnObservatoryUpdateHook = func(string, []OutboundStatus) {}
+	OnObservatoryHookNeeded = func(p *Process) bool { return p != nil && p.HasAutoPinCandidates() }
+	gotLink := make(chan string, 2)
+	OnBalancerStateUpdateHook = func(outboundName string, state BalancerGroupState, selectedLink string) {
+		if outboundName == "proxy" && state.SelectedTag == "『jp-02』" {
+			gotLink <- selectedLink
+		}
+	}
+	t.Cleanup(func() {
+		OnObservatoryUpdateHook = prevHook
+		OnObservatoryHookNeeded = prevNeeded
+		OnBalancerStateUpdateHook = prevBalancer
+	})
+
+	stop := observatoryProducer(listener.Addr().(*net.TCPAddr).Port, []string{"proxy"}, 10*time.Second, false)
+	t.Cleanup(stop)
+
+	select {
+	case link := <-gotLink:
+		if link != "socks5://127.0.0.1:1080#jp-02" {
+			t.Fatalf("persisted link = %q, want socks5://127.0.0.1:1080#jp-02", link)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background sticky balancer state persistence with 0 WS subscribers")
+	}
+	// Lightweight idle sticky polling must not invoke GetOutboundStatus unnecessarily.
+	if got := observer.calls.Load(); got != 0 {
+		t.Fatalf("expected 0 GetOutboundStatus calls in idle sticky-only background mode, got %d", got)
+	}
+}
+

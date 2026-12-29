@@ -1,6 +1,11 @@
 import { defineStore } from "pinia";
 import { Base64 } from "js-base64";
-import type { OutboundStatus, Which, VersionResponse } from "@/api/types";
+import type {
+  BalancerState,
+  OutboundStatus,
+  Which,
+  VersionResponse,
+} from "@/api/types";
 import { brandSeed, isSeed } from "@/theme/scheme";
 
 /** normalizeOutbounds keeps the backend's list as names: trimmed, unique, "proxy" first. */
@@ -51,6 +56,10 @@ export const useAppStore = defineStore("app", {
     outbounds: ["proxy"] as string[],
     /** the last observatory frame of each outbound group: what the core sees of its members */
     observatory: {} as Record<string, OutboundStatus[]>,
+    /** live core-selected active member per outbound group */
+    observatorySelected: {} as Record<string, Which | null>,
+    /** live core balancer metadata per outbound group */
+    observatoryMeta: {} as Record<string, BalancerState>,
     version: null as VersionResponse | null,
     /** the last /version banner facts, seeded from localStorage before the request answers */
     // "1"/"0" as the backend sends it; the old settings dialog parses it
@@ -101,7 +110,11 @@ export const useAppStore = defineStore("app", {
     setRunning(running: Running, networkPaused = false) {
       this.running = running;
       this.networkPaused = networkPaused;
-      if (running === "stopped") this.observatory = {};
+      if (running === "stopped") {
+        this.observatory = {};
+        this.observatorySelected = {};
+        this.observatoryMeta = {};
+      }
     },
     syncOutboundState(payload: {
       outbounds?: unknown;
@@ -126,6 +139,11 @@ export const useAppStore = defineStore("app", {
         // a deleted group's last frame would otherwise outlive it
         for (const name of Object.keys(this.observatory))
           if (!this.outbounds.includes(name)) delete this.observatory[name];
+        for (const name of Object.keys(this.observatorySelected))
+          if (!this.outbounds.includes(name))
+            delete this.observatorySelected[name];
+        for (const name of Object.keys(this.observatoryMeta))
+          if (!this.outbounds.includes(name)) delete this.observatoryMeta[name];
       }
       if (
         typeof payload.activeOutbound === "string" &&

@@ -40,8 +40,41 @@ type Process struct {
 	tag2Ref         map[string]configure.NodeRef
 	isolatedMu      sync.RWMutex
 	isolatedByLink  map[string]string
+	selectedMu      sync.RWMutex
+	selectedTags    map[string]string
 	done            chan struct{}
 	expectedStop    atomic.Bool
+}
+
+func (p *Process) setSelectedTag(outbound, tag string) bool {
+	if p == nil || outbound == "" {
+		return false
+	}
+	p.selectedMu.Lock()
+	defer p.selectedMu.Unlock()
+	if p.selectedTags == nil {
+		p.selectedTags = make(map[string]string)
+	}
+	if prev := p.selectedTags[outbound]; prev == tag {
+		return false
+	}
+	if tag == "" {
+		delete(p.selectedTags, outbound)
+	} else {
+		p.selectedTags[outbound] = tag
+	}
+	return true
+}
+
+// SelectedTag returns the last live selected outbound tag reported by the core
+// for the given balancer group, or empty when unknown or stopped.
+func (p *Process) SelectedTag(outbound string) string {
+	if p == nil || outbound == "" {
+		return ""
+	}
+	p.selectedMu.RLock()
+	defer p.selectedMu.RUnlock()
+	return p.selectedTags[outbound]
 }
 
 func (p *Process) recordIsolated(link, reason string) {

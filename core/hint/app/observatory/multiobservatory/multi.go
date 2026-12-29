@@ -83,6 +83,21 @@ func (m *MultiObservatory) GetObservationByTag(tag string, ctx context.Context) 
 	return child.GetObservation(ctx)
 }
 
+// GetBalancerState returns the live sticky balancer state for a group tag if
+// that group is managed by a sticky observer.
+func (m *MultiObservatory) GetBalancerState(tag string) (BalancerGroupState, bool) {
+	m.mu.RLock()
+	child, ok := m.children[tag]
+	m.mu.RUnlock()
+	if !ok {
+		return BalancerGroupState{}, false
+	}
+	if so, ok := child.(*stickyObserver); ok {
+		return so.State(), true
+	}
+	return BalancerGroupState{}, false
+}
+
 // defaultBurstSamplingCount caps the burst observatory ring buffer to 3 samples
 // instead of xray-core's default 10, so dead outbounds fail over after 3 failed
 // probes while still tolerating transient drops and keeping >=2 samples for
@@ -97,6 +112,17 @@ func New(ctx context.Context, config *Config) (*MultiObservatory, error) {
 	}
 
 	for _, obs := range config.GetObservers() {
+		if policy, err := parseStickyPolicyJSON(obs.GetPolicyJson()); err != nil {
+			return nil, err
+		} else if policy != nil {
+			child, err := newStickyObserver(ctx, obs, *policy)
+			if err != nil {
+				return nil, err
+			}
+			mo.children[obs.GetTag()] = child
+			continue
+		}
+
 		pingCfg := &burst.HealthPingConfig{
 			Destination:   obs.GetProbeUrl(),
 			Interval:      obs.GetProbeInterval(),

@@ -665,6 +665,33 @@ func GetOutboundSetting(outbound string) (setting OutboundSetting) {
 	return setting
 }
 
+func GetOutboundStickyNode(outbound string) string {
+	if outbound == "" {
+		outbound = DefaultOutboundName
+	}
+	var link string
+	_ = db.Get(fmt.Sprintf("outbound.%v", outbound), "stickyNode", &link)
+	return strings.TrimSpace(link)
+}
+
+func SetOutboundStickyNode(outbound, link string) error {
+	if outbound == "" {
+		outbound = DefaultOutboundName
+	}
+	link = strings.TrimSpace(link)
+	if link == "" {
+		return ClearOutboundStickyNode(outbound)
+	}
+	return db.Set(fmt.Sprintf("outbound.%v", outbound), "stickyNode", link)
+}
+
+func ClearOutboundStickyNode(outbound string) error {
+	if outbound == "" {
+		outbound = DefaultOutboundName
+	}
+	return db.Delete(fmt.Sprintf("outbound.%v", outbound), "stickyNode")
+}
+
 func RemoveOutbound(outbound string) (err error) {
 	if err = db.BucketClear(fmt.Sprintf("outbound.%v", outbound)); err != nil {
 		return err

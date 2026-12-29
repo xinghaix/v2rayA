@@ -74,9 +74,24 @@ type APIObject struct {
 type MultiObservatory struct {
 	Observers []ObservatoryItem `json:"observers"`
 }
+type StickyPolicy struct {
+	Type                    string `json:"type"`
+	InitialStickyTag        string `json:"initialStickyTag,omitempty"`
+	ToleranceMs             *int   `json:"toleranceMs,omitempty"`
+	ConsecutiveWins         int    `json:"consecutiveWins,omitempty"`
+	MinDwellMinutes         *int   `json:"minDwellMinutes,omitempty"`
+	PreferredTag            string `json:"preferredTag,omitempty"`
+	ConsecutiveFailures     int    `json:"consecutiveFailures,omitempty"`
+	RecoveryMode            string `json:"recoveryMode,omitempty"`
+	RecoverySuccesses       int    `json:"recoverySuccesses,omitempty"`
+	RecoveryMinDwellMinutes *int   `json:"recoveryMinDwellMinutes,omitempty"`
+	RecoveryAdvantageMs     int    `json:"recoveryAdvantageMs,omitempty"`
+}
+
 type ObservatoryItem struct {
-	Tag      string      `json:"tag"`
-	Settings Observatory `json:"settings"`
+	Tag          string        `json:"tag"`
+	Settings     Observatory   `json:"settings"`
+	StickyPolicy *StickyPolicy `json:"stickyPolicy,omitempty"`
 }
 type Observatory struct {
 	SubjectSelector []string `json:"subjectSelector"`

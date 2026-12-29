@@ -69,9 +69,14 @@ async function select(outbound: string) {
   }
 }
 
-function settings(outbound: string) {
+async function settings(outbound: string) {
   open.value = false;
-  openDialog(OutboundGroupDialog, { outbound }, { width: 440 });
+  const saved = await openDialog<boolean>(
+    OutboundGroupDialog,
+    { outbound },
+    { width: 440 },
+  ).result;
+  if (saved) emit("changed");
 }
 
 const groups = useOutboundGroups();

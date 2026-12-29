@@ -88,3 +88,120 @@ func TestGroupFallbackUsesConnectionOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestStickyGroupStrategiesEmitNativeLeastPingAndStickyPolicy(t *testing.T) {
+	name := configure.DefaultOutboundName
+	previous := configure.GetOutboundSetting(name)
+	previousSticky := configure.GetOutboundStickyNode(name)
+	t.Cleanup(func() {
+		_ = configure.SetOutboundSetting(name, previous)
+		_ = configure.SetOutboundStickyNode(name, previousSticky)
+	})
+
+	first := &serverObj.SOCKS{Server: "127.0.0.1", Port: 1080, Protocol: "socks5", Name: "first"}
+	second := &serverObj.SOCKS{Server: "127.0.0.1", Port: 1081, Protocol: "socks5", Name: "second"}
+	secondLink := second.ExportToURL()
+
+	t.Run("stickyleastping restores persisted sticky node and keeps native leastping balancer", func(t *testing.T) {
+		zero := 0
+		wins := 4
+		setting := configure.DefaultOutboundSetting()
+		setting.Type = configure.StickyLeastPing
+		setting.StickyLeastPing = &configure.StickyLeastPingSetting{
+			ToleranceMs:     &zero,
+			ConsecutiveWins: &wins,
+			MinDwellMinutes: &zero,
+		}
+		if err := configure.SetOutboundSetting(name, setting); err != nil {
+			t.Fatal(err)
+		}
+		if err := configure.SetOutboundStickyNode(name, secondLink); err != nil {
+			t.Fatal(err)
+		}
+		tmpl := NewEmptyTemplate(configure.GetSettingNotNil())
+		t.Cleanup(func() { _ = tmpl.Close() })
+		data := NewServerData([]serverInfo{
+			{Info: first, OutboundName: name},
+			{Info: second, OutboundName: name},
+		})
+		if _, _, err := tmpl.resolveOutbounds(data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tmpl.SetAPI(data); err != nil {
+			t.Fatal(err)
+		}
+		tmpl.buildReqMeta()
+
+		balancer := tmpl.Routing.Balancers[0]
+		if balancer.Strategy.Type != "leastping" {
+			t.Fatalf("native balancer strategy = %q, want leastping", balancer.Strategy.Type)
+		}
+		if balancer.FallbackTag != GroupWrapper("second") {
+			t.Fatalf("cold-start fallback = %q, want persisted sticky %q", balancer.FallbackTag, GroupWrapper("second"))
+		}
+		obs := tmpl.MultiObservatory.Observers[0]
+		if obs.StickyPolicy == nil || obs.StickyPolicy.Type != "stickyleastping" {
+			t.Fatalf("missing sticky policy: %+v", obs)
+		}
+		if obs.StickyPolicy.InitialStickyTag != GroupWrapper("second") ||
+			*obs.StickyPolicy.ToleranceMs != 0 ||
+			obs.StickyPolicy.ConsecutiveWins != 4 ||
+			*obs.StickyPolicy.MinDwellMinutes != 0 {
+			t.Fatalf("unexpected sticky policy: %+v", obs.StickyPolicy)
+		}
+		if tmpl.ReqMeta.Balancers[name].Strategy != "stickyleastping" {
+			t.Fatalf("ReqMeta strategy = %q, want stickyleastping", tmpl.ReqMeta.Balancers[name].Strategy)
+		}
+	})
+
+	t.Run("stickyfailover manual preferred selects manual recovery and preferred cold-start fallback", func(t *testing.T) {
+		fails := 2
+		succ := 6
+		dwell := 15
+		adv := 40
+		setting := configure.DefaultOutboundSetting()
+		setting.Type = configure.StickyFailover
+		setting.StickyFailover = &configure.StickyFailoverSetting{
+			PreferredNode:       secondLink,
+			ConsecutiveFailures: &fails,
+			ManualRecovery: &configure.FailoverRecoverySetting{
+				Mode:                 configure.FailoverRecoveryFaster,
+				ConsecutiveSuccesses: &succ,
+				MinDwellMinutes:      &dwell,
+				LatencyAdvantageMs:   &adv,
+			},
+		}
+		if err := configure.SetOutboundSetting(name, setting); err != nil {
+			t.Fatal(err)
+		}
+		_ = configure.ClearOutboundStickyNode(name)
+		tmpl := NewEmptyTemplate(configure.GetSettingNotNil())
+		t.Cleanup(func() { _ = tmpl.Close() })
+		data := NewServerData([]serverInfo{
+			{Info: first, OutboundName: name},
+			{Info: second, OutboundName: name},
+		})
+		if _, _, err := tmpl.resolveOutbounds(data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tmpl.SetAPI(data); err != nil {
+			t.Fatal(err)
+		}
+		tmpl.buildReqMeta()
+
+		balancer := tmpl.Routing.Balancers[0]
+		if balancer.Strategy.Type != "leastping" || balancer.FallbackTag != GroupWrapper("second") {
+			t.Fatalf("unexpected failover balancer: %+v", balancer)
+		}
+		sp := tmpl.MultiObservatory.Observers[0].StickyPolicy
+		if sp == nil || sp.Type != "stickyfailover" || sp.PreferredTag != GroupWrapper("second") ||
+			sp.ConsecutiveFailures != 2 || sp.RecoveryMode != "faster" ||
+			sp.RecoverySuccesses != 6 || *sp.RecoveryMinDwellMinutes != 15 || sp.RecoveryAdvantageMs != 40 {
+			t.Fatalf("unexpected failover stickyPolicy: %+v", sp)
+		}
+		if tmpl.ReqMeta.Balancers[name].Strategy != "stickyfailover" {
+			t.Fatalf("ReqMeta strategy = %q, want stickyfailover", tmpl.ReqMeta.Balancers[name].Strategy)
+		}
+	})
+}
+

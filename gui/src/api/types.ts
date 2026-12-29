@@ -261,9 +261,22 @@ export interface OutboundStatus {
   last_seen_time: number;
   last_try_time: number;
 }
+/** kernel/v2ray BalancerStatePayload: live active target & sticky metadata */
+export interface BalancerState {
+  strategy?: string;
+  selectedTag?: string;
+  primaryWhich?: Which | null;
+  failoverActive?: boolean;
+  stickySince?: number;
+}
 export interface ObservatoryMessage {
   type: "observatory";
-  body: { outboundName: string; outboundStatus: OutboundStatus[] };
+  body: {
+    outboundName: string;
+    outboundStatus: OutboundStatus[];
+    selectedWhich?: Which | null;
+    balancerState?: BalancerState;
+  };
 }
 export interface TrafficMessage {
   type: "traffic";
@@ -401,5 +414,3 @@ export interface RequestCloseResponse {
   running: boolean;
   closed: number;
 }
-
-

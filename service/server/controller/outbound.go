@@ -183,10 +183,82 @@ func PutOutboundActive(ctx *gin.Context) {
 	GetOutbounds(ctx)
 }
 
+type OutboundMemberOption struct {
+	Link    string `json:"link"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Net     string `json:"net"`
+}
+
+func listOutboundMembers(outbound string) []OutboundMemberOption {
+	if outbound == "" {
+		outbound = configure.DefaultOutboundName
+	}
+	refs := configure.GetConnectedServersByOutbound(outbound)
+	if refs == nil || refs.Len() == 0 {
+		return []OutboundMemberOption{}
+	}
+	loc := configure.NewLocator()
+	subs := loc.Subscriptions()
+	out := make([]OutboundMemberOption, 0, refs.Len())
+	seen := make(map[string]struct{}, refs.Len())
+	for _, ref := range refs.Get() {
+		if ref.TYPE == configure.SubscriptionServerType {
+			if ref.Sub < 0 || ref.Sub >= len(subs) || subs[ref.Sub].Disabled {
+				continue
+			}
+		}
+		sr, err := loc.Locate(ref)
+		if err != nil || sr == nil || sr.ServerObj == nil {
+			continue
+		}
+		link := sr.ServerObj.ExportToURL()
+		if link == "" {
+			continue
+		}
+		if _, dup := seen[link]; dup {
+			continue
+		}
+		seen[link] = struct{}{}
+		addr := sr.ServerObj.GetHostname()
+		if port := sr.ServerObj.GetPort(); port > 0 {
+			addr = fmt.Sprintf("%s:%d", addr, port)
+		}
+		out = append(out, OutboundMemberOption{
+			Link:    link,
+			Name:    sr.ServerObj.GetName(),
+			Address: addr,
+			Net:     sr.ServerObj.GetProtocol(),
+		})
+	}
+	return out
+}
+
+func stickySettingChangedPreferredOrType(prev, next configure.OutboundSetting) bool {
+	if prev.Type != next.Type {
+		return true
+	}
+	if next.Type == configure.StickyFailover {
+		var prevPref, nextPref string
+		if prev.StickyFailover != nil {
+			prevPref = prev.StickyFailover.PreferredNode
+		}
+		if next.StickyFailover != nil {
+			nextPref = next.StickyFailover.PreferredNode
+		}
+		if prevPref != nextPref {
+			return true
+		}
+	}
+	return false
+}
+
 func GetOutbound(ctx *gin.Context) {
-	setting := configure.GetOutboundSetting(ctx.Query("outbound"))
+	outbound := ctx.Query("outbound")
+	setting := configure.GetOutboundSetting(outbound)
 	common.ResponseSuccess(ctx, gin.H{
 		"setting": setting,
+		"members": listOutboundMembers(outbound),
 	})
 }
 
@@ -204,15 +276,29 @@ func PutOutbound(ctx *gin.Context) {
 		common.ResponseError(ctx, badRequest("outbound", "request body must be a JSON object with a non-empty \"outbound\" string"))
 		return
 	}
-	if err := service.ValidateOutboundSetting(data.Setting); err != nil {
+	normalized, err := service.NormalizeOutboundSetting(data.Setting)
+	if err != nil {
 		common.ResponseError(ctx, badRequest("outbound setting", err.Error()))
 		return
 	}
-	err := service.ApplyCoreConfig(func() func() error {
+	err = service.ApplyCoreConfig(func() func() error {
 		previous := configure.GetOutboundSetting(data.Outbound)
-		return func() error { return configure.SetOutboundSetting(data.Outbound, previous) }
+		previousSticky := configure.GetOutboundStickyNode(data.Outbound)
+		return func() error {
+			if err := configure.SetOutboundSetting(data.Outbound, previous); err != nil {
+				return err
+			}
+			return configure.SetOutboundStickyNode(data.Outbound, previousSticky)
+		}
 	}, func() error {
-		return configure.SetOutboundSetting(data.Outbound, data.Setting)
+		previous := configure.GetOutboundSetting(data.Outbound)
+		if err := configure.SetOutboundSetting(data.Outbound, normalized); err != nil {
+			return err
+		}
+		if stickySettingChangedPreferredOrType(previous, normalized) {
+			_ = configure.ClearOutboundStickyNode(data.Outbound)
+		}
+		return nil
 	})
 	if err != nil {
 		var failure *service.ApplyCoreConfigError
@@ -224,6 +310,7 @@ func PutOutbound(ctx *gin.Context) {
 		common.ResponseError(ctx, common.Coded("INVALID_CONFIG", invalidConfigErr, map[string]interface{}{"detail": failure.Error()}))
 		return
 	}
+	service.ResetEgressCache()
 	common.ResponseSuccess(ctx, nil)
 }
 

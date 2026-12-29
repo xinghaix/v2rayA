@@ -852,9 +852,64 @@ export default {
     probeInterval: "探测间隔",
     type: "类型",
     strategies: {
+      stickyLeastPing: "稳定优先",
+      stickyLeastPingRecommended: "稳定优先（推荐）",
+      stickyFailover: "故障转移优先",
       leastLoad: "最低负载",
       roundRobin: "轮流选择",
       random: "随机选择",
+    },
+    sticky: {
+      customSettings: "自定义设置",
+      recommendedBadge: "推荐值",
+      customizedBadge: "已自定义",
+      resetRecommended: "恢复推荐值",
+      tolerance: "切换容差",
+      consecutiveWins: "连续领先次数",
+      minDwell: "最短驻留时间",
+      timesSuffix: "次",
+      minutesSuffix: "分钟",
+      dwellHint: "设为 0 不限制驻留时间。故障转移不受此限制。",
+      preferredNode: "首选节点",
+      preferredAuto: "自动选择延迟最低的节点",
+      consecutiveFailures: "连续失败次数",
+      recoveryPolicy: "恢复策略",
+      recoveryKeep: "保持当前节点",
+      recoveryReturn: "恢复后切回",
+      recoveryFaster: "恢复且明显更快时切回",
+      recoverySuccesses: "连续恢复成功次数",
+      recoveryAdvantage: "切回延迟优势",
+      recoveryDwellHint:
+        "驻留时间从切换到备用节点时开始计算，设为 0 不限。发生故障时不必等待。",
+      invalidUrl: "请输入有效的 HTTP 或 HTTPS 探测地址",
+      invalidInterval: "探测间隔应在 1 秒至 365 天之间（例如 60s 或 1m）",
+      invalidIntegerRange: "请输入 {min}–{max} 的整数",
+      summaryStableInvalid: "请检查下方切换条件。",
+      summaryStableDwellLead:
+        "当前节点至少使用 {stay} 分钟。同一候选节点连续 {wins} 次领先超过 {gap} ms 才切换。故障时立即切换。",
+      summaryStableDwellLower:
+        "当前节点至少使用 {stay} 分钟。同一候选节点连续 {wins} 次延迟更低才切换。故障时立即切换。",
+      summaryStableNoDwellLead:
+        "同一候选节点连续 {wins} 次领先超过 {gap} ms 才切换。故障时立即切换。",
+      summaryStableNoDwellLower:
+        "同一候选节点连续 {wins} 次延迟更低才切换。故障时立即切换。",
+      summaryFailoverInvalid: "请检查连续失败次数。",
+      summaryFailoverAuto:
+        "首次选用延迟最低的节点。当前节点连续 {miss} 次探测失败后，改用组内延迟最低的可用节点。",
+      summaryFailoverManual:
+        "首选 {node}。当前节点连续 {miss} 次探测失败后，改用组内延迟最低的可用节点。",
+      recoveryDescKeep: "只要当前节点可用，首选节点恢复后也不切回。",
+      recoveryDescInvalid: "请检查下方切回条件。",
+      recoveryTargetAuto: "首次选中的节点",
+      recoveryTargetManual: "首选节点",
+      recoveryDescReturnDwell:
+        "备用节点已使用至少 {stay} 分钟，且{target}连续 {success} 次探测成功时才切回。",
+      recoveryDescReturnNoDwell:
+        "{target}连续 {success} 次探测成功时才切回。",
+      recoveryDescFasterDwell:
+        "备用节点已使用至少 {stay} 分钟，且{target}连续 {success} 次探测成功、延迟比当前节点低至少 {gap} ms 时才切回。",
+      recoveryDescFasterNoDwell:
+        "{target}连续 {success} 次探测成功、延迟比当前节点低至少 {gap} ms 时才切回。",
     },
   },
   proxyGroup: {

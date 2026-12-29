@@ -63,3 +63,123 @@ func TestPutOutboundStrategySettings(t *testing.T) {
 		})
 	}
 }
+
+func TestPutAndGetOutboundStickyStrategies(t *testing.T) {
+	previous := configure.GetOutboundSetting("proxy")
+	previousSticky := configure.GetOutboundStickyNode("proxy")
+	t.Cleanup(func() {
+		_ = configure.SetOutboundSetting("proxy", previous)
+		_ = configure.SetOutboundStickyNode("proxy", previousSticky)
+	})
+
+	intPtr := func(v int) *int { return &v }
+	put := func(setting configure.OutboundSetting) common.Code {
+		body, err := json.Marshal(gin.H{"outbound": "proxy", "setting": setting})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPut, "/outbound", bytes.NewReader(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		PutOutbound(ctx)
+		var response struct{ Code common.Code }
+		if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Code
+	}
+
+	// Minimal stickyleastping fills recommended defaults.
+	if code := put(configure.OutboundSetting{
+		Type: configure.StickyLeastPing, ProbeURL: "https://example.com", ProbeInterval: "60s",
+	}); code != common.SUCCESS {
+		t.Fatalf("minimal stickyleastping failed: %v", code)
+	}
+	got := configure.GetOutboundSetting("proxy")
+	if got.StickyLeastPing == nil || *got.StickyLeastPing.ToleranceMs != 30 ||
+		*got.StickyLeastPing.ConsecutiveWins != 3 || *got.StickyLeastPing.MinDwellMinutes != 10 {
+		t.Fatalf("expected defaults, got %+v", got.StickyLeastPing)
+	}
+
+	// Seed a stickyNode, then change strategy to stickyfailover -> clears stickyNode.
+	_ = configure.SetOutboundStickyNode("proxy", "socks5://127.0.0.1:1080#a")
+	if code := put(configure.OutboundSetting{
+		Type: configure.StickyFailover, ProbeURL: "https://example.com", ProbeInterval: "60s",
+		StickyFailover: &configure.StickyFailoverSetting{
+			PreferredNode:       "socks5://127.0.0.1:1080#b",
+			ConsecutiveFailures: intPtr(2),
+			ManualRecovery: &configure.FailoverRecoverySetting{
+				Mode:                 configure.FailoverRecoveryFaster,
+				ConsecutiveSuccesses: intPtr(4),
+				MinDwellMinutes:      intPtr(0),
+				LatencyAdvantageMs:   intPtr(25),
+			},
+		},
+	}); code != common.SUCCESS {
+		t.Fatalf("valid stickyfailover failed: %v", code)
+	}
+	if sticky := configure.GetOutboundStickyNode("proxy"); sticky != "" {
+		t.Fatalf("expected stickyNode cleared on strategy switch, got %q", sticky)
+	}
+
+	// Invalid sticky parameters must be rejected without mutating stored config.
+	beforeInvalid := configure.GetOutboundSetting("proxy")
+	for _, invalid := range []configure.OutboundSetting{
+		{
+			Type: configure.StickyLeastPing, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyLeastPing: &configure.StickyLeastPingSetting{ToleranceMs: intPtr(2001)},
+		},
+		{
+			Type: configure.StickyLeastPing, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyLeastPing: &configure.StickyLeastPingSetting{ConsecutiveWins: intPtr(0)},
+		},
+		{
+			Type: configure.StickyLeastPing, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyLeastPing: &configure.StickyLeastPingSetting{MinDwellMinutes: intPtr(1441)},
+		},
+		{
+			Type: configure.StickyFailover, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyFailover: &configure.StickyFailoverSetting{ConsecutiveFailures: intPtr(11)},
+		},
+		{
+			Type: configure.StickyFailover, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyFailover: &configure.StickyFailoverSetting{
+				AutoRecovery: &configure.FailoverRecoverySetting{Mode: "bogus"},
+			},
+		},
+		{
+			Type: configure.StickyFailover, ProbeURL: "https://example.com", ProbeInterval: "60s",
+			StickyFailover: &configure.StickyFailoverSetting{
+				ManualRecovery: &configure.FailoverRecoverySetting{Mode: configure.FailoverRecoveryFaster, LatencyAdvantageMs: intPtr(0)},
+			},
+		},
+	} {
+		if code := put(invalid); code != common.FAIL {
+			t.Fatalf("expected FAIL for %+v, got %v", invalid, code)
+		}
+		if after := configure.GetOutboundSetting("proxy"); !after.Equal(beforeInvalid) {
+			t.Fatalf("invalid update mutated stored setting: %+v", after)
+		}
+	}
+
+	// GET /outbound includes setting and members array.
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/outbound?outbound=proxy", nil)
+	GetOutbound(ctx)
+	var getResp struct {
+		Code common.Code
+		Data struct {
+			Setting configure.OutboundSetting `json:"setting"`
+			Members []OutboundMemberOption    `json:"members"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &getResp); err != nil {
+		t.Fatal(err)
+	}
+	if getResp.Code != common.SUCCESS || !getResp.Data.Setting.Equal(beforeInvalid) || getResp.Data.Members == nil {
+		t.Fatalf("unexpected GET /outbound response: %s", recorder.Body.String())
+	}
+}
+

@@ -880,9 +880,66 @@ export default {
     probeInterval: "Probe Interval",
     type: "Type",
     strategies: {
+      stickyLeastPing: "Sticky Least Ping",
+      stickyLeastPingRecommended: "Sticky Least Ping (Recommended)",
+      stickyFailover: "Sticky Failover",
       leastLoad: "Least load",
       roundRobin: "Round robin",
       random: "Random",
+    },
+    sticky: {
+      customSettings: "Custom settings",
+      recommendedBadge: "Recommended",
+      customizedBadge: "Customized",
+      resetRecommended: "Reset to recommended",
+      tolerance: "Switch tolerance",
+      consecutiveWins: "Consecutive leads",
+      minDwell: "Minimum dwell time",
+      timesSuffix: "times",
+      minutesSuffix: "min",
+      dwellHint:
+        "Set to 0 for no minimum dwell time. Failover ignores this limit.",
+      preferredNode: "Preferred node",
+      preferredAuto: "Auto-select lowest latency node",
+      consecutiveFailures: "Consecutive failures",
+      recoveryPolicy: "Recovery policy",
+      recoveryKeep: "Keep current node",
+      recoveryReturn: "Switch back after recovery",
+      recoveryFaster: "Switch back when clearly faster",
+      recoverySuccesses: "Recovery checks",
+      recoveryAdvantage: "Return latency advantage",
+      recoveryDwellHint:
+        "Dwell time starts when switching to a backup node; set 0 for no limit. Failover never waits.",
+      invalidUrl: "Enter a valid HTTP or HTTPS probe URL",
+      invalidInterval: "Enter a duration between 1s and 365d (e.g. 60s or 1m)",
+      invalidIntegerRange: "Enter an integer between {min} and {max}",
+      summaryStableInvalid: "Check the switch parameters below.",
+      summaryStableDwellLead:
+        "Stay on the current node for at least {stay} min. Switch only after the same candidate leads by more than {gap} ms for {wins} consecutive checks. Failover is immediate.",
+      summaryStableDwellLower:
+        "Stay on the current node for at least {stay} min. Switch only after the same candidate has lower latency for {wins} consecutive checks. Failover is immediate.",
+      summaryStableNoDwellLead:
+        "Switch only after the same candidate leads by more than {gap} ms for {wins} consecutive checks. Failover is immediate.",
+      summaryStableNoDwellLower:
+        "Switch only after the same candidate has lower latency for {wins} consecutive checks. Failover is immediate.",
+      summaryFailoverInvalid: "Check consecutive failures below.",
+      summaryFailoverAuto:
+        "Select the lowest-latency node initially. After {miss} consecutive probe failures on the current node, fail over to the lowest-latency healthy member.",
+      summaryFailoverManual:
+        "Prefer {node}. After {miss} consecutive probe failures on the current node, fail over to the lowest-latency healthy member.",
+      recoveryDescKeep:
+        "Stay on the active backup node while it remains healthy, even after the primary recovers.",
+      recoveryDescInvalid: "Check the recovery parameters below.",
+      recoveryTargetAuto: "the initial node",
+      recoveryTargetManual: "the preferred node",
+      recoveryDescReturnDwell:
+        "Switch back once the backup has been used for at least {stay} min and {target} succeeds {success} consecutive checks.",
+      recoveryDescReturnNoDwell:
+        "Switch back once {target} succeeds {success} consecutive checks.",
+      recoveryDescFasterDwell:
+        "Switch back once the backup has been used for at least {stay} min and {target} succeeds {success} consecutive checks while faster by at least {gap} ms.",
+      recoveryDescFasterNoDwell:
+        "Switch back once {target} succeeds {success} consecutive checks while faster by at least {gap} ms.",
     },
   },
   proxyGroup: {

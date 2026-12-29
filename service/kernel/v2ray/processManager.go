@@ -51,6 +51,16 @@ func (m *CoreProcessManager) IsolatedByLink() map[string]string {
 	return p.IsolatedByLink()
 }
 
+func (m *CoreProcessManager) SelectedTag(outbound string) string {
+	m.mu.Lock()
+	p := m.p
+	m.mu.Unlock()
+	if p == nil {
+		return ""
+	}
+	return p.SelectedTag(outbound)
+}
+
 func (m *CoreProcessManager) beforeStop(p *Process) {
 	hostMu.Lock()
 	m.checkAndStopTransparentProxy(p.template.Setting)

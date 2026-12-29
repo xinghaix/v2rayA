@@ -49,9 +49,11 @@ type Template struct {
 	ApiPort           int                                `json:"-"`
 	Setting           *configure.Setting                 `json:"-"`
 	ReqMeta           *ReqMeta                           `json:"-"`
-	serverInfoMap     map[string]*serverInfo             `json:"-"` // outbound tag -> server info
-	certPinsLoaded    bool                               `json:"-"`
-	certPins          map[string]configure.CertPinRecord `json:"-"`
+	serverInfoMap         map[string]*serverInfo             `json:"-"` // outbound tag -> server info
+	certPinsLoaded        bool                               `json:"-"`
+	certPins              map[string]configure.CertPinRecord `json:"-"`
+	hasAutoPinCandidates  bool                               `json:"-"`
+	transparentModeMerged bool                               `json:"-"`
 }
 
 func (t *Template) Close() error {

@@ -32,9 +32,16 @@ var (
 // ObservatoryProducer so server/service can self-heal rotated skip-cert-verify pins.
 var OnObservatoryUpdateHook func(outboundName string, statuses []OutboundStatus)
 
+// OnObservatoryHookNeeded optionally narrows when OnObservatoryUpdateHook
+// requires background gRPC polling while no WebSocket client is subscribed.
+// When nil, any non-nil OnObservatoryUpdateHook polls at the producer's
+// background interval.
+var OnObservatoryHookNeeded func(p *Process) bool
+
 const (
-	ApiFeedBoxSize  = 10
-	ApiFeedInterval = 1 * time.Second
+	ApiFeedBoxSize                  = 10
+	ApiFeedInterval                 = 1 * time.Second
+	observatoryBackgroundIntervalMax = 10 * time.Second
 )
 
 type OutboundStatus struct {
@@ -95,10 +102,31 @@ func getObservatoryResponses(conn *grpc.ClientConn, observatoryTags []string) (r
 	return r, nil
 }
 
+func observatoryBackgroundInterval(minProbeInterval time.Duration) time.Duration {
+	if minProbeInterval <= 0 {
+		return observatoryBackgroundIntervalMax
+	}
+	interval := minProbeInterval / 2
+	if interval < ApiFeedInterval {
+		return ApiFeedInterval
+	}
+	if interval > observatoryBackgroundIntervalMax {
+		return observatoryBackgroundIntervalMax
+	}
+	return interval
+}
+
 // ObservatoryProducer monitors outbound status through the core's v2ray-compatible
 // observatory gRPC service and publishes to ApiFeed.
 func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func()) {
-	closed := make(chan struct{})
+	return observatoryProducer(apiPort, observatoryTags, ApiFeedInterval, true)
+}
+
+func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.Duration, hasAutoPinCandidates bool) (closeFunc func()) {
+	if bgInterval < ApiFeedInterval {
+		bgInterval = ApiFeedInterval
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	var closeOnce sync.Once
 	go func() {
 		const product = "observatory"
@@ -110,39 +138,93 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 				_ = conn.Close()
 			}
 		}()
-		ticker := time.NewTicker(ApiFeedInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-closed:
-				return
-			case <-ticker.C:
+
+		sleepOrWake := func(d time.Duration, wakeOnSub bool) bool {
+			timer := time.NewTimer(d)
+			defer timer.Stop()
+			if wakeOnSub {
+				select {
+				case <-ctx.Done():
+					return false
+				case <-ApiFeed.SubscriberWakeCh(product):
+					return true
+				case <-timer.C:
+					return true
+				}
 			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-timer.C:
+				return true
+			}
+		}
+
+		for {
+			hasSub := ApiFeed.SubscriberCount(product) > 0
+			hook := OnObservatoryUpdateHook
 			p := ProcessManager.Process()
-			if p == nil {
+			needHook := hook != nil
+			if needHook && OnObservatoryHookNeeded != nil {
+				if p != nil {
+					needHook = OnObservatoryHookNeeded(p)
+				} else {
+					needHook = hasAutoPinCandidates
+				}
+			}
+
+			if !hasSub && !needHook {
+				if !ApiFeed.WaitForSubscriber(ctx, product) {
+					return
+				}
 				continue
 			}
-			// Set up a connection to the server.
+
+			waitDur := ApiFeedInterval
+			if !hasSub {
+				waitDur = bgInterval
+			}
+
+			if p == nil {
+				if !sleepOrWake(ApiFeedInterval, !hasSub) {
+					return
+				}
+				continue
+			}
+
+			// Set up a connection to the server lazily only when a consumer needs it.
 			if conn == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), ApiFeedInterval)
+				dialCtx, dialCancel := context.WithTimeout(ctx, ApiFeedInterval)
 				c, err := grpc.DialContext(
-					ctx,
+					dialCtx,
 					net.JoinHostPort("127.0.0.1", strconv.Itoa(apiPort)),
 					grpc.WithInsecure(),
 					grpc.WithBlock(),
 				)
-				cancel()
+				dialCancel()
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					log.Warn("ObservatoryProducer: did not connect: %v", err)
+					if !sleepOrWake(waitDur, !hasSub) {
+						return
+					}
 					continue
 				}
 				conn = c
 			}
 			resps, err := getObservatoryResponses(conn, observatoryTags)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				if status.Code(err) == codes.Unavailable {
 					_ = conn.Close()
 					conn = nil
+					if !sleepOrWake(waitDur, !hasSub) {
+						return
+					}
 					continue
 				}
 				log.Warn("ObservatoryProducer: %v", err)
@@ -155,6 +237,7 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 						cachedRefs = nil
 					}
 				}
+				publishSub := ApiFeed.SubscriberCount(product) > 0
 				for _, r := range resps {
 					outboundStatus := r.Resp.GetStatus().GetStatus()
 					os := make([]OutboundStatus, 0, len(outboundStatus))
@@ -179,22 +262,26 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 							ProbeFail:    probeFail,
 						})
 					}
-					msg := gin.H{
-						"outboundName":   r.OutboundName,
-						"outboundStatus": os,
+					if publishSub {
+						msg := gin.H{
+							"outboundName":   r.OutboundName,
+							"outboundStatus": os,
+						}
+						ApiFeed.ProductMessage(product, msg)
 					}
-					ApiFeed.ProductMessage(product, msg)
-					if hook := OnObservatoryUpdateHook; hook != nil {
+					if hook != nil && needHook {
 						hook(r.OutboundName, os)
 					}
 				}
 			}
+
+			if !sleepOrWake(waitDur, !hasSub) {
+				return
+			}
 		}
 	}()
 	return func() {
-		closeOnce.Do(func() {
-			close(closed)
-		})
+		closeOnce.Do(cancel)
 	}
 }
 
@@ -245,12 +332,13 @@ func (c *trafficCounter) sample(stats []*statscommand.Stat, now time.Time) traff
 	return sample
 }
 
-// TrafficProducer publishes outbound byte totals and rates until its close function is called.
+// TrafficProducer publishes outbound byte totals and rates while at least one
+// subscriber is listening on ApiFeed("traffic"), sleeping with zero gRPC polls
+// when idle.
 func TrafficProducer(apiPort int) (closeFunc func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		ticker := time.NewTicker(ApiFeedInterval)
-		defer ticker.Stop()
+		const product = "traffic"
 		var conn *grpc.ClientConn
 		defer func() {
 			if conn != nil {
@@ -259,10 +347,11 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 		}()
 		var counter trafficCounter
 		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+			if ApiFeed.SubscriberCount(product) == 0 {
+				counter = trafficCounter{}
+				if !ApiFeed.WaitForSubscriber(ctx, product) {
+					return
+				}
 			}
 			if conn == nil {
 				dialCtx, dialCancel := context.WithTimeout(ctx, ApiFeedInterval)
@@ -278,6 +367,13 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 						return
 					}
 					log.Warn("TrafficProducer: did not connect: %v", err)
+					timer := time.NewTimer(ApiFeedInterval)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
 					continue
 				}
 				conn = c
@@ -292,10 +388,21 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 				return
 			}
 			if err != nil {
+				if status.Code(err) == codes.Unavailable && conn != nil {
+					_ = conn.Close()
+					conn = nil
+				}
 				log.Warn("TrafficProducer: %v", err)
-				continue
+			} else {
+				ApiFeed.ProductMessage(product, counter.sample(response.GetStat(), time.Now()))
 			}
-			ApiFeed.ProductMessage("traffic", counter.sample(response.GetStat(), time.Now()))
+			timer := time.NewTimer(ApiFeedInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 	}()
 	return cancel

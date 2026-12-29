@@ -1,6 +1,7 @@
 package iptables
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -11,6 +12,8 @@ type LocalIPWatcher struct {
 	done        chan struct{}
 	closeOnce   sync.Once
 	cidrPool    map[string]struct{}
+	lastCIDRs   []string
+	fetchCIDRs  func() ([]string, error)
 	mu          sync.Mutex
 	AddedFunc   func(cidr string)
 	RemovedFunc func(cidr string)
@@ -22,6 +25,7 @@ func NewLocalIPWatcher(interval time.Duration, AddedFunc func(cidr string), Remo
 		ticker:      time.NewTicker(interval),
 		done:        make(chan struct{}),
 		cidrPool:    make(map[string]struct{}),
+		fetchCIDRs:  GetLocalCIDR,
 		AddedFunc:   AddedFunc,
 		RemovedFunc: RemovedFunc,
 	}
@@ -50,18 +54,29 @@ func (w *LocalIPWatcher) Close() error {
 	w.AddedFunc = func(cidr string) {}
 	w.RemovedFunc = w.AddedFunc
 	w.cidrPool = nil
-	w.ticker.Stop()
+	w.lastCIDRs = nil
+	if w.ticker != nil {
+		w.ticker.Stop()
+	}
 	return nil
 }
 
 func (w *LocalIPWatcher) SyncIP() {
-	cidrs, err := GetLocalCIDR()
+	fetch := w.fetchCIDRs
+	if fetch == nil {
+		fetch = GetLocalCIDR
+	}
+	cidrs, err := fetch()
 	if err != nil {
 		return
 	}
-	m := make(map[string]struct{})
 
 	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cidrPool != nil && len(w.lastCIDRs) > 0 && slices.Equal(cidrs, w.lastCIDRs) {
+		return
+	}
+	m := make(map[string]struct{}, len(cidrs))
 	for _, cidr := range cidrs {
 		m[cidr] = struct{}{}
 		if _, ok := w.cidrPool[cidr]; !ok {
@@ -74,5 +89,5 @@ func (w *LocalIPWatcher) SyncIP() {
 		}
 	}
 	w.cidrPool = m
-	w.mu.Unlock()
+	w.lastCIDRs = cidrs
 }

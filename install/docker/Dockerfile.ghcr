@@ -8,12 +8,12 @@ COPY docker_ctx/${TARGETPLATFORM}/v2raya /usr/bin/v2raya
 COPY docker_ctx/${TARGETPLATFORM}/v2raya_core /usr/bin/v2raya_core
 COPY docker_ctx/assets/geoip.dat /usr/share/v2raya/geoip.dat
 COPY docker_ctx/assets/geosite.dat /usr/share/v2raya/geosite.dat
-COPY docker_ctx/assets/geosite.dat /usr/share/v2raya/LoyalsoldierSite.dat
 COPY install/docker/iptables.sh /tmp/iptables.sh
 COPY install/docker/ip6tables.sh /tmp/ip6tables.sh
 
 RUN chmod 0755 /usr/bin/v2raya /usr/bin/v2raya_core \
-    && chmod 0644 /usr/share/v2raya/geoip.dat /usr/share/v2raya/geosite.dat /usr/share/v2raya/LoyalsoldierSite.dat \
+    && chmod 0644 /usr/share/v2raya/geoip.dat /usr/share/v2raya/geosite.dat \
+    && ln -sf geosite.dat /usr/share/v2raya/LoyalsoldierSite.dat \
     && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables \
     && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables-nft \
     && install -m 0755 /tmp/iptables.sh /usr/local/bin/iptables-legacy \

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 // The hijack overwrites /etc/resolv.conf, so what was there has to come back
@@ -135,5 +136,78 @@ func TestBackupAndRestoreEmptyResolv(t *testing.T) {
 	}
 	if b, err := os.ReadFile(resolv); err != nil || len(b) != 0 {
 		t.Fatalf("got %q (err %v), want an empty file", b, err)
+	}
+}
+
+func TestHijackResolvSkipsRedundantWritesAndRepairsDrift(t *testing.T) {
+	dir := t.TempDir()
+	resolv := filepath.Join(dir, "resolv.conf")
+	backup := filepath.Join(dir, "resolv.conf.backup")
+	withPaths(t, resolv, backup)
+
+	if err := os.WriteFile(resolv, []byte("nameserver 192.168.1.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &ResolvHijacker{desired: []byte(HijackFlag + "\nnameserver 127.2.0.17\nnameserver 223.5.5.5\n")}
+	if err := h.HijackResolv(); err != nil {
+		t.Fatalf("initial HijackResolv: %v", err)
+	}
+	// Backdate mtime so any subsequent write would advance it noticeably.
+	fi1, err := os.Stat(resolv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := fi1.ModTime().Add(-time.Hour)
+	if err := os.Chtimes(resolv, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.HijackResolv(); err != nil {
+		t.Fatalf("steady-state HijackResolv: %v", err)
+	}
+	fi2, err := os.Stat(resolv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi2.ModTime().Equal(past) {
+		t.Fatalf("steady-state HijackResolv rewrote unchanged resolv.conf: mtime %v != %v", fi2.ModTime(), past)
+	}
+
+	// External modification must still be repaired immediately.
+	if err := os.WriteFile(resolv, []byte("nameserver 10.0.0.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.HijackResolv(); err != nil {
+		t.Fatalf("repair HijackResolv: %v", err)
+	}
+	got, err := os.ReadFile(resolv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(h.desired) {
+		t.Fatalf("repaired resolv.conf = %q, want %q", got, h.desired)
+	}
+
+	// Replacing with a symlink (even pointing to identical content) must replace link with a regular file.
+	target := filepath.Join(dir, "systemd-resolv.conf")
+	if err := os.WriteFile(target, h.desired, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(resolv); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, resolv); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.HijackResolv(); err != nil {
+		t.Fatalf("symlink repair HijackResolv: %v", err)
+	}
+	fi3, err := os.Lstat(resolv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi3.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("HijackResolv left symlink in place instead of replacing with regular file")
 	}
 }

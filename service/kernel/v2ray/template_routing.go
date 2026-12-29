@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -233,10 +234,50 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 	return nil
 }
 
+func (t *Template) activeRulePortInbounds() []string {
+	var inbounds []string
+	for _, want := range []string{"rule-http", "rule-socks", "vmess"} {
+		for _, ib := range t.Inbounds {
+			if ib.Tag == want {
+				inbounds = append(inbounds, want)
+				break
+			}
+		}
+	}
+	return inbounds
+}
+
+func transparentMatchesRulePortMode(setting *configure.Setting) bool {
+	if !IsTransparentOn(setting) {
+		return false
+	}
+	switch setting.Transparent {
+	case configure.TransparentFollowRule:
+		return true
+	case configure.TransparentWhitelist:
+		return setting.RulePortMode == configure.WhitelistMode
+	case configure.TransparentGfwlist:
+		return setting.RulePortMode == configure.GfwlistMode
+	default:
+		return false
+	}
+}
+
 func (t *Template) setRulePortRouting() error {
-	// append rule-http and rule-socks no mather if they are enabled
-	// because "The Same as the Rule Port" may need them
-	return t.AppendRoutingRuleByMode(t.Setting.RulePortMode, []string{"rule-http", "rule-socks"})
+	inbounds := t.activeRulePortInbounds()
+	if transparentMatchesRulePortMode(t.Setting) {
+		inbounds = append(inbounds, "transparent")
+		t.transparentModeMerged = true
+	}
+	if len(inbounds) == 0 {
+		// RoutingA scripts may still declare custom outbounds or explicit
+		// inboundTag rules even when rule ports are disabled.
+		if t.Setting.RulePortMode != configure.RoutingAMode {
+			return nil
+		}
+		inbounds = []string{"rule-http", "rule-socks"}
+	}
+	return t.AppendRoutingRuleByMode(t.Setting.RulePortMode, inbounds)
 }
 var routingAHardcodeRegexp = regexp.MustCompile(`\$\$.+?\$\$`)
 
@@ -464,7 +505,7 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 		Type:        "field",
 		RuleTag:     "routingA:default",
 		OutboundTag: defaultOutbound,
-		InboundTag:  []string{"rule-http", "rule-socks"},
+		InboundTag:  slices.Clone(routingInboundTags),
 	})
 	return nil
 }
@@ -580,6 +621,9 @@ func (t *Template) setTransparentRouting() (err error) {
 			Port:        "53",
 		}}, t.Routing.Rules...)
 	}
+	if t.transparentModeMerged {
+		return nil
+	}
 	defaultOutbound := t.defaultProxyOutboundName()
 	switch t.Setting.Transparent {
 	case configure.TransparentProxy:
@@ -597,14 +641,9 @@ func (t *Template) setTransparentRouting() (err error) {
 	case configure.TransparentFollowRule:
 		// transparent mode is the same as rule
 		for i := range t.Routing.Rules {
-			ok := false
-			for _, in := range t.Routing.Rules[i].InboundTag {
-				if in == "rule-http" {
-					ok = true
-					break
-				}
-			}
-			if ok {
+			if (slices.Contains(t.Routing.Rules[i].InboundTag, "rule-http") ||
+				slices.Contains(t.Routing.Rules[i].InboundTag, "rule-socks")) &&
+				!slices.Contains(t.Routing.Rules[i].InboundTag, "transparent") {
 				t.Routing.Rules[i].InboundTag = append(t.Routing.Rules[i].InboundTag, "transparent")
 			}
 		}
@@ -706,13 +745,9 @@ func (t *Template) setVmessInboundRouting() {
 		return
 	}
 	for i := range t.Routing.Rules {
-		var bHasRule bool
-		for _, tag := range t.Routing.Rules[i].InboundTag {
-			if tag == "rule-http" {
-				bHasRule = true
-			}
-		}
-		if bHasRule {
+		if (slices.Contains(t.Routing.Rules[i].InboundTag, "rule-http") ||
+			slices.Contains(t.Routing.Rules[i].InboundTag, "rule-socks")) &&
+			!slices.Contains(t.Routing.Rules[i].InboundTag, "vmess") {
 			t.Routing.Rules[i].InboundTag = append(t.Routing.Rules[i].InboundTag, "vmess")
 		}
 	}

@@ -106,29 +106,42 @@ func isRetryableUpstreamResponse(resp *DnsResponse) bool {
 	}
 }
 
-func resolveRouteUpstreams(result *RouteResult, module *DnsModule, upstreamMgr *UpstreamManager) []*UpstreamInstance {
+func resolveRouteUpstreams(result *RouteResult, module *DnsModule, upstreamMgr *UpstreamManager, buf *[8]*UpstreamInstance) []*UpstreamInstance {
 	if upstreamMgr == nil {
 		return nil
 	}
 	ids := result.UpstreamIDs
 	if len(ids) == 0 && result.UpstreamID != "" {
-		ids = []string{result.UpstreamID}
+		if u, ok := upstreamMgr.GetUpstream(result.UpstreamID); ok && u != nil {
+			buf[0] = u
+			return buf[:1]
+		}
+		log.Printf("[dns] upstream %q not found, skipping", result.UpstreamID)
 	}
 
 	var out []*UpstreamInstance
 	if len(ids) > 0 {
-		out = make([]*UpstreamInstance, 0, len(ids))
-		seen := make(map[*UpstreamInstance]struct{}, len(ids))
+		if len(ids) <= len(buf) {
+			out = buf[:0]
+		} else {
+			out = make([]*UpstreamInstance, 0, len(ids))
+		}
 		for _, id := range ids {
 			u, ok := upstreamMgr.GetUpstream(id)
 			if !ok || u == nil {
 				log.Printf("[dns] upstream %q not found, skipping", id)
 				continue
 			}
-			if _, dup := seen[u]; dup {
+			dup := false
+			for _, existing := range out {
+				if existing == u {
+					dup = true
+					break
+				}
+			}
+			if dup {
 				continue
 			}
-			seen[u] = struct{}{}
 			out = append(out, u)
 		}
 	}
@@ -141,19 +154,21 @@ func resolveRouteUpstreams(result *RouteResult, module *DnsModule, upstreamMgr *
 					inst, _ = upstreamMgr.GetUpstream(u.Addr)
 				}
 				if inst != nil {
-					out = append(out, inst)
+					buf[0] = inst
+					return buf[:1]
 				}
 				break
 			}
 		}
-		if len(out) == 0 && len(module.config.Upstreams) > 0 {
+		if len(module.config.Upstreams) > 0 {
 			u := module.config.Upstreams[0]
 			inst, _ := upstreamMgr.GetUpstream(u.ID)
 			if inst == nil {
 				inst, _ = upstreamMgr.GetUpstream(u.Addr)
 			}
 			if inst != nil {
-				out = append(out, inst)
+				buf[0] = inst
+				return buf[:1]
 			}
 		}
 	}
@@ -616,7 +631,8 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *DnsModule,
 	result *RouteResult, upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
-	upstreams := resolveRouteUpstreams(result, module, upstreamMgr)
+	var upstreamBuf [8]*UpstreamInstance
+	upstreams := resolveRouteUpstreams(result, module, upstreamMgr, &upstreamBuf)
 	if len(upstreams) == 0 || upstreamMgr == nil {
 		log.Printf("[dns] no upstream available for %s %s, returning stub", QTypeToString(query.QType), query.Name)
 		return h.buildStubResponse(query), nil
@@ -654,7 +670,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 
 	cache := module.cache
 	if cache != nil {
-		if cached, ok, needPrefetch := cache.getWithPrefetch(cacheKey); ok {
+		if cached, ok, needPrefetch := cache.getForQueryWithPrefetch(cacheKey, query, !module.observingDNS()); ok {
 			if dnsDebugEnabled {
 				dnsLogf("[dns] cache-hit: %s %s", QTypeToString(query.QType), query.Name)
 			}
@@ -666,7 +682,8 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			}
 
 			if needPrefetch {
-				go h.prefetchAsync(upstreams, policy, upstreamMgr, query, cacheKey)
+				prefetchUpstreams := append([]*UpstreamInstance(nil), upstreams...)
+				go h.prefetchAsync(prefetchUpstreams, policy, upstreamMgr, query, cacheKey)
 			}
 
 			if module.observingDNS() {

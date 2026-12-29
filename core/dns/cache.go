@@ -2,11 +2,32 @@ package dns
 
 import (
 	"container/list"
+	"encoding/binary"
 	"sync"
 	"time"
 
 	"github.com/miekg/dns"
 )
+
+const (
+	cacheInlineTTLSlots   = 8
+	cacheExpiredTailProbe = 8
+	wireReplyPoolBufCap   = 1500
+)
+
+var dnsWireReplyPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, wireReplyPoolBufCap)
+		return &b
+	},
+}
+
+func releaseWireReplyBuf(bp *[]byte) {
+	if bp == nil || cap(*bp) > 8192 {
+		return
+	}
+	dnsWireReplyPool.Put(bp)
+}
 
 // CacheKey 缓存键 - 四元组确保隔离
 type CacheKey struct {
@@ -16,10 +37,35 @@ type CacheKey struct {
 	QType        QueryType // 查询类型
 }
 
+// cachedWirePayload holds the compact pointer-free RFC 1035 representation of a
+// cached DNS response (upstream OPT stripped) plus pre-indexed RR TTL offsets.
+type cachedWirePayload struct {
+	wire           []byte
+	ttlOffInline   [cacheInlineTTLSlots]uint16
+	ttlOffExtra    []uint16
+	ttlOffCount    uint16
+	answerTTLCount uint16
+	rcode          int
+	origTTL        uint32
+	hasRRSIG       bool
+	isNil          bool
+	upstream       string
+	proxyTag       string
+	fallbackResp   *DnsResponse
+}
+
+func (p *cachedWirePayload) ttlOffsetAt(i int) uint16 {
+	if i < cacheInlineTTLSlots {
+		return p.ttlOffInline[i]
+	}
+	return p.ttlOffExtra[i-cacheInlineTTLSlots]
+}
+
 // CacheEntry 缓存条目
 type CacheEntry struct {
 	Key               CacheKey
-	Response          *DnsResponse
+	Response          *DnsResponse // nil when stored compactly in payload.wire
+	payload           cachedWirePayload
 	OriginalTTL       uint32        // 上游返回的原始 TTL
 	EffectiveTTL      uint32        // 钳制后的生效 TTL
 	StoredAt          time.Time     // 存储时间
@@ -116,6 +162,367 @@ func prefetchBackoff(failCount int) time.Duration {
 	}
 }
 
+func skipDNSWireName(msg []byte, off int) (int, bool) {
+	for off < len(msg) {
+		l := msg[off]
+		if l == 0 {
+			return off + 1, true
+		}
+		if l&0xC0 == 0xC0 {
+			if off+2 > len(msg) {
+				return 0, false
+			}
+			return off + 2, true
+		}
+		if l&0xC0 != 0 {
+			return 0, false
+		}
+		off += 1 + int(l)
+	}
+	return 0, false
+}
+
+func scanDNSWireTTLs(wire []byte, dst *cachedWirePayload) bool {
+	if len(wire) < 12 {
+		return false
+	}
+	qd := int(binary.BigEndian.Uint16(wire[4:6]))
+	an := int(binary.BigEndian.Uint16(wire[6:8]))
+	ns := int(binary.BigEndian.Uint16(wire[8:10]))
+	ar := int(binary.BigEndian.Uint16(wire[10:12]))
+
+	off := 12
+	for i := 0; i < qd; i++ {
+		next, ok := skipDNSWireName(wire, off)
+		if !ok || next+4 > len(wire) {
+			return false
+		}
+		off = next + 4
+	}
+
+	totalRR := an + ns + ar
+	var ttlCount int
+	var ansTTLCount int
+	for i := 0; i < totalRR; i++ {
+		next, ok := skipDNSWireName(wire, off)
+		if !ok || next+10 > len(wire) {
+			return false
+		}
+		rrType := binary.BigEndian.Uint16(wire[next : next+2])
+		ttlOff := next + 4
+		rdLen := int(binary.BigEndian.Uint16(wire[next+8 : next+10]))
+		rdataEnd := next + 10 + rdLen
+		if rdataEnd > len(wire) {
+			return false
+		}
+		if rrType != dns.TypeOPT && rrType != dns.TypeTSIG {
+			if ttlOff > 0xFFFF {
+				return false
+			}
+			if ttlCount < cacheInlineTTLSlots {
+				dst.ttlOffInline[ttlCount] = uint16(ttlOff)
+			} else {
+				dst.ttlOffExtra = append(dst.ttlOffExtra, uint16(ttlOff))
+			}
+			ttlCount++
+			if i < an {
+				ansTTLCount++
+			}
+		}
+		off = rdataEnd
+	}
+	dst.ttlOffCount = uint16(ttlCount)
+	dst.answerTTLCount = uint16(ansTTLCount)
+	return true
+}
+
+func packCachedWirePayload(key CacheKey, resp *DnsResponse) cachedWirePayload {
+	if resp == nil {
+		return cachedWirePayload{isNil: true}
+	}
+	p := cachedWirePayload{
+		rcode:    resp.Rcode,
+		origTTL:  resp.TTL,
+		upstream: resp.Upstream,
+		proxyTag: resp.ProxyTag,
+	}
+
+	var src dns.Msg
+	if resp.RawMsg != nil {
+		src = *resp.RawMsg
+	} else {
+		qname := key.Name
+		if qname == "" {
+			qname = "."
+		}
+		src.SetQuestion(dns.Fqdn(qname), uint16(key.QType))
+		src.Response = true
+		src.Rcode = resp.Rcode
+		src.RecursionAvailable = true
+		src.Answer = resp.Answer
+		src.Ns = resp.Authority
+		src.Extra = resp.Additional
+	}
+
+	// Strip upstream OPT pseudo-records (including internal loop tokens) before
+	// caching; client-matching OPT is synthesized on response.
+	hasOPT := false
+	for _, rr := range src.Extra {
+		if rr.Header().Rrtype == dns.TypeOPT {
+			hasOPT = true
+			break
+		}
+	}
+	if hasOPT {
+		filtered := make([]dns.RR, 0, len(src.Extra)-1)
+		for _, rr := range src.Extra {
+			if rr.Header().Rrtype != dns.TypeOPT {
+				filtered = append(filtered, rr)
+			}
+		}
+		src.Extra = filtered
+	}
+
+	for _, section := range [][]dns.RR{src.Answer, src.Ns, src.Extra} {
+		for _, rr := range section {
+			if rr.Header().Rrtype == dns.TypeRRSIG {
+				p.hasRRSIG = true
+				break
+			}
+		}
+		if p.hasRRSIG {
+			break
+		}
+	}
+
+	src.Compress = true
+	wire, err := src.Pack()
+	if err != nil || !scanDNSWireTTLs(wire, &p) {
+		// Fall back to keeping a cloned response if packing fails on unusual records.
+		p.fallbackResp = cloneCachedFallback(resp)
+		return p
+	}
+	p.wire = wire
+	return p
+}
+
+func cloneCachedFallback(resp *DnsResponse) *DnsResponse {
+	if resp == nil {
+		return nil
+	}
+	cp := *resp
+	if resp.RawMsg != nil {
+		cp.RawMsg = resp.RawMsg.Copy()
+		cp.Answer = cp.RawMsg.Answer
+		cp.Authority = cp.RawMsg.Ns
+		cp.Additional = cp.RawMsg.Extra
+	} else {
+		cp.Answer = copyRRs(resp.Answer)
+		cp.Authority = copyRRs(resp.Authority)
+		cp.Additional = copyRRs(resp.Additional)
+	}
+	return &cp
+}
+
+func patchWireTTLs(buf []byte, p *cachedWirePayload, elapsedSec, minTTL uint32) uint32 {
+	minAnsTTL := p.origTTL
+	hasAns := p.answerTTLCount > 0
+	for i := 0; i < int(p.ttlOffCount); i++ {
+		off := int(p.ttlOffsetAt(i))
+		orig := binary.BigEndian.Uint32(buf[off : off+4])
+		var ttl uint32
+		if orig > elapsedSec {
+			ttl = orig - elapsedSec
+		}
+		if ttl < minTTL {
+			ttl = minTTL
+		}
+		binary.BigEndian.PutUint32(buf[off:off+4], ttl)
+		if i < int(p.answerTTLCount) {
+			if i == 0 || ttl < minAnsTTL {
+				minAnsTTL = ttl
+			}
+		}
+	}
+	if !hasAns {
+		return p.origTTL
+	}
+	return minAnsTTL
+}
+
+// wireQuestionMatches reports whether the single uncompressed question at offset
+// 12 in wire matches q byte-for-byte (including ASCII case for 0x20 preservation).
+func wireQuestionMatches(wire []byte, q dns.Question) bool {
+	if len(wire) < 17 || binary.BigEndian.Uint16(wire[4:6]) != 1 {
+		return false
+	}
+	name := q.Name
+	off := 12
+	pos := 0
+	if name == "." {
+		if wire[off] != 0 {
+			return false
+		}
+		off++
+	} else {
+		for {
+			if off >= len(wire) {
+				return false
+			}
+			labelLen := int(wire[off])
+			off++
+			if labelLen == 0 {
+				break
+			}
+			if labelLen&0xC0 != 0 || off+labelLen > len(wire) {
+				return false
+			}
+			if pos+labelLen > len(name) {
+				return false
+			}
+			for i := 0; i < labelLen; i++ {
+				if wire[off+i] != name[pos+i] {
+					return false
+				}
+			}
+			off += labelLen
+			pos += labelLen
+			if pos < len(name) {
+				if name[pos] != '.' {
+					return false
+				}
+				pos++
+			}
+		}
+		if pos != len(name) {
+			return false
+		}
+	}
+	if off+4 > len(wire) {
+		return false
+	}
+	return binary.BigEndian.Uint16(wire[off:off+2]) == q.Qtype &&
+		binary.BigEndian.Uint16(wire[off+2:off+4]) == q.Qclass
+}
+
+func resolveCacheMinTTL(configuredMinTTL int) uint32 {
+	if configuredMinTTL > 0 {
+		return uint32(configuredMinTTL)
+	}
+	return uint32(DefaultMinTTL)
+}
+
+func buildDirectWireReply(p *cachedWirePayload, req *dns.Msg, maxWireLen int, elapsed time.Duration, configuredMinTTL int) ([]byte, *[]byte, bool) {
+	if len(p.wire) < 12 || p.hasRRSIG || req == nil || req.Opcode != dns.OpcodeQuery || len(req.Question) != 1 {
+		return nil, nil, false
+	}
+	if !wireQuestionMatches(p.wire, req.Question[0]) {
+		return nil, nil, false
+	}
+
+	clientOpt := req.IsEdns0()
+	needLen := len(p.wire)
+	var udpSize uint16
+	if clientOpt != nil {
+		needLen += 11
+		udpSize = clientOpt.UDPSize()
+		if udpSize < dns.MinMsgSize {
+			udpSize = dns.MinMsgSize
+		}
+	}
+	if maxWireLen > 0 && needLen > maxWireLen {
+		return nil, nil, false
+	}
+
+	var bp *[]byte
+	var buf []byte
+	if needLen <= wireReplyPoolBufCap {
+		bp = dnsWireReplyPool.Get().(*[]byte)
+		buf = (*bp)[:needLen]
+	} else {
+		buf = make([]byte, needLen)
+	}
+	copy(buf, p.wire)
+
+	binary.BigEndian.PutUint16(buf[0:2], req.Id)
+	if req.RecursionDesired {
+		buf[2] |= 0x01
+	} else {
+		buf[2] &^= 0x01
+	}
+
+	var elapsedSec uint32
+	if elapsed > 0 {
+		elapsedSec = uint32(elapsed / time.Second)
+	}
+	patchWireTTLs(buf, p, elapsedSec, resolveCacheMinTTL(configuredMinTTL))
+
+	if clientOpt != nil {
+		arCount := binary.BigEndian.Uint16(buf[10:12]) + 1
+		binary.BigEndian.PutUint16(buf[10:12], arCount)
+		opt := buf[len(p.wire):]
+		opt[0] = 0x00 // root name "."
+		opt[1] = 0x00
+		opt[2] = 0x29 // TypeOPT (41)
+		binary.BigEndian.PutUint16(opt[3:5], udpSize)
+		opt[5] = 0x00 // extended RCODE
+		opt[6] = 0x00 // EDNS version 0
+		if clientOpt.Do() {
+			opt[7] = 0x80 // DO bit
+		} else {
+			opt[7] = 0x00
+		}
+		opt[8] = 0x00
+		opt[9] = 0x00
+		opt[10] = 0x00
+	}
+	return buf, bp, true
+}
+
+func materializeCachedResponse(p *cachedWirePayload, elapsed time.Duration, configuredMinTTL int) *DnsResponse {
+	if p.isNil {
+		return nil
+	}
+	if p.fallbackResp != nil {
+		return copyCachedResponse(p.fallbackResp, elapsed, configuredMinTTL)
+	}
+	if len(p.wire) == 0 {
+		return nil
+	}
+
+	var stackBuf [512]byte
+	var buf []byte
+	if len(p.wire) <= len(stackBuf) {
+		buf = stackBuf[:len(p.wire)]
+	} else {
+		buf = make([]byte, len(p.wire))
+	}
+	copy(buf, p.wire)
+
+	var elapsedSec uint32
+	if elapsed > 0 {
+		elapsedSec = uint32(elapsed / time.Second)
+	}
+	minAnsTTL := patchWireTTLs(buf, p, elapsedSec, resolveCacheMinTTL(configuredMinTTL))
+
+	m := new(dns.Msg)
+	if err := m.Unpack(buf); err != nil {
+		return nil
+	}
+	return &DnsResponse{
+		RawMsg:      m,
+		Rcode:       m.Rcode,
+		Answer:      m.Answer,
+		Authority:   m.Ns,
+		Additional:  m.Extra,
+		TTL:         minAnsTTL,
+		Upstream:    p.upstream,
+		ProxyTag:    p.proxyTag,
+		Cached:      true,
+		ownedRawMsg: true,
+	}
+}
+
 // Get 获取缓存条目
 // 返回缓存的响应和是否命中。如果条目不存在或已过期，返回 nil, false。
 func (c *DnsCache) Get(key CacheKey) (*DnsResponse, bool) {
@@ -124,8 +531,12 @@ func (c *DnsCache) Get(key CacheKey) (*DnsResponse, bool) {
 }
 
 // getWithPrefetch performs cache lookup and optional prefetch eligibility check
-// under a single lock acquisition, and deep-copies the DNS message outside the lock.
+// under a single lock acquisition, and materializes the DNS message outside the lock.
 func (c *DnsCache) getWithPrefetch(key CacheKey) (*DnsResponse, bool, bool) {
+	return c.getForQueryWithPrefetch(key, nil, false)
+}
+
+func (c *DnsCache) getForQueryWithPrefetch(key CacheKey, query *DnsQuery, allowWireFastPath bool) (*DnsResponse, bool, bool) {
 	c.mu.Lock()
 	elem, ok := c.entries[key]
 	if !ok {
@@ -154,7 +565,7 @@ func (c *DnsCache) getWithPrefetch(key CacheKey) (*DnsResponse, bool, bool) {
 	entry.HitCount++
 	c.stats.Hits++
 
-	rawResp := entry.Response
+	payload := entry.payload
 	elapsed := now.Sub(entry.StoredAt)
 	minTTL := c.config.MinTTL
 	needPrefetch := false
@@ -165,7 +576,20 @@ func (c *DnsCache) getWithPrefetch(key CacheKey) (*DnsResponse, bool, bool) {
 	}
 	c.mu.Unlock()
 
-	return copyCachedResponse(rawResp, elapsed, minTTL), true, needPrefetch
+	if allowWireFastPath && query != nil && query.rawReq != nil {
+		if wireBuf, poolBuf, ok := buildDirectWireReply(&payload, query.rawReq, query.maxWireLen, elapsed, minTTL); ok {
+			return &DnsResponse{
+				Rcode:       payload.rcode,
+				Upstream:    payload.upstream,
+				ProxyTag:    payload.proxyTag,
+				Cached:      true,
+				wireReply:   wireBuf,
+				wirePoolBuf: poolBuf,
+			}, true, needPrefetch
+		}
+	}
+
+	return materializeCachedResponse(&payload, elapsed, minTTL), true, needPrefetch
 }
 
 func copyCachedResponse(response *DnsResponse, elapsed time.Duration, configuredMinTTL int) *DnsResponse {
@@ -181,10 +605,7 @@ func copyCachedResponse(response *DnsResponse, elapsed time.Duration, configured
 		resp.Additional = copyRRs(response.Additional)
 	}
 
-	minTTL := uint32(DefaultMinTTL)
-	if configuredMinTTL > 0 {
-		minTTL = uint32(configuredMinTTL)
-	}
+	minTTL := resolveCacheMinTTL(configuredMinTTL)
 	var elapsedSeconds uint32
 	if elapsed > 0 {
 		elapsedSeconds = uint32(elapsed / time.Second)
@@ -233,8 +654,42 @@ func decreaseRecordTTLs(records []dns.RR, elapsed, minTTL uint32) {
 	}
 }
 
+// pruneExpiredTailLocked removes up to maxChecks expired entries scanning from
+// the LRU tail without counting TTL expiration as a capacity eviction.
+func (c *DnsCache) pruneExpiredTailLocked(now time.Time, maxChecks int) int {
+	removed := 0
+	checked := 0
+	for elem := c.lruList.Back(); elem != nil && checked < maxChecks; checked++ {
+		prev := elem.Prev()
+		if entry, ok := elem.Value.(*CacheEntry); ok && now.After(entry.ExpiresAt) {
+			c.removeElement(elem)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
+// PruneExpired removes all currently expired entries from the cache.
+func (c *DnsCache) PruneExpired() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	removed := 0
+	for elem := c.lruList.Back(); elem != nil; {
+		prev := elem.Prev()
+		if entry, ok := elem.Value.(*CacheEntry); ok && now.After(entry.ExpiresAt) {
+			c.removeElement(elem)
+			removed++
+		}
+		elem = prev
+	}
+	c.stats.Size = c.lruList.Len()
+	return removed
+}
+
 // Set 设置缓存条目
-// 如果键已存在则更新；否则添加新条目。超过最大容量时淘汰最久未使用的条目。
+// 如果键已存在则更新；否则添加新条目。超过最大容量时优先清理过期尾部条目，再淘汰最久未使用的条目。
 func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 	if resp != nil && !c.config.NegativeCache {
 		switch resp.Rcode {
@@ -242,6 +697,9 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 			return
 		}
 	}
+
+	// Pack wire payload outside the cache mutex to minimize lock hold time.
+	payload := packCachedWirePayload(key, resp)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -263,7 +721,8 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 		}
 
 		// 计算生效 TTL
-		entry.Response = resp
+		entry.Response = nil
+		entry.payload = payload
 		entry.OriginalTTL = originalTTL
 		entry.StoredAt = now
 		entry.EffectiveTTL = computeEffectiveTTL(resp, originalTTL, c.config)
@@ -275,13 +734,16 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 		return
 	}
 
+	// Reclaim expired LRU-tail entries in bounded O(1) work before adding/evicting.
+	c.pruneExpiredTailLocked(now, cacheExpiredTailProbe)
+
 	// 计算生效 TTL
 	effectiveTTL := computeEffectiveTTL(resp, originalTTL, c.config)
 	negative := resp != nil && resp.Rcode != dns.RcodeSuccess
 
 	entry := &CacheEntry{
 		Key:          key,
-		Response:     resp,
+		payload:      payload,
 		OriginalTTL:  originalTTL,
 		EffectiveTTL: effectiveTTL,
 		StoredAt:     now,
@@ -292,7 +754,7 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 	elem := c.lruList.PushFront(entry)
 	c.entries[key] = elem
 
-	// LRU 淘汰：超过最大条目数时淘汰最久未使用的条目
+	// LRU 淘汰：超过最大容量时淘汰最久未使用的条目
 	if c.lruList.Len() > c.maxSize {
 		back := c.lruList.Back()
 		if back != nil {

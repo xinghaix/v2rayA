@@ -8,7 +8,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -109,8 +108,7 @@ func executeRun(cmd *base.Command, args []string) {
 		server.Close()
 	}()
 
-	// Explicitly triggering GC to remove garbage from config loading.
-	runtime.GC()
+	// Explicitly triggering GC and scavenging spans to remove garbage from config loading.
 	debug.FreeOSMemory()
 
 	{

@@ -230,6 +230,7 @@ func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) 
 	if !ok {
 		return ""
 	}
+	t.hasAutoPinCandidates = true
 	if !t.certPinsLoaded {
 		t.certPins = configure.ListCertPins()
 		t.certPinsLoaded = true
@@ -239,6 +240,12 @@ func (t *Template) resolveAutoPinnedCert(obj serverObj.ServerObj, enabled bool) 
 		return ""
 	}
 	return strings.TrimSpace(rec.SHA256)
+}
+
+// HasAutoPinCandidates reports whether this template includes any connected
+// node eligible for automatic TOFU certificate pinning.
+func (t *Template) HasAutoPinCandidates() bool {
+	return t != nil && t.hasAutoPinCandidates
 }
 
 // AppliedAutoPin returns the auto-pin record that was baked into this template

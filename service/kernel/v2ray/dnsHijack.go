@@ -1,6 +1,7 @@
 package v2ray
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
@@ -37,6 +38,11 @@ type ResolvHijacker struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	wg        sync.WaitGroup
+	desired   []byte
+}
+
+func buildHijackedResolvContent() []byte {
+	return []byte(HijackFlag + "\nnameserver 127.2.0.17\nnameserver " + fallbackResolver() + "\n")
 }
 
 func NewResolvHijacker() *ResolvHijacker {
@@ -44,8 +50,9 @@ func NewResolvHijacker() *ResolvHijacker {
 		return nil
 	}
 	hij := ResolvHijacker{
-		ticker: time.NewTicker(checkInterval),
-		done:   make(chan struct{}),
+		ticker:  time.NewTicker(checkInterval),
+		done:    make(chan struct{}),
+		desired: buildHijackedResolvContent(),
 	}
 	hij.HijackResolv()
 	hij.wg.Add(1)
@@ -105,18 +112,26 @@ func (h *ResolvHijacker) HijackResolv() error {
 	if err := backupResolv(); err != nil {
 		log.Warn("DNS hijack: %v", err)
 	}
+	desired := h.desired
+	if len(desired) == 0 {
+		desired = buildHijackedResolvContent()
+		h.desired = desired
+	}
 	// /etc/resolv.conf is a symlink on any systemd-resolved, resolvconf or
 	// openresolv system. Writing through it overwrites the resolver's own
 	// file; replace the link with a regular file instead.
-	if fi, err := os.Lstat(resolvPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if err := os.Remove(resolvPath); err != nil {
-			log.Warn("DNS hijack: cannot replace the %v link: %v", resolvPath, err)
+	if fi, err := os.Lstat(resolvPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(resolvPath); err != nil {
+				log.Warn("DNS hijack: cannot replace the %v link: %v", resolvPath, err)
+			}
+		} else if fi.Mode().IsRegular() && fi.Size() == int64(len(desired)) {
+			if current, readErr := os.ReadFile(resolvPath); readErr == nil && bytes.Equal(current, desired) {
+				return nil
+			}
 		}
 	}
-	err := os.WriteFile(resolvPath,
-		[]byte(HijackFlag+"\nnameserver 127.2.0.17\nnameserver "+fallbackResolver()+"\n"),
-		os.FileMode(0644),
-	)
+	err := os.WriteFile(resolvPath, desired, os.FileMode(0644))
 	if err != nil {
 		err = fmt.Errorf("failed to hijackDNS: [write] %v", err)
 	}

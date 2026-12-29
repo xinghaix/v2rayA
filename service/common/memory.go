@@ -1,7 +1,6 @@
 package common
 
 import (
-	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -48,10 +47,9 @@ func ApplyGCPercent(gcPercent int, override bool) int {
 	return target
 }
 
-// ReleaseIdleMemory schedules a rate-limited background GC + FreeOSMemory pass
-// after transient control-plane allocation peaks (startup, transparent proxy
-// geoip parsing, subscription refreshes) so unused heap pages return to the OS
-// promptly without blocking callers or running in hot paths.
+// ReleaseIdleMemory schedules a rate-limited background FreeOSMemory pass
+// (which runs GC and scavenges unused spans back to the OS) after transient
+// control-plane allocation peaks without blocking callers or running in hot paths.
 func ReleaseIdleMemory() {
 	now := time.Now().UnixNano()
 	last := releaseIdleMemoryLastNs.Load()
@@ -64,7 +62,6 @@ func ReleaseIdleMemory() {
 	releaseIdleMemoryLastNs.Store(now)
 	go func() {
 		defer releaseIdleMemoryInFlight.Store(false)
-		runtime.GC()
 		debug.FreeOSMemory()
 	}()
 }
@@ -79,7 +76,6 @@ func ReleaseIdleMemoryNow() {
 	releaseIdleMemoryLastNs.Store(time.Now().UnixNano())
 	go func() {
 		defer releaseIdleMemoryInFlight.Store(false)
-		runtime.GC()
 		debug.FreeOSMemory()
 	}()
 }

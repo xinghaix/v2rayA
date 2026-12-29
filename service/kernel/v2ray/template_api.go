@@ -34,6 +34,7 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 	services = slicex.Uniq(append(services, config.Api.Services...))
 	// observatory
 	if serverData != nil {
+		var minProbeInterval time.Duration
 		outbounds := t.outNames()
 		for outbound, isGroup := range outbounds {
 			if !isGroup {
@@ -45,6 +46,9 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 			if err != nil {
 				log.Warn("observatory: %v", err)
 				interval = 10 * time.Second
+			}
+			if interval > 0 && (minProbeInterval == 0 || interval < minProbeInterval) {
+				minProbeInterval = interval
 			}
 			var selector []string
 
@@ -95,7 +99,8 @@ func (t *Template) SetAPI(serverData *ServerData) (port int, err error) {
 						observatoryTags = append(observatoryTags, name)
 					}
 				}
-				t.ApiCloses = append(t.ApiCloses, ObservatoryProducer(port, observatoryTags))
+				bgInterval := observatoryBackgroundInterval(minProbeInterval)
+				t.ApiCloses = append(t.ApiCloses, observatoryProducer(port, observatoryTags, bgInterval, t.HasAutoPinCandidates()))
 			}
 		}
 	}

@@ -62,6 +62,11 @@ type DnsQuery struct {
 	ClientIP net.IP
 	// IsBootstrap indicates whether this is a bootstrap query.
 	IsBootstrap bool
+
+	// Optional incoming request metadata set by DnsListener so cache hits can
+	// emit wire bytes directly without unpacking and re-packing *dns.Msg.
+	rawReq     *dns.Msg
+	maxWireLen int
 }
 
 // DnsResponse represents a normalized DNS query response.
@@ -89,6 +94,8 @@ type DnsResponse struct {
 	// Cached indicates whether the response was served from cache.
 	Cached      bool
 	ownedRawMsg bool
+	wireReply   []byte
+	wirePoolBuf *[]byte
 }
 
 // DnsListenerConfig holds configuration for the DNS listener.

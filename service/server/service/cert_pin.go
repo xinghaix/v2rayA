@@ -938,6 +938,9 @@ func StartCertPinMonitor() func() {
 	v2ray.OnObservatoryUpdateHook = func(outboundName string, statuses []v2ray.OutboundStatus) {
 		m.enqueue(outboundName, statuses)
 	}
+	v2ray.OnObservatoryHookNeeded = func(p *v2ray.Process) bool {
+		return p != nil && p.HasAutoPinCandidates()
+	}
 
 	tickInterval := certPinSingleNodeTickInterval
 	if tickInterval <= 0 {
@@ -969,6 +972,7 @@ func StartCertPinMonitor() func() {
 
 	return func() {
 		v2ray.OnObservatoryUpdateHook = nil
+		v2ray.OnObservatoryHookNeeded = nil
 		activeCertPinMonitorMu.Lock()
 		if activeCertPinMonitor == m {
 			activeCertPinMonitor = nil

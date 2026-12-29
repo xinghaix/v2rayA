@@ -28,7 +28,7 @@ func GetLocalCIDR() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cidrs []string
+	cidrs := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
 		if ipnet, ok := addr.(*net.IPNet); ok {
 			cidrs = append(cidrs, IPNet2CIDR(ipnet))

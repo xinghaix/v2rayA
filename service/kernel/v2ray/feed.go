@@ -1,12 +1,14 @@
 package v2ray
 
 import (
+	"context"
 	"sync"
 	"time"
 )
 
 type Feed struct {
 	boxes   map[string][]*chan Message
+	waiters map[string]chan struct{}
 	mu      sync.Mutex
 	boxSize int
 }
@@ -26,6 +28,7 @@ func NewSubscriptions(boxSize int) *Feed {
 	}
 	return &Feed{
 		boxes:   make(map[string][]*chan Message),
+		waiters: make(map[string]chan struct{}),
 		boxSize: boxSize,
 	}
 }
@@ -40,6 +43,54 @@ func (s *Feed) RegisterProduct(product string) {
 	s.mu.Unlock()
 }
 
+// SubscriberCount reports the current number of active subscribers for product.
+func (s *Feed) SubscriberCount(product string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.boxes[product])
+}
+
+// SubscriberWakeCh returns a channel that is closed immediately if product
+// already has subscribers, or as soon as a subscriber attaches.
+func (s *Feed) SubscriberWakeCh(product string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.boxes[product]) > 0 {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	ch := s.waiters[product]
+	if ch == nil {
+		ch = make(chan struct{})
+		s.waiters[product] = ch
+	}
+	return ch
+}
+
+// WaitForSubscriber blocks until product has at least one subscriber or ctx is done.
+func (s *Feed) WaitForSubscriber(ctx context.Context, product string) bool {
+	for {
+		s.mu.Lock()
+		if len(s.boxes[product]) > 0 {
+			s.mu.Unlock()
+			return true
+		}
+		ch := s.waiters[product]
+		if ch == nil {
+			ch = make(chan struct{})
+			s.waiters[product] = ch
+		}
+		s.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ch:
+		}
+	}
+}
+
 func (s *Feed) SubscribeMessage(product string) (box *Box) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -48,6 +99,10 @@ func (s *Feed) SubscribeMessage(product string) (box *Box) {
 	}
 	messages := make(chan Message, s.boxSize)
 	s.boxes[product] = append(s.boxes[product], &messages)
+	if ch, ok := s.waiters[product]; ok {
+		close(ch)
+		delete(s.waiters, product)
+	}
 	index := len(s.boxes[product]) - 1
 	cancel := func() {
 		s.mu.Lock()

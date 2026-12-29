@@ -240,15 +240,24 @@ func (l *DnsListener) handlePacket(w dns.ResponseWriter, msg *dns.Msg) {
 	}
 
 	query := &DnsQuery{
-		Name:  q.Name,
-		QType: QueryType(q.Qtype),
+		Name:   q.Name,
+		QType:  QueryType(q.Qtype),
+		rawReq: msg,
 	}
 
 	switch addr := clientAddr.(type) {
 	case *net.UDPAddr:
 		query.ClientIP = addr.IP
+		maxLen := dns.MinMsgSize
+		if opt := msg.IsEdns0(); opt != nil && int(opt.UDPSize()) > maxLen {
+			maxLen = int(opt.UDPSize())
+		}
+		query.maxWireLen = maxLen
 	case *net.TCPAddr:
 		query.ClientIP = addr.IP
+		query.maxWireLen = 65535
+	default:
+		query.maxWireLen = dns.MinMsgSize
 	}
 
 	if dnsDebugEnabled {
@@ -265,6 +274,15 @@ func (l *DnsListener) handlePacket(w dns.ResponseWriter, msg *dns.Msg) {
 		m.SetReply(msg)
 		m.Rcode = dns.RcodeServerFailure
 		_ = w.WriteMsg(m)
+		return
+	}
+
+	if resp != nil && len(resp.wireReply) > 0 {
+		_, writeErr := w.Write(resp.wireReply)
+		releaseWireReplyBuf(resp.wirePoolBuf)
+		if writeErr != nil {
+			log.Printf("[dns] error writing response to %s: %v", clientAddr, writeErr)
+		}
 		return
 	}
 

@@ -74,6 +74,12 @@ func (p *Process) IsolatedByLink() map[string]string {
 	return out
 }
 
+// HasAutoPinCandidates reports whether the running process template contains
+// any connected node eligible for automatic TOFU certificate pinning.
+func (p *Process) HasAutoPinCandidates() bool {
+	return p != nil && p.template.HasAutoPinCandidates()
+}
+
 func NewProcess(tmpl *Template,
 	prestart func() error, poststart func() error,
 	postUnexpectedStop func(p *Process),

@@ -360,9 +360,7 @@ func GetSettingNotNil() *Setting {
 }
 func GetPortsNotNil() *Ports {
 	p := new(Ports)
-	_ = db.Get("system", "ports", &p)
-	if p == nil {
-		p = new(Ports)
+	if err := db.Get("system", "ports", p); err != nil {
 		p.Socks5 = 20170
 		p.Http = 20171
 		p.Socks5WithPac = 0

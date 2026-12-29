@@ -245,10 +245,16 @@ func buildEgressProbePlan(requestedOutbound string) egressProbePlan {
 		}
 	}
 
+	var tmplGen uint64
+	if runningTmpl != nil {
+		tmplGen = runningTmpl.Generation
+	}
+
 	plan.cacheKey = fmt.Sprintf(
-		"run=%t|pause=%t|req=%s|act=%s|eff=%s|grp=%s|url=%s|eph=%t|unavail=%s|fp=%s",
+		"run=%t|pause=%t|gen=%d|req=%s|act=%s|eff=%s|grp=%s|url=%s|eph=%t|unavail=%s|fp=%s",
 		plan.running,
 		plan.paused,
+		tmplGen,
 		requestedOutbound,
 		plan.activeOutbound,
 		plan.effectiveOutbound,

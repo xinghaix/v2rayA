@@ -1,6 +1,8 @@
 package configure
 
 import (
+	"fmt"
+	"net/url"
 	"strings"
 
 	jsoniter "github.com/json-iterator/go"
@@ -9,6 +11,23 @@ import (
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
+
+func subscriptionLogLabel(id int64, address string) string {
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(address)); err == nil && u.Hostname() != "" && strings.ToLower(u.Scheme) != LocalSubscriptionScheme {
+		host = u.Hostname()
+	}
+	switch {
+	case id > 0 && host != "":
+		return fmt.Sprintf("id=%d host=%s", id, host)
+	case id > 0:
+		return fmt.Sprintf("id=%d", id)
+	case host != "":
+		return fmt.Sprintf("host=%s", host)
+	default:
+		return "unknown"
+	}
+}
 
 type ServerRaw struct {
 	ServerObj serverObj.ServerObj `json:"serverObj"`
@@ -67,7 +86,7 @@ func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
 	for i, raw := range row.Servers {
 		sr, err := String2ServerRaw(raw)
 		if err != nil {
-			log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription %q: %v", i+1, s.Address, err)
+			log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription (%s): %v", i+1, subscriptionLogLabel(s.DatabaseID, s.Address), err)
 			continue
 		}
 		s.Servers = append(s.Servers, *sr)
@@ -125,7 +144,7 @@ func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {
 		for i, raw := range rawList {
 			sr, err := String2ServerRaw(raw.Raw)
 			if err != nil {
-				log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription %q: %v", i+1, s.Address, err)
+				log.Warn("Bytes2SubscriptionRaw: skipping corrupt server #%d in subscription (%s): %v", i+1, subscriptionLogLabel(s.DatabaseID, s.Address), err)
 				continue
 			}
 			s.Servers = append(s.Servers, *sr)
@@ -149,6 +168,9 @@ func String2ServerRaw(raw string) (*ServerRaw, error) {
 	if err := jsoniter.UnmarshalFromString(raw, &s); err != nil {
 		return nil, err
 	}
+	if s.ServerObj == nil {
+		return nil, fmt.Errorf("missing serverObj")
+	}
 	return &s, nil
 }
 
@@ -167,6 +189,9 @@ func Bytes2ServerRaw(b []byte) (*ServerRaw, error) {
 	s.ServerObj = obj
 	if err := jsoniter.Unmarshal(b, &s); err != nil {
 		return nil, err
+	}
+	if s.ServerObj == nil {
+		return nil, fmt.Errorf("missing serverObj")
 	}
 	return &s, nil
 }

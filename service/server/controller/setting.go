@@ -86,6 +86,10 @@ func PutSetting(ctx *gin.Context) {
 		common.ResponseError(ctx, badRequest("subscriptionUserAgent", err))
 		return
 	}
+	if err = configure.ValidateProxyMode(data.ProxyModeWhenSubscribe, true); err != nil {
+		common.ResponseError(ctx, badRequest("proxyModeWhenSubscribe", err))
+		return
+	}
 	if err = configure.ValidateMemoryMode(data.MemoryMode); err != nil {
 		common.ResponseError(ctx, badRequest("memoryMode", err))
 		return

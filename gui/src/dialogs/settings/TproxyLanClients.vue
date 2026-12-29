@@ -36,6 +36,8 @@ const { t } = useI18n();
 const notify = useNotify();
 
 const loading = ref(true);
+const loaded = ref(false);
+const loadError = ref("");
 const saving = ref(false);
 const mode = ref<LanClientFilterMode>("all");
 const proxyLocal = ref(true);
@@ -167,7 +169,9 @@ async function loadNeighbors(silent = false) {
   }
 }
 
-onMounted(async () => {
+async function loadConfig() {
+  loading.value = true;
+  loadError.value = "";
   try {
     const res = await getTproxyLanClients();
     mode.value = res.mode || "all";
@@ -179,12 +183,21 @@ onMounted(async () => {
       res.proxyLocal !== undefined &&
       res.proxyLocal !== defaultLocal;
     entries.value = (res.entries ?? []).map((e) => ({ ...e }));
+    loaded.value = true;
   } catch (err) {
-    notify.warning(errorText(err));
+    loaded.value = false;
+    loadError.value = errorText(err);
+    notify.warning(loadError.value);
   } finally {
     loading.value = false;
   }
-  void loadNeighbors(true);
+  if (loaded.value) {
+    void loadNeighbors(true);
+  }
+}
+
+onMounted(() => {
+  void loadConfig();
 });
 
 function selectMode(next: LanClientFilterMode) {
@@ -249,7 +262,7 @@ function toggleNeighbors() {
 }
 
 async function save() {
-  if (saving.value) return;
+  if (saving.value || !loaded.value) return;
   saving.value = true;
   try {
     await putTproxyLanClients({
@@ -288,6 +301,24 @@ async function save() {
         type="list-item-two-line@4"
         class="bg-transparent"
       />
+      <v-alert
+        v-else-if="loadError"
+        type="warning"
+        variant="tonal"
+        class="mb-2"
+      >
+        <div class="d-flex align-center justify-space-between flex-wrap ga-3">
+          <span>{{ loadError }}</span>
+          <v-btn
+            variant="tonal"
+            size="small"
+            :prepend-icon="mdiRefresh"
+            @click="loadConfig"
+          >
+            {{ t("tproxyLanClients.retryLoad") }}
+          </v-btn>
+        </div>
+      </v-alert>
       <template v-else>
         <p class="md3-body-medium text-medium-emphasis mb-4">
           {{ t("tproxyLanClients.subtitle") }}
@@ -663,7 +694,7 @@ async function save() {
         variant="flat"
         color="primary"
         :loading="saving"
-        :disabled="loading"
+        :disabled="loading || !loaded"
         @click="save"
       >
         {{ t("operations.save") }}

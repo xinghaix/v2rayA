@@ -53,3 +53,16 @@ func TestServerRawsToServersSetsIsolatedReasonFromStaticAndRuntime(t *testing.T)
 		t.Fatalf("expected empty isolatedReason for valid node, got %q", running[2].IsolatedReason)
 	}
 }
+
+func TestServerRawsToServersSkipsNilServerObj(t *testing.T) {
+	good := &serverObj.SOCKS{Name: "good", Server: "127.0.0.1", Port: 1080, Protocol: "socks5"}
+	raws := []configure.ServerRaw{
+		{ServerObj: nil},
+		{ServerObj: good},
+	}
+	got := serverRawsToServers(raws, nil)
+	if len(got) != 1 || got[0].Name != "good" || got[0].ID != 2 {
+		t.Fatalf("unexpected servers after skipping nil entry: %+v", got)
+	}
+}
+

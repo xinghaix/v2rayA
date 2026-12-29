@@ -183,6 +183,24 @@ func ValidateSubscriptionUserAgent(ua string) error {
 	return nil
 }
 
+// ValidateProxyMode checks whether mode is a recognized subscription fetch mode.
+// When allowEmpty is true, an empty value is accepted (inherit global or default).
+func ValidateProxyMode(mode ProxyMode, allowEmpty bool) error {
+	trimmed := ProxyMode(strings.TrimSpace(string(mode)))
+	if trimmed == "" {
+		if allowEmpty {
+			return nil
+		}
+		return fmt.Errorf("invalid fetch mode %q; use direct, proxy, pac, auto_proxy or auto_direct", string(mode))
+	}
+	switch trimmed {
+	case ProxyModeDirect, ProxyModeProxy, ProxyModePac, ProxyModeAutoProxy, ProxyModeAutoDirect:
+		return nil
+	default:
+		return fmt.Errorf("invalid fetch mode %q; use direct, proxy, pac, auto_proxy or auto_direct", string(mode))
+	}
+}
+
 // DnsModulePort is the port of DnsListenAddr, 52353 when unset or unparsable.
 // The DNS REDIRECT and TPROXY rules and the module's listeners all take it
 // from here.

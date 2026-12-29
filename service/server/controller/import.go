@@ -47,6 +47,11 @@ func PostImport(ctx *gin.Context) {
 		}
 	}
 
+	if err := configure.ValidateProxyMode(configure.ProxyMode(body.FetchMode), true); err != nil {
+		common.ResponseError(ctx, badRequest("fetchMode", err))
+		return
+	}
+
 	opts := service.SubscriptionFetchOptions{
 		BypassProxy: body.BypassProxy,
 		FetchMode:   body.FetchMode,

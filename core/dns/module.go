@@ -539,6 +539,10 @@ var wellKnownPublicDns = []string{
 	"[2606:4700:4700::1001]:53",
 }
 
+// getSystemDNS is overridden in tests to prevent host resolvers from polluting
+// offline bootstrap isolation checks.
+var getSystemDNS = GetSystemDNS
+
 // collectBootstrapDns 收集可用的 bootstrap DNS 服务器地址。
 // 优先级：
 //  1. 配置中保存的系统 DNS（劫持发生前由 v2rayA 读取并写入配置）
@@ -574,7 +578,7 @@ func (m *DnsModule) collectBootstrapDns() []netip.AddrPort {
 	}
 
 	// 2. /etc/resolv.conf 实时读取（劫持可能已生效，但过滤掉自身的地址避免自引用）
-	for _, ap := range GetSystemDNS() {
+	for _, ap := range getSystemDNS() {
 		addAddrPort(ap, "system DNS")
 	}
 

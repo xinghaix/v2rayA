@@ -978,6 +978,7 @@ export default {
     saved: "局域网设备代理规则已保存并生效",
     saveFailed: "无法保存局域网设备规则：{message}",
     loadNeighborsFailed: "扫描局域网设备失败：{message}",
+    retryLoad: "重试",
   },
   domainsExcluded: {
     title: "排除域名",
@@ -1252,6 +1253,7 @@ export default {
       "本地离线订阅没有远程地址，请使用「换链 / 离线更新」。",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "没有可恢复的历史快照。",
     SUBSCRIPTION_DISABLED: "订阅 #{id} 已停用，请先启用。",
+    SUBSCRIPTION_CHANGED: "更新期间订阅 #{id} 来源已变更，请重新更新。",
     SUBSCRIPTION_NOT_FOUND: "订阅 #{id} 不存在，请刷新页面。",
     SERVER_NOT_FOUND: "节点 #{id} 不存在（共有 {count} 个节点），请刷新页面。",
     SUBSCRIPTION_SERVER_NOT_FOUND:

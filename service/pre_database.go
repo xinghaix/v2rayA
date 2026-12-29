@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -111,9 +112,13 @@ func initConfigure() {
 					t := touchv4.GenerateTouch()
 					subs := configurev4.GetSubscriptionsV2()
 					for _, sub := range subs {
-						log.Info("Importing subscription: %v", sub.Address)
+						subHost := "unknown host"
+						if u, parseErr := url.Parse(sub.Address); parseErr == nil && u.Hostname() != "" {
+							subHost = u.Hostname()
+						}
+						log.Info("Importing subscription from %s", subHost)
 						if e := service.ImportSubscription(sub.Address); e != nil {
-							log.Warn("Failed to migrate subscription: %v", sub.Address)
+							log.Warn("Failed to migrate subscription from %s: %v", subHost, e)
 						}
 					}
 					for iSvr := range t.Servers {

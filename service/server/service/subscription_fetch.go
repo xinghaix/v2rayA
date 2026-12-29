@@ -136,27 +136,46 @@ func isAuthOrExpiryError(err error) bool {
 	return false
 }
 
-func buildFetchRoutes(mode configure.ProxyMode, bypassProxy bool) []string {
+type combinedRouteError struct {
+	message string
+	errs    []error
+}
+
+func (e *combinedRouteError) Error() string {
+	return e.message
+}
+
+func (e *combinedRouteError) Unwrap() []error {
+	return e.errs
+}
+
+func buildFetchRoutes(mode configure.ProxyMode, bypassProxy bool) ([]string, error) {
 	if bypassProxy {
-		return []string{"direct"}
+		return []string{"direct"}, nil
 	}
 	switch mode {
+	case configure.ProxyModeDirect:
+		return []string{"direct"}, nil
 	case configure.ProxyModeProxy:
-		return []string{"proxy"}
+		return []string{"proxy"}, nil
 	case configure.ProxyModePac:
-		return []string{"pac"}
+		return []string{"pac"}, nil
 	case configure.ProxyModeAutoProxy:
 		if proxyRouteAvailable() {
-			return []string{"proxy", "direct"}
+			return []string{"proxy", "direct"}, nil
 		}
-		return []string{"direct"}
+		return []string{"direct"}, nil
 	case configure.ProxyModeAutoDirect:
 		if proxyRouteAvailable() {
-			return []string{"direct", "proxy"}
+			return []string{"direct", "proxy"}, nil
 		}
-		return []string{"direct"}
+		return []string{"direct"}, nil
 	default:
-		return []string{"direct"}
+		return nil, common.Coded(
+			"BAD_REQUEST",
+			fmt.Errorf("invalid fetch mode %q; use direct, proxy, pac, auto_proxy or auto_direct", string(mode)),
+			map[string]interface{}{"fetchMode": string(mode)},
+		)
 	}
 }
 
@@ -256,10 +275,17 @@ func resolveSubscriptionWithUA(ctx context.Context, source string, client *http.
 }
 
 func fetchSubscriptionWithPlan(ctx context.Context, source string, options SubscriptionFetchOptions, subUA string, totalTimeout time.Duration) ([]serverObj.ServerObj, subscriptionMetadata, SubscriptionFetchResult, error) {
+	if err := configure.ValidateProxyMode(configure.ProxyMode(strings.TrimSpace(options.FetchMode)), true); err != nil {
+		return nil, subscriptionMetadata{}, SubscriptionFetchResult{}, common.Coded("BAD_REQUEST", err, map[string]interface{}{"fetchMode": options.FetchMode})
+	}
 	setting := configure.GetSettingNotNil()
 	mode := setting.ProxyModeWhenSubscribe
 	if strings.TrimSpace(options.FetchMode) != "" {
 		mode = configure.ProxyMode(strings.TrimSpace(options.FetchMode))
+	}
+	routes, err := buildFetchRoutes(mode, options.BypassProxy)
+	if err != nil {
+		return nil, subscriptionMetadata{}, SubscriptionFetchResult{}, err
 	}
 	if options.BypassProxy {
 		host := options.Host
@@ -272,7 +298,6 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 			log.Info("[Subscriptions] Consented direct download for manual import from %s", host)
 		}
 	}
-	routes := buildFetchRoutes(mode, options.BypassProxy)
 	primaryUA, primaryPreset := resolveSubscriptionUserAgent(setting, subUA, options.UserAgent)
 	autoRetryUA := setting.SubscriptionAutoRetryUA
 	if totalTimeout <= 0 {
@@ -281,6 +306,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 
 	var firstErr error
 	var routeErrors []string
+	var routeErrs []error
 	host := subscriptionHost(source)
 
 	for idx, route := range routes {
@@ -292,6 +318,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 			if firstErr == nil {
 				firstErr = err
 			}
+			routeErrs = append(routeErrs, err)
 			routeErrors = append(routeErrors, fmt.Sprintf("%s: %v", route, err))
 			continue
 		}
@@ -353,6 +380,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 		if firstErr == nil {
 			firstErr = err
 		}
+		routeErrs = append(routeErrs, err)
 		detail := err.Error()
 		var coded *common.CodedError
 		if errors.As(err, &coded) {
@@ -369,7 +397,7 @@ func fetchSubscriptionWithPlan(ctx context.Context, source string, options Subsc
 	combined := strings.Join(routeErrors, "; ")
 	return nil, subscriptionMetadata{}, SubscriptionFetchResult{}, common.Coded(
 		"SUBSCRIPTION_FETCH_FAILED",
-		fmt.Errorf("%s", combined),
+		&combinedRouteError{message: combined, errs: routeErrs},
 		map[string]interface{}{
 			"host":   host,
 			"detail": combined,

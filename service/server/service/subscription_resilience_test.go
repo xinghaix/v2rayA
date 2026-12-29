@@ -434,3 +434,127 @@ func TestSubscriptionUpdateClearsSavedUAAndPersists403Fallback(t *testing.T) {
 		t.Fatalf("expected persisted clash_meta after 403 fallback, res=%+v savedUA=%q", res, configure.GetSubscription(0).UserAgent)
 	}
 }
+
+func TestSubscriptionReplaceRecordsOriginalSnapshotAddress(t *testing.T) {
+	old := resetSubscription(t)
+	origAddr := old.Address
+
+	plan, err := PrepareSubscriptionUpdate(0, SubscriptionFetchOptions{
+		Address:   "http://replaced.invalid/feed",
+		UserAgent: configure.SubscriptionUAClashMeta,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Release()
+
+	if _, err := CommitSubscriptionUpdate(plan, []serverObj.ServerObj{namedTestServer(t, 10002, "server-10001")}, subscriptionMetadata{}, SubscriptionFetchResult{}, false); err != nil {
+		t.Fatalf("CommitSubscriptionUpdate failed: %v", err)
+	}
+	after := configure.GetSubscription(0)
+	if after.Address != "http://replaced.invalid/feed" || after.UserAgent != configure.SubscriptionUAClashMeta {
+		t.Fatalf("replacement metadata not persisted: addr=%q ua=%q", after.Address, after.UserAgent)
+	}
+	snaps, err := ListSubscriptionSnapshots(0)
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("expected 1 snapshot, got snaps=%+v err=%v", snaps, err)
+	}
+	if snaps[0].Address != origAddr {
+		t.Fatalf("snapshot recorded address %q, want original %q", snaps[0].Address, origAddr)
+	}
+}
+
+func TestCommitSubscriptionUpdateRejectsStaleSourceAfterConcurrentAddressChange(t *testing.T) {
+	old := resetSubscription(t)
+	plan, err := PrepareSubscriptionUpdate(0, SubscriptionFetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Release()
+
+	item := touch.GenerateTouch().Subscriptions[0]
+	item.Address = "http://updated.invalid/new-feed"
+	if err := ModifySubscriptionRemark(item); err != nil {
+		t.Fatalf("ModifySubscriptionRemark failed: %v", err)
+	}
+
+	if shouldRecordPreparedFetchError(plan) {
+		t.Fatal("shouldRecordPreparedFetchError returned true after subscription address changed")
+	}
+
+	_, err = CommitSubscriptionUpdate(plan, []serverObj.ServerObj{namedTestServer(t, 10002, "server-10001")}, subscriptionMetadata{}, SubscriptionFetchResult{}, false)
+	if err == nil {
+		t.Fatal("CommitSubscriptionUpdate accepted stale fetch after URL change")
+	}
+	var coded *common.CodedError
+	if !errors.As(err, &coded) || coded.Code != "SUBSCRIPTION_CHANGED" {
+		t.Fatalf("expected SUBSCRIPTION_CHANGED, got %v", err)
+	}
+	after := configure.GetSubscription(0)
+	if after.Address != "http://updated.invalid/new-feed" || after.Servers[0].ServerObj.GetPort() != old.Servers[0].ServerObj.GetPort() {
+		t.Fatalf("stale commit mutated subscription: addr=%q port=%d", after.Address, after.Servers[0].ServerObj.GetPort())
+	}
+}
+
+func TestInvalidFetchModeRejectedBeforeIOAndDualRouteKeepsExpiryBackoff(t *testing.T) {
+	origDirect, origProxy, origAvail := directSubscriptionClient, proxySubscriptionClient, proxyRouteAvailable
+	t.Cleanup(func() {
+		directSubscriptionClient = origDirect
+		proxySubscriptionClient = origProxy
+		proxyRouteAvailable = origAvail
+	})
+
+	sub := resetSubscription(t)
+	var hits, dirCalls, proxyCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer srv.Close()
+
+	directSubscriptionClient = func() *http.Client { dirCalls.Add(1); return srv.Client() }
+	proxySubscriptionClient = func() (*http.Client, error) { proxyCalls.Add(1); return srv.Client(), nil }
+	proxyRouteAvailable = func() bool { return true }
+
+	sub.Address = srv.URL
+	sub.UpdateMode = configure.SubscriptionUpdateAtInterval
+	sub.UpdateIntervalMinutes = 5
+	if err := configure.SetSubscription(0, sub); err != nil {
+		t.Fatal(err)
+	}
+	cfg := configure.GetSettingNotNil()
+	cfg.ProxyModeWhenSubscribe = configure.ProxyModeProxy
+	if err := configure.SetSetting(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unknown fetchMode must be rejected with BAD_REQUEST before any HTTP I/O.
+	_, err := UpdateSubscriptionDetailed(0, false, SubscriptionFetchOptions{FetchMode: "proyx"})
+	if err == nil {
+		t.Fatal("expected error for invalid fetchMode")
+	}
+	var coded *common.CodedError
+	if !errors.As(err, &coded) || coded.Code != "BAD_REQUEST" {
+		t.Fatalf("expected BAD_REQUEST for invalid fetchMode, got %v", err)
+	}
+	if hits.Load() != 0 || dirCalls.Load() != 0 || proxyCalls.Load() != 0 {
+		t.Fatalf("invalid fetchMode performed I/O: hits=%d direct=%d proxy=%d", hits.Load(), dirCalls.Load(), proxyCalls.Load())
+	}
+
+	// Dual-route modes hitting 410 on both routes must preserve *httpStatusError for expiry backoff.
+	for _, mode := range []configure.ProxyMode{configure.ProxyModeDirect, configure.ProxyModeAutoProxy, configure.ProxyModeAutoDirect} {
+		hits.Store(0)
+		cfg.ProxyModeWhenSubscribe = mode
+		if err := configure.SetSetting(cfg); err != nil {
+			t.Fatal(err)
+		}
+		w := newAutomation()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		w.now = func() time.Time { return now }
+		next := w.step(context.Background())
+		if next.Sub(now) < 15*time.Minute {
+			t.Fatalf("mode=%s lost 410 expiry backoff: next=%v (hits=%d)", mode, next.Sub(now), hits.Load())
+		}
+	}
+}
+

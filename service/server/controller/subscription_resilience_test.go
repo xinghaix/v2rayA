@@ -156,4 +156,29 @@ func TestSubscriptionOfflineImportSnapshotsRollbackAndSettingValidation(t *testi
 	if code == http.StatusOK && resp["code"] == "SUCCESS" {
 		t.Fatalf("expected invalid UA to be rejected, got status=%d resp=%+v", code, resp)
 	}
+
+	// 7. Invalid fetchMode / proxyModeWhenSubscribe are rejected with FAIL/BAD_REQUEST.
+	_, resp = doJSONReq(t, r, http.MethodPut, "/api/setting", map[string]any{
+		"proxyModeWhenSubscribe": "proyx",
+	})
+	if resp["code"] != "FAIL" || resp["errorCode"] != "BAD_REQUEST" {
+		t.Fatalf("PUT /api/setting invalid proxyModeWhenSubscribe = %+v, want FAIL/BAD_REQUEST", resp)
+	}
+	_, resp = doJSONReq(t, r, http.MethodPost, "/api/import", map[string]any{
+		"kind":      "subscription",
+		"url":       "http://127.0.0.1:1/sub",
+		"fetchMode": "proyx",
+	})
+	if resp["code"] != "FAIL" || resp["errorCode"] != "BAD_REQUEST" {
+		t.Fatalf("POST /api/import invalid fetchMode = %+v, want FAIL/BAD_REQUEST", resp)
+	}
+	_, resp = doJSONReq(t, r, http.MethodPut, "/api/subscription", map[string]any{
+		"_type":     "subscription",
+		"id":        1,
+		"fetchMode": "proyx",
+	})
+	if resp["code"] != "FAIL" || resp["errorCode"] != "BAD_REQUEST" {
+		t.Fatalf("PUT /api/subscription invalid fetchMode = %+v, want FAIL/BAD_REQUEST", resp)
+	}
 }
+

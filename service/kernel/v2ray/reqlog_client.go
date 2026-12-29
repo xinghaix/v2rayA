@@ -115,6 +115,8 @@ type reqLogConnPool struct {
 	conn *grpc.ClientConn
 }
 
+const reqLogMaxRecvMsgSize = 32 << 20
+
 var defaultReqLogPool reqLogConnPool
 
 func (p *reqLogConnPool) get(port int) (*grpc.ClientConn, error) {
@@ -131,6 +133,7 @@ func (p *reqLogConnPool) get(port int) (*grpc.ClientConn, error) {
 	conn, err := grpc.NewClient(
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(reqLogMaxRecvMsgSize)),
 	)
 	if err != nil {
 		return nil, err

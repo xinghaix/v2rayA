@@ -172,6 +172,7 @@ func ImportServer(url string, which *configure.NodeRef) (err error) {
 				}
 			}
 			log.Info("Import: modified %v %v", which.TYPE, which.ID)
+			ResetEgressCache()
 			css := configure.GetConnectedServers()
 			if css.Len() > 0 {
 				for _, cs := range css.Get() {
@@ -248,6 +249,9 @@ func ImportSubscriptionWithOptions(url string, options SubscriptionFetchOptions)
 // ImportSubscriptionDetailed imports a subscription (remote URL or offline file/text)
 // and returns fetch details.
 func ImportSubscriptionDetailed(url string, options SubscriptionFetchOptions) (*SubscriptionFetchResult, error) {
+	if err := configure.ValidateProxyMode(configure.ProxyMode(strings.TrimSpace(options.FetchMode)), true); err != nil {
+		return nil, common.Coded("BAD_REQUEST", err, map[string]interface{}{"fetchMode": options.FetchMode})
+	}
 	if err := configure.ValidateSubscriptionUserAgent(options.UserAgent); err != nil {
 		return nil, err
 	}

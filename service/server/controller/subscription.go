@@ -57,6 +57,10 @@ func PutSubscription(ctx *gin.Context) {
 		common.ResponseError(ctx, badRequest("subscription", "request body must be a subscription item with _type \"subscription\" and an existing positive id"))
 		return
 	}
+	if err := configure.ValidateProxyMode(configure.ProxyMode(data.FetchMode), true); err != nil {
+		common.ResponseError(ctx, badRequest("fetchMode", err))
+		return
+	}
 
 	ua := ""
 	uaSet := data.UserAgent != nil

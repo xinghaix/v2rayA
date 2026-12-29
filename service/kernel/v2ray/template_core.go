@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/v2rayA/v2rayA/conf"
@@ -14,6 +15,8 @@ import (
 	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"github.com/v2rayA/v2rayA/kernel/v2ray/where"
 )
+
+var templateGenCounter atomic.Uint64
 
 type Template struct {
 	Log       *coreObj.Log             `json:"log,omitempty"`
@@ -34,6 +37,7 @@ type Template struct {
 	// DnsModuleConfig 是新 DNS 模块的配置，由 v2raya-core 启动时解析并启动 DNS 监听器。
 	DnsModuleConfig json.RawMessage `json:"dns_module,omitempty"`
 
+	Generation        uint64                 `json:"-"`
 	Variant           where.Variant          `json:"-"`
 	CoreVersion       string                 `json:"-"`
 	OutboundTags      []string               `json:"-"`
@@ -73,6 +77,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	if err != nil {
 		return nil, fmt.Errorf("error occurs while reading template json, please check whether templateJson variable is correct json format")
 	}
+	tmplJson.Generation = templateGenCounter.Add(1)
 	tmplJson.Variant, tmplJson.CoreVersion, _ = where.GetV2rayServiceVersion()
 	t = &tmplJson
 	// Validation after SetAPI can still fail; stop producers started with this template.

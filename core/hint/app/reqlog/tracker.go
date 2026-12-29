@@ -196,6 +196,7 @@ type Tracker struct {
 	idleTimeoutSec int
 	nextID         uint64
 	seq            uint64
+	resetSeq       uint64
 	evicted        uint64
 
 	// Circular buffer allocated lazily only while enabled.
@@ -374,6 +375,8 @@ func (t *Tracker) ApplyConfig(patch ConfigPatch) State {
 			t.byID = make(map[uint64]*ringEntry, min(t.capacity, 256))
 			t.active = make(map[uint64]*ringEntry, 64)
 			t.evicted = 0
+			t.seq++
+			t.resetSeq = t.seq
 			t.touchAccess()
 			t.enabled.Store(true)
 			t.ensureIdleWatcherLocked()
@@ -429,6 +432,10 @@ func (t *Tracker) resizeRingLocked(newCap int) {
 	t.ring = newRing
 	t.ringStart = 0
 	t.ringCount = keep
+	if dropped > 0 {
+		t.seq++
+		t.resetSeq = t.seq
+	}
 }
 
 func (t *Tracker) ensureIdleWatcherLocked() {
@@ -490,6 +497,8 @@ func (t *Tracker) Clear() State {
 	t.ringCount = 0
 	t.byID = make(map[uint64]*ringEntry, len(t.active))
 	t.evicted = 0
+	t.seq++
+	t.resetSeq = t.seq
 	// Re-insert still-active connections so they remain observable and closable.
 	for _, e := range t.active {
 		t.seq++
@@ -741,7 +750,7 @@ func (t *Tracker) Query(req QueryRequest) QueryResponse {
 		limit = t.capacity
 	}
 
-	fullSync := req.SinceSeq == 0
+	fullSync := req.SinceSeq == 0 || req.SinceSeq < t.resetSeq || req.SinceSeq > t.seq
 	if !fullSync && t.ringCount > 0 {
 		oldest := t.ring[t.ringStart]
 		if oldest != nil && req.SinceSeq < oldest.rec.Seq-1 && t.evicted > 0 {

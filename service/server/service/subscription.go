@@ -353,14 +353,15 @@ func acquireSubscriptionUpdateSlot(databaseID int64) (func(), bool) {
 // subscription fetch so HTTP I/O can execute outside the global mutation lock
 // without blocking other subscriptions.
 type PreparedSubscriptionUpdate struct {
-	Index        int
-	DatabaseID   int64
-	Address      string
-	ReplaceAddr  string
-	UserAgent    string
-	ProfileTitle string
-	Options      SubscriptionFetchOptions
-	release      func()
+	Index           int
+	DatabaseID      int64
+	OriginalAddress string
+	Address         string
+	ReplaceAddr     string
+	UserAgent       string
+	ProfileTitle    string
+	Options         SubscriptionFetchOptions
+	release         func()
 }
 
 // Release frees the per-subscription in-flight slot. Safe to call multiple times.
@@ -373,6 +374,9 @@ func (p *PreparedSubscriptionUpdate) Release() {
 // PrepareSubscriptionUpdate validates the target subscription and reserves a
 // per-subscription in-flight update slot without blocking other subscriptions.
 func PrepareSubscriptionUpdate(index int, options SubscriptionFetchOptions) (*PreparedSubscriptionUpdate, error) {
+	if err := configure.ValidateProxyMode(configure.ProxyMode(strings.TrimSpace(options.FetchMode)), true); err != nil {
+		return nil, common.Coded("BAD_REQUEST", err, map[string]interface{}{"fetchMode": options.FetchMode})
+	}
 	subscription := configure.GetSubscription(index)
 	if subscription == nil {
 		return nil, common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d no longer exists; reload the page", index+1), map[string]interface{}{"id": index + 1})
@@ -400,14 +404,15 @@ func PrepareSubscriptionUpdate(index int, options SubscriptionFetchOptions) (*Pr
 		effectiveSubUA = ""
 	}
 	return &PreparedSubscriptionUpdate{
-		Index:        index,
-		DatabaseID:   subscription.DatabaseID,
-		Address:      addr,
-		ReplaceAddr:  replaceAddr,
-		UserAgent:    effectiveSubUA,
-		ProfileTitle: subscription.ProfileTitle,
-		Options:      options,
-		release:      release,
+		Index:           index,
+		DatabaseID:      subscription.DatabaseID,
+		OriginalAddress: subscription.Address,
+		Address:         addr,
+		ReplaceAddr:     replaceAddr,
+		UserAgent:       effectiveSubUA,
+		ProfileTitle:    subscription.ProfileTitle,
+		Options:         options,
+		release:         release,
 	}, nil
 }
 
@@ -439,10 +444,26 @@ func FetchPreparedSubscription(ctx context.Context, plan *PreparedSubscriptionUp
 	infos, meta, result, err := fetchSubscriptionWithPlan(ctx, plan.Address, fetchOpts, plan.UserAgent, 30*time.Second)
 	if err != nil {
 		log.Warn("Subscription fetch failed: %v", err)
-		configure.SetSubscriptionRuntimeError(plan.DatabaseID, err.Error())
+		if shouldRecordPreparedFetchError(plan) {
+			configure.SetSubscriptionRuntimeError(plan.DatabaseID, err.Error())
+		}
 		return nil, subscriptionMetadata{}, SubscriptionFetchResult{}, fmt.Errorf("could not fetch subscription from %s: %w", subscriptionHost(plan.Address), err)
 	}
 	return infos, meta, result, nil
+}
+
+func shouldRecordPreparedFetchError(plan *PreparedSubscriptionUpdate) bool {
+	if plan == nil || plan.DatabaseID <= 0 {
+		return false
+	}
+	_, cur := findSubscriptionByDatabaseID(plan.DatabaseID)
+	if cur == nil || cur.Disabled {
+		return false
+	}
+	if plan.OriginalAddress != "" && cur.Address != plan.OriginalAddress {
+		return false
+	}
+	return true
 }
 
 // CommitSubscriptionUpdate applies a fetched subscription update under the
@@ -462,6 +483,9 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 	if subscription.Disabled {
 		return nil, subscriptionDisabledError(index)
 	}
+	if plan.OriginalAddress != "" && subscription.Address != plan.OriginalAddress {
+		return nil, common.Coded("SUBSCRIPTION_CHANGED", fmt.Errorf("subscription #%d source changed while updating; retry the update", index+1), map[string]interface{}{"id": index + 1})
+	}
 
 	result.PrevNodeCount = len(subscription.Servers)
 	if !plan.Options.ForceOverwrite {
@@ -472,6 +496,8 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 		}
 	}
 
+	// Keep subscription immutable as the pre-update state for rollback and snapshots;
+	// apply replacement URL/UA changes only onto the candidate nextBase.
 	nextBase := *subscription
 	if plan.ReplaceAddr != "" {
 		nextBase.Address = normalizeSubscriptionURL(plan.ReplaceAddr)
@@ -487,7 +513,7 @@ func CommitSubscriptionUpdate(plan *PreparedSubscriptionUpdate, subscriptionInfo
 	if nextBase.UserAgent == "" && result.UAFallbackUsed && result.UserAgentUsed != "" && result.UserAgentUsed != configure.SubscriptionUADefault && result.UserAgentUsed != "custom" {
 		nextBase.UserAgent = result.UserAgentUsed
 	}
-	if err := storeSubscriptionUpdate(index, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
+	if err := storeSubscriptionUpdateWithBase(index, subscription, &nextBase, subscriptionInfos, meta, disconnectIfNecessary); err != nil {
 		return nil, err
 	}
 	pinCtx, pinCancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -524,7 +550,11 @@ func UpdateSubscriptionDetailed(index int, disconnectIfNecessary bool, options S
 }
 
 func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []serverObj.ServerObj, meta subscriptionMetadata, disconnect bool) error {
-	next := *old
+	return storeSubscriptionUpdateWithBase(index, old, old, nodes, meta, disconnect)
+}
+
+func storeSubscriptionUpdateWithBase(index int, old *configure.SubscriptionRaw, nextBase *configure.SubscriptionRaw, nodes []serverObj.ServerObj, meta subscriptionMetadata, disconnect bool) error {
+	next := *nextBase
 	next.Servers = make([]configure.ServerRaw, len(nodes))
 	for i, node := range nodes {
 		next.Servers[i].ServerObj = node
@@ -652,6 +682,7 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 		if err := configure.SetSubscriptionAndConnects(index, &next, updated); err != nil {
 			return err
 		}
+		ResetEgressCache()
 		recordSuccessfulSubscriptionUpdate(old)
 		return nil
 	}
@@ -660,13 +691,18 @@ func storeSubscriptionUpdate(index int, old *configure.SubscriptionRaw, nodes []
 	}
 	if v2ray.ProcessManager.Running() {
 		if err := v2ray.UpdateV2RayConfig(); err != nil {
-			_ = configure.SetSubscriptionAndConnects(index, old, previous)
-			_ = v2ray.UpdateV2RayConfig()
+			if rbErr := configure.SetSubscriptionAndConnects(index, old, previous); rbErr != nil {
+				log.Warn("[Subscriptions] failed to rollback subscription %d in DB: %v", index+1, rbErr)
+			}
+			if rbCoreErr := v2ray.UpdateV2RayConfig(); rbCoreErr != nil {
+				log.Warn("[Subscriptions] failed to restore running core after rollback of subscription %d: %v", index+1, rbCoreErr)
+			}
 			applyErr := subscriptionCoreApplyError(err)
 			configure.SetSubscriptionRuntimeError(old.DatabaseID, applyErr.Error())
 			return applyErr
 		}
 	}
+	ResetEgressCache()
 	recordSuccessfulSubscriptionUpdate(old)
 	return nil
 }

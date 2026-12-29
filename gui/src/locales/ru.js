@@ -1013,6 +1013,7 @@ export default {
     saved: "Правила устройств LAN сохранены и применены",
     saveFailed: "Не удалось сохранить правила устройств LAN: {message}",
     loadNeighborsFailed: "Не удалось просканировать устройства LAN: {message}",
+    retryLoad: "Повторить",
   },
   domainsExcluded: {
     title: "Исключённые домены",
@@ -1303,6 +1304,8 @@ export default {
       "У локальной подписки нет удалённого URL. Используйте «Заменить ссылку / Офлайн-обновление».",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Нет снимка для восстановления.",
     SUBSCRIPTION_DISABLED: "Подписка №{id} отключена. Сначала включите её.",
+    SUBSCRIPTION_CHANGED:
+      "Источник подписки №{id} изменился во время обновления. Повторите попытку.",
     SUBSCRIPTION_NOT_FOUND:
       "Подписка №{id} не существует. Перезагрузите страницу.",
     SERVER_NOT_FOUND:

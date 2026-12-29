@@ -494,7 +494,12 @@ func TestDirectBootstrapSingleFlightAndTTLRefresh(t *testing.T) {
 func TestDnsModuleBootstrapIsolationAndLazyRecovery(t *testing.T) {
 	oldPublic := wellKnownPublicDns
 	wellKnownPublicDns = nil
-	t.Cleanup(func() { wellKnownPublicDns = oldPublic })
+	oldSysDNS := getSystemDNS
+	getSystemDNS = func() []netip.AddrPort { return nil }
+	t.Cleanup(func() {
+		wellKnownPublicDns = oldPublic
+		getSystemDNS = oldSysDNS
+	})
 
 	directSrv, directCert := dohServerWithCert(t, []string{"direct.doh.test"}, "192.0.2.51")
 	proxySrv, proxyCert := dohServerWithCert(t, []string{"proxied.doh.test"}, "192.0.2.52")

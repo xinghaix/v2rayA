@@ -74,8 +74,11 @@ func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]s
 }
 
 func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[string]string, setting *configure.Setting, sub *configure.SubscriptionRaw, certPins map[string]configure.CertPinRecord) (ts []Server) {
-	ts = make([]Server, len(rss))
+	ts = make([]Server, 0, len(rss))
 	for i, v := range rss {
+		if v.ServerObj == nil {
+			continue
+		}
 		var address string
 		if v.ServerObj.GetPort() == 0 {
 			address = v.ServerObj.GetHostname()
@@ -93,7 +96,7 @@ func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[
 		}
 		_, skipCertVerify := serverObj.ShouldAutoPin(v.ServerObj)
 		autoPinnedCert := configure.LookupAutoCertPinFromMap(v.ServerObj, setting, sub, certPins)
-		ts[i] = Server{
+		ts = append(ts, Server{
 			ID:             i + 1,
 			Name:           v.ServerObj.GetName(),
 			Address:        address,
@@ -102,7 +105,7 @@ func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[
 			IsolatedReason: isolatedReason,
 			SkipCertVerify: skipCertVerify,
 			AutoPinnedCert: autoPinnedCert,
-		}
+		})
 	}
 	return
 }

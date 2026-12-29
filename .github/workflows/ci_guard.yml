@@ -77,11 +77,12 @@ jobs:
           cache-dependency-path: |
             core/go.mod
             core/go.sum
-      - name: Build and vet core
+      - name: Build, vet, and test core
         working-directory: core
         run: |
           go build ./...
           go vet ./...
+          go test -count=1 ./dns ./main ./hint/...
 
   gate:
     name: CI Gate

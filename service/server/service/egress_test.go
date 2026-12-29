@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/v2rayA/v2rayA/kernel/coreObj"
+	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/kernel/v2ray"
 )
 
@@ -332,3 +333,36 @@ func TestProbeProxyStackThroughLocalHTTPProxy(t *testing.T) {
 		t.Fatalf("unexpected proxy ipv6 hit: %+v", v6)
 	}
 }
+
+func TestEgressCacheInvalidatedOnInPlaceSubscriptionUpdate(t *testing.T) {
+	old := resetSubscription(t)
+	ResetEgressCache()
+
+	// Seed cache with a synthetic result for the current stopped/connected plan.
+	planBefore := buildEgressProbePlan("")
+	egressCacheMu.Lock()
+	egressCache = &egressCacheEntry{
+		key:       planBefore.cacheKey,
+		result:    EgressResult{CheckedAt: 12345},
+		expiresAt: egressNow().Add(time.Minute),
+	}
+	egressCacheMu.Unlock()
+
+	// Replace node in-place at the same (Sub=0, ID=1) slot via CommitSubscriptionUpdate.
+	plan, err := PrepareSubscriptionUpdate(0, SubscriptionFetchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Release()
+	if _, err := CommitSubscriptionUpdate(plan, []serverObj.ServerObj{namedTestServer(t, old.Servers[0].ServerObj.GetPort()+1, "server-10001")}, subscriptionMetadata{}, SubscriptionFetchResult{}, false); err != nil {
+		t.Fatalf("CommitSubscriptionUpdate failed: %v", err)
+	}
+
+	egressCacheMu.Lock()
+	cacheAfter := egressCache
+	egressCacheMu.Unlock()
+	if cacheAfter != nil {
+		t.Fatalf("expected egressCache to be invalidated after subscription commit, got %+v", cacheAfter)
+	}
+}
+

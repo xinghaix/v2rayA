@@ -1006,6 +1006,7 @@ export default {
     saved: "LAN device proxy rules saved and applied",
     saveFailed: "Failed to save LAN device rules: {message}",
     loadNeighborsFailed: "Failed to scan LAN devices: {message}",
+    retryLoad: "Retry",
   },
   domainsExcluded: {
     title: "Domains Excluded",
@@ -1293,6 +1294,8 @@ export default {
       "Local subscription has no remote URL. Use Replace link / Offline update instead.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "No snapshot available to restore.",
     SUBSCRIPTION_DISABLED: "Subscription #{id} is disabled. Enable it first.",
+    SUBSCRIPTION_CHANGED:
+      "Subscription #{id} source changed while updating. Retry the update.",
     SUBSCRIPTION_NOT_FOUND:
       "Subscription #{id} does not exist. Reload the page.",
     SERVER_NOT_FOUND:

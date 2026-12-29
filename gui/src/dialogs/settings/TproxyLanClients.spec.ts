@@ -192,4 +192,53 @@ describe("the LAN device proxy control dialog", () => {
       entries: [],
     });
   });
+
+  test("disables save when initial load fails and recovers cleanly after retry", async () => {
+    api.getTproxyLanClients
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        mode: "allow",
+        proxyLocal: false,
+        entries: [
+          {
+            value: "6A:07:6A:3D:14:C6",
+            type: "mac",
+            note: "Watch",
+            enabled: true,
+          },
+        ],
+      });
+
+    const w = mountWithApp(TproxyLanClientsDialog);
+    await flushPromises();
+
+    expect(w.text()).toContain("offline");
+    const saveBtn = buttonByText(w, en.operations.save);
+    expect(saveBtn.attributes("disabled")).toBeDefined();
+    await saveBtn.trigger("click");
+    await flushPromises();
+    expect(api.putTproxyLanClients).not.toHaveBeenCalled();
+
+    // Retrying loads the stored policy and re-enables saving without overwriting with defaults.
+    await buttonByText(w, en.tproxyLanClients.retryLoad).trigger("click");
+    await flushPromises();
+    expect(api.getTproxyLanClients).toHaveBeenCalledTimes(2);
+    expect(w.text()).toContain("6A:07:6A:3D:14:C6");
+
+    await buttonByText(w, en.operations.save).trigger("click");
+    await flushPromises();
+    expect(api.putTproxyLanClients).toHaveBeenCalledWith({
+      mode: "allow",
+      proxyLocal: false,
+      entries: [
+        {
+          value: "6A:07:6A:3D:14:C6",
+          type: "mac",
+          note: "Watch",
+          enabled: true,
+        },
+      ],
+    });
+  });
 });
+

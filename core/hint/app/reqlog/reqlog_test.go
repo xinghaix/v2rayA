@@ -446,3 +446,53 @@ func TestInProcessXrayRequestLogEndToEnd(t *testing.T) {
 		t.Fatalf("expected OFF & 0 memory after hot disable, got %+v", st)
 	}
 }
+
+func TestTrackerResetForcesFullSyncForStaleCursors(t *testing.T) {
+	tr := reqlog.NewTracker()
+	defer tr.Close()
+
+	tr.ApplyConfig(reqlog.ConfigPatch{Enabled: boolPtr(true)})
+	tr.RecordDNS(dns.QueryTrace{
+		Timestamp: time.Now(),
+		Domain:    "before-clear.example.",
+		QType:     "A",
+		RCode:     "NOERROR",
+		Upstream:  "u1",
+		RuleID:    "rule-1",
+	})
+	view := tr.Query(reqlog.QueryRequest{})
+	if len(view.Records) != 1 || !view.FullSync {
+		t.Fatalf("initial query = (%d records, fullSync=%v), want (1, true)", len(view.Records), view.FullSync)
+	}
+	staleSeq := view.State.LatestSeq
+
+	// Clear must force fullSync=true even when the history is now empty.
+	tr.Clear()
+	afterClear := tr.Query(reqlog.QueryRequest{SinceSeq: staleSeq})
+	if !afterClear.FullSync || len(afterClear.Records) != 0 {
+		t.Fatalf("after Clear: fullSync=%v records=%d, want (true, 0)", afterClear.FullSync, len(afterClear.Records))
+	}
+
+	// Subsequent poll with the new latestSeq returns to incremental mode.
+	inc := tr.Query(reqlog.QueryRequest{SinceSeq: afterClear.State.LatestSeq})
+	if inc.FullSync || len(inc.Records) != 0 {
+		t.Fatalf("after syncing post-Clear cursor: fullSync=%v records=%d, want (false, 0)", inc.FullSync, len(inc.Records))
+	}
+
+	// Disable + re-enable between polls must also force fullSync=true.
+	tr.RecordDNS(dns.QueryTrace{Timestamp: time.Now(), Domain: "before-toggle.example.", QType: "A", RCode: "NOERROR"})
+	beforeToggle := tr.Query(reqlog.QueryRequest{SinceSeq: inc.State.LatestSeq})
+	tr.ApplyConfig(reqlog.ConfigPatch{Enabled: boolPtr(false)})
+	tr.ApplyConfig(reqlog.ConfigPatch{Enabled: boolPtr(true)})
+	afterToggle := tr.Query(reqlog.QueryRequest{SinceSeq: beforeToggle.State.LatestSeq})
+	if !afterToggle.FullSync || len(afterToggle.Records) != 0 {
+		t.Fatalf("after disable/re-enable: fullSync=%v records=%d, want (true, 0)", afterToggle.FullSync, len(afterToggle.Records))
+	}
+
+	// Cursor higher than tracker seq (e.g. after core restart) must force fullSync=true.
+	futureCursor := tr.Query(reqlog.QueryRequest{SinceSeq: afterToggle.State.LatestSeq + 99})
+	if !futureCursor.FullSync {
+		t.Fatalf("future cursor should force fullSync=true")
+	}
+}
+

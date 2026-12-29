@@ -995,6 +995,7 @@ export default {
     saved: "LAN 기기 프록시 규칙이 저장 및 적용되었습니다",
     saveFailed: "LAN 기기 규칙 저장 실패: {message}",
     loadNeighborsFailed: "LAN 기기 검색 실패: {message}",
+    retryLoad: "재시도",
   },
   domainsExcluded: {
     title: "제외된 도메인",
@@ -1281,6 +1282,8 @@ export default {
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "복원할 스냅샷이 없습니다.",
     SUBSCRIPTION_DISABLED:
       "구독 #{id}이(가) 비활성화되어 있습니다. 먼저 활성화하세요.",
+    SUBSCRIPTION_CHANGED:
+      "업데이트 중 구독 #{id}의 소스가 변경되었습니다. 다시 시도하세요.",
     SUBSCRIPTION_NOT_FOUND: "구독 #{id} 없음. 페이지를 새로 고치세요.",
     SERVER_NOT_FOUND:
       "서버 #{id} 없음 (서버 {count}개). 페이지를 새로 고치세요.",

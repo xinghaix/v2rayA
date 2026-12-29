@@ -1020,6 +1020,7 @@ export default {
     saved: "Regras de dispositivos LAN salvas e aplicadas",
     saveFailed: "Falha ao salvar regras de dispositivos LAN: {message}",
     loadNeighborsFailed: "Falha ao buscar dispositivos LAN: {message}",
+    retryLoad: "Tentar novamente",
   },
   domainsExcluded: {
     title: "Domínios excluídos",
@@ -1314,6 +1315,8 @@ export default {
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "Nenhum instantâneo disponível para restaurar.",
     SUBSCRIPTION_DISABLED:
       "A assinatura #{id} está desativada. Ative-a primeiro.",
+    SUBSCRIPTION_CHANGED:
+      "A origem da assinatura #{id} foi alterada durante a atualização. Tente novamente.",
     SUBSCRIPTION_NOT_FOUND:
       "A assinatura #{id} não existe. Recarregue a página.",
     SERVER_NOT_FOUND:

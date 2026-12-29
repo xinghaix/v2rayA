@@ -1000,6 +1000,7 @@ export default {
     saved: "قوانین پروکسی دستگاه‌های LAN ذخیره و اعمال شد",
     saveFailed: "ذخیره قوانین دستگاه‌های LAN ناموفق بود: {message}",
     loadNeighborsFailed: "اسکن دستگاه‌های LAN ناموفق بود: {message}",
+    retryLoad: "تلاش دوباره",
   },
   domainsExcluded: {
     title: "دامنه‌های مستثنا",
@@ -1287,6 +1288,8 @@ export default {
       "اشتراک محلی نشانی راه دور ندارد. از جایگزینی پیوند / به‌روزرسانی آفلاین استفاده کنید.",
     SUBSCRIPTION_SNAPSHOT_NOT_FOUND: "نسخه پشتیبانی برای بازیابی موجود نیست.",
     SUBSCRIPTION_DISABLED: "اشتراک #{id} غیرفعال است. ابتدا آن را فعال کنید.",
+    SUBSCRIPTION_CHANGED:
+      "منبع اشتراک #{id} هنگام به‌روزرسانی تغییر کرد. دوباره تلاش کنید.",
     SUBSCRIPTION_NOT_FOUND:
       "اشتراک #{id} وجود ندارد. صفحه را دوباره بارگیری کنید.",
     SERVER_NOT_FOUND:

@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import dayjs from "dayjs";
-import { getTproxyLanClients } from "@/api";
+import { getTproxyLanClients, getTproxyWhiteIpGroups } from "@/api";
 import { errorText } from "@/api/errors";
 import type { TproxyLanClients } from "@/api/types";
 import {
@@ -99,10 +99,52 @@ const lanClientsSummary = computed(() => {
   return t("tproxyLanClients.summary.all");
 });
 
+const whiteIpGroups = ref<{ countryCodes: string[]; customIps: string[] }>({
+  countryCodes: [],
+  customIps: [],
+});
+async function loadWhiteIpGroups() {
+  try {
+    const res = await getTproxyWhiteIpGroups();
+    whiteIpGroups.value = {
+      countryCodes: (res.countryCodes ?? []).filter((c) => c !== "NONE"),
+      customIps: res.customIps ?? [],
+    };
+  } catch {
+    /* keep default summary if endpoint fails */
+  }
+}
+const whiteIpGroupLabels: Record<string, string> = {
+  CN: "tproxyWhiteIpGroups.cn",
+  PRIVATE: "tproxyWhiteIpGroups.private",
+  US: "tproxyWhiteIpGroups.us",
+  CLOUDFLARE: "tproxyWhiteIpGroups.cloudflare",
+};
+const whiteIpGroupsHasOverseas = computed(() =>
+  whiteIpGroups.value.countryCodes.some(
+    (c) => c === "CLOUDFLARE" || c === "US",
+  ),
+);
+const whiteIpGroupsSummary = computed(() => {
+  const parts = whiteIpGroups.value.countryCodes.map((c) =>
+    whiteIpGroupLabels[c] ? t(whiteIpGroupLabels[c]) : c,
+  );
+  const customCount = whiteIpGroups.value.customIps.length;
+  if (customCount > 0) {
+    parts.push(
+      t("tproxyWhiteIpGroups.summary.customCount", { count: customCount }),
+    );
+  }
+  return parts.length > 0
+    ? parts.join(", ")
+    : t("tproxyWhiteIpGroups.summary.none");
+});
+
 onMounted(() => {
   settings.load().catch((err) => notify.warning(errorText(err)));
   settings.loadRemoteVersion().catch(() => {});
   void loadLanClients();
+  void loadWhiteIpGroups();
 });
 // Ctrl/Cmd+S saves what changed
 useHotkeys((event) => {
@@ -166,7 +208,11 @@ async function openTunScript() {
   form.tunSetupScript = value.setupScript;
   form.tunTeardownScript = value.teardownScript;
 }
-const openWhiteIps = () => open(TproxyWhiteIpsDialog, {}, { width: 520 });
+async function openWhiteIps() {
+  const changed = await open<boolean>(TproxyWhiteIpsDialog, {}, { width: 520 })
+    .result;
+  if (changed) void loadWhiteIpGroups();
+}
 async function openLanClients() {
   const changed = await open<boolean>(
     TproxyLanClientsDialog,
@@ -347,7 +393,16 @@ defineExpose({
             :hint="t('tproxyWhiteIpGroups.messages.0')"
             action
             @click="openWhiteIps"
-          />
+          >
+            <v-chip
+              size="small"
+              variant="tonal"
+              :color="whiteIpGroupsHasOverseas ? 'warning' : undefined"
+              class="me-2"
+            >
+              {{ whiteIpGroupsSummary }}
+            </v-chip>
+          </SettingRow>
         </v-expand-transition>
         <v-expand-transition>
           <SettingRow

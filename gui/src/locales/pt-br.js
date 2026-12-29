@@ -927,7 +927,14 @@ export default {
     formPlaceholder2: "172.30.0.0/16\nfd00:aaaa:bbbb::/48",
     invalidCustomIps:
       "Os IPs personalizados devem ser um CIDR por linha, por exemplo, 10.0.0.0/8",
+    saved: "Grupos de IPs diretos salvos e aplicados",
     saveFailed: "Falha ao salvar os grupos de IPs diretos: {message}",
+    overseasBypassWarning:
+      "Selecionar os grupos de IP Cloudflare ou Estados Unidos faz com que esse tráfego ignore o proxy no nível do kernel (incluindo serviços hospedados na Cloudflare, como ChatGPT/OpenAI e Claude).",
+    summary: {
+      none: "Nenhum",
+      customCount: "+{count} personalizado",
+    },
     cn: "China continental",
     private: "Privado",
     us: "Estados Unidos",

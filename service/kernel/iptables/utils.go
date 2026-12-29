@@ -146,6 +146,9 @@ func GetWhiteListIPs() ([]string, []string, error) {
 	var ipv4List []string
 	var ipv6List []string
 	for _, cc := range dataModal.CountryCodes {
+		if cc == "" || strings.EqualFold(cc, configure.TproxyWhiteIpNoneSentinel) {
+			continue
+		}
 		ipv4s, ipv6s, _ := parseGeoIP.Parser("geoip.dat", cc)
 		ipv4List = append(ipv4List, ipv4s...)
 		ipv6List = append(ipv6List, ipv6s...)

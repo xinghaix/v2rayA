@@ -295,7 +295,12 @@ export const getTproxyWhiteIpGroups = () =>
 export const putTproxyWhiteIpGroups = (body: {
   countryCodes: string[];
   customIps: string[];
-}) => call<unknown>({ url: "tproxyWhiteIpGroups", method: "put", data: body });
+}) =>
+  call<{ countryCodes: string[]; customIps: string[] }>({
+    url: "tproxyWhiteIpGroups",
+    method: "put",
+    data: body,
+  });
 export const getTproxyLanClients = () =>
   call<TproxyLanClients>({ url: "tproxyLanClients", method: "get" });
 export const putTproxyLanClients = (body: TproxyLanClients) =>

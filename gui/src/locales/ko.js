@@ -904,7 +904,14 @@ export default {
     formPlaceholder2: "172.30.0.0/16\nfd00:aaaa:bbbb::/48",
     invalidCustomIps:
       "사용자 지정 IP는 한 줄에 하나의 CIDR이어야 합니다. 예: 10.0.0.0/8",
+    saved: "직접 연결 허용 IP 그룹이 저장 및 적용되었습니다",
     saveFailed: "직접 연결 IP 그룹 저장 실패: {message}",
+    overseasBypassWarning:
+      "Cloudflare 또는 미국 IP 그룹을 선택하면 해당 대역의 트래픽이 커널 단계에서 프록시를 우회해 직접 연결됩니다(ChatGPT/OpenAI, Claude 등 Cloudflare 기반 해외 서비스 포함).",
+    summary: {
+      none: "없음",
+      customCount: "+{count} 사용자 지정",
+    },
     cn: "중국 본토",
     private: "사설 네트워크",
     us: "미국",

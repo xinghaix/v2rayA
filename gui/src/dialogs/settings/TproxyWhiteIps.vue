@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The IP groups that bypass the core under the transparent proxy: the
-// built-in groups as filter chips, custom CIDRs one per line.
+// built-in groups as filter chips, custom CIDRs one per line. Saving hot-reloads
+// active transparent proxy rules without restarting the core.
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { getTproxyWhiteIpGroups, putTproxyWhiteIpGroups } from "@/api";
@@ -23,9 +24,9 @@ const customIps = ref("");
 const saving = ref(false);
 
 const ipv4 =
-  /^(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}\/(?:[0-9]|[12]\d|3[0-2])$/;
+  /^(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]?\d)){3}\/(?:[1-9]|[12]\d|3[0-2])$/;
 const ipv6 =
-  /^(?:(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}|(?:[A-Fa-f0-9]{1,4}:){1,7}:|(?:[A-Fa-f0-9]{1,4}:){1,6}:[A-Fa-f0-9]{1,4}|(?:[A-Fa-f0-9]{1,4}:){1,5}(?::[A-Fa-f0-9]{1,4}){1,2}|(?:[A-Fa-f0-9]{1,4}:){1,4}(?::[A-Fa-f0-9]{1,4}){1,3}|(?:[A-Fa-f0-9]{1,4}:){1,3}(?::[A-Fa-f0-9]{1,4}){1,4}|(?:[A-Fa-f0-9]{1,4}:){1,2}(?::[A-Fa-f0-9]{1,4}){1,5}|[A-Fa-f0-9]{1,4}:(?:(?::[A-Fa-f0-9]{1,4}){1,6})|:(?:(?::[A-Fa-f0-9]{1,4}){1,7}|:))\/(?:12[0-8]|1[01]\d|[1-9]?\d)$/;
+  /^(?:(?:[A-Fa-f0-9]{1,4}:){7}[A-Fa-f0-9]{1,4}|(?:[A-Fa-f0-9]{1,4}:){1,7}:|(?:[A-Fa-f0-9]{1,4}:){1,6}:[A-Fa-f0-9]{1,4}|(?:[A-Fa-f0-9]{1,4}:){1,5}(?::[A-Fa-f0-9]{1,4}){1,2}|(?:[A-Fa-f0-9]{1,4}:){1,4}(?::[A-Fa-f0-9]{1,4}){1,3}|(?:[A-Fa-f0-9]{1,4}:){1,3}(?::[A-Fa-f0-9]{1,4}){1,4}|(?:[A-Fa-f0-9]{1,4}:){1,2}(?::[A-Fa-f0-9]{1,4}){1,5}|[A-Fa-f0-9]{1,4}:(?:(?::[A-Fa-f0-9]{1,4}){1,6})|:(?:(?::[A-Fa-f0-9]{1,4}){1,7}|:))\/(?:12[0-8]|1[01]\d|[1-9]\d?)$/;
 const lines = computed(() =>
   customIps.value
     .split("\n")
@@ -34,6 +35,9 @@ const lines = computed(() =>
 );
 const invalid = computed(() =>
   lines.value.some((l) => !ipv4.test(l) && !ipv6.test(l)),
+);
+const hasOverseasBypass = computed(() =>
+  selected.value.some((g) => g === "CLOUDFLARE" || g === "US"),
 );
 
 onMounted(async () => {
@@ -58,6 +62,7 @@ async function save() {
       countryCodes: selected.value.length ? selected.value : ["NONE"],
       customIps: lines.value,
     });
+    notify.info(t("tproxyWhiteIpGroups.saved"));
     emit("close", true);
   } catch (err) {
     notify.warning(
@@ -85,6 +90,15 @@ async function save() {
           {{ t(labels[g]) }}
         </v-chip>
       </v-chip-group>
+      <v-alert
+        v-if="hasOverseasBypass"
+        type="warning"
+        variant="tonal"
+        density="compact"
+        class="md3-body-small mb-4"
+      >
+        {{ t("tproxyWhiteIpGroups.overseasBypassWarning") }}
+      </v-alert>
       <v-textarea
         v-model="customIps"
         :label="t('tproxyWhiteIpGroups.formName2')"

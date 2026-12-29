@@ -64,5 +64,7 @@
 
 `tproxy`와 `redirect` 모드에서는 **LAN 기기 프록시 제어**를 통해 커널 `PREROUTING` 규칙(`iptables` 또는 `nftables`)에서 소스 MAC, IPv4, CIDR 또는 IPv6 기준으로 전달되는 LAN 기기를 **모든 기기**, **지정 기기만 프록시**(허용 목록), **지정 기기 직접 연결**(제외 목록) 모드로 필터링할 수 있습니다. 우회된 LAN 기기는 프록시 코어와 53번 포트 DNS 가로채기를 모두 건너뛰어 라우터의 기본 하드웨어 포워딩을 유지합니다. 필터가 활성화된 상태에서는 **라우터/호스트 자체 트래픽도 프록시** 옵션으로 호스트 `OUTPUT` 트래픽과 `/etc/resolv.conf` 가로채기 여부를 선택할 수 있으며(허용 목록 모드에서는 기본 꺼짐으로, `dnsmasq`를 통해 제외된 기기의 DNS가 `v2raya_core`로 유입되거나 로컬 PTR 루프가 생기는 것을 방지합니다), 저장 시 코어를 재시작하지 않고 방화벽 규칙만 즉시 다시 적용됩니다.
 
+`tproxy` 모드에서 **직접 연결 허용 IP 그룹**은 선택한 GeoIP 그룹(`PRIVATE`, `CN`, `US`, `CLOUDFLARE`)과 사용자 지정 CIDR을 커널 방화벽 집합(`ipset` 또는 `nftables`)에 넣어 트래픽이 코어를 거치지 않고 직접 나가도록 합니다. 저장 시 입력을 검증하고 코어를 재시작하지 않은 채 활성 투명 프록시 규칙을 즉시 다시 적용합니다(오류 발생 시 설정과 방화벽 규칙을 함께 롤백합니다).
+
 Linux의 `tproxy` 모드에서 **TPROXY에서 bridge-nf-call-iptables 임시 비활성화**를 켜면 TPROXY 실행 중 `net.bridge.bridge-nf-call-iptables`와 `net.bridge.bridge-nf-call-ip6tables`를 임시로 `0`으로 설정하고 종료 시 원래 값으로 복원해, `br_netfilter`가 켜진 환경(예: Docker 실행 라우터)에서 브리지 LAN 기기의 TPROXY 타임아웃을 방지합니다. Docker에서는 `privileged: true` 또는 `- /proc/sys/net/bridge:/proc/sys/net/bridge:rw` 마운트가 필요하며, 호스트에서 직접 `sysctl -w net.bridge.bridge-nf-call-iptables=0` 및 `sysctl -w net.bridge.bridge-nf-call-ip6tables=0`을 실행할 수도 있습니다.
 

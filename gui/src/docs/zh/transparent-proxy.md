@@ -64,5 +64,7 @@
 
 在 `tproxy` 与 `redirect` 模式下，**局域网设备代理控制**会在内核 `PREROUTING` 阶段（`iptables` 或 `nftables`）按源 MAC、IPv4、CIDR 或 IPv6 对局域网转发设备进行过滤，支持**全部设备**、**仅指定设备走代理（白名单）**和**排除指定设备直连（黑名单）**三种模式。被放行的局域网设备同时跳过代理核心与 53 端口 DNS 劫持，保留路由器原生硬件转发；启用过滤时还可通过**同时代理本机（路由器）自身流量**控制是否拦截宿主机 `OUTPUT` 与 `/etc/resolv.conf`（白名单模式默认关闭，避免未代理设备的查询经本机 `dnsmasq` 误入核心或产生本机 PTR 回环）。保存后实时热重载防火墙规则，无需重启核心。
 
+在 `tproxy` 模式下，**直通白名单IP组**会将选中的 GeoIP 分组（`私网网段`、`中国大陆`、`美国`、`Cloudflare`）与自定义 CIDR 直接写入内核防火墙集合（`ipset` 或 `nftables`），使匹配流量不经过核心直接出站。保存时会自动校验并实时热重载透明代理规则，无需重启核心（重载失败时自动回滚配置与防火墙规则）。
+
 在 Linux 的 `tproxy` 模式下，**TPROXY 模式下临时关闭 bridge-nf-call-iptables** 会在 TPROXY 运行期间临时将 `net.bridge.bridge-nf-call-iptables` 与 `net.bridge.bridge-nf-call-ip6tables` 设为 `0`，并在停止或切换模式时恢复原值，用于解决开启 `br_netfilter`（如运行 Docker 的路由器）时网桥局域网设备 TPROXY 超时的问题。在 Docker 中需配置 `privileged: true` 或挂载 `- /proc/sys/net/bridge:/proc/sys/net/bridge:rw`，也可直接在宿主机执行 `sysctl -w net.bridge.bridge-nf-call-iptables=0` 与 `sysctl -w net.bridge.bridge-nf-call-ip6tables=0`。
 

@@ -909,7 +909,14 @@ export default {
     formPlaceholder2: "172.30.0.0/16\nfd00:aaaa:bbbb::/48",
     invalidCustomIps:
       "IPهای سفارشی باید در هر خط یک CIDR باشند؛ برای نمونه 10.0.0.0/8",
+    saved: "گروه‌های IP مستقیم ذخیره و اعمال شد",
     saveFailed: "ذخیره گروه‌های IP مستقیم ناموفق بود: {message}",
+    overseasBypassWarning:
+      "انتخاب گروه‌های IP مربوط به Cloudflare یا ایالات متحده باعث می‌شود ترافیک آن‌ها در سطح هسته بدون عبور از پروکسی مستقیماً خارج شود (مانند ChatGPT/OpenAI، Claude و سایر سرویس‌های پشت Cloudflare).",
+    summary: {
+      none: "هیچ‌کدام",
+      customCount: "+{count} سفارشی",
+    },
     cn: "سرزمین اصلی چین",
     private: "خصوصی",
     us: "ایالات متحده آمریکا",

@@ -394,10 +394,17 @@ func SetDomainsExcluded(domains string) (err error) {
 	return db.Set("system", "domainsExcluded", domains)
 }
 func SetTproxyWhiteIpGroups(countryCodes []string, customIps []string) (err error) {
-	return db.Set("system", "tproxyWhiteIpGroups", TproxyWhiteIpGroups{
+	normalized, err := NormalizeTproxyWhiteIpGroups(TproxyWhiteIpGroups{
 		CountryCodes: countryCodes,
 		CustomIps:    customIps,
 	})
+	if err != nil {
+		return err
+	}
+	return db.Set("system", "tproxyWhiteIpGroups", normalized)
+}
+func RestoreTproxyWhiteIpGroups(prev TproxyWhiteIpGroups) error {
+	return db.Set("system", "tproxyWhiteIpGroups", prev)
 }
 func GetDomainsExcluded() (r string) {
 	db.Get("system", "domainsExcluded", &r)

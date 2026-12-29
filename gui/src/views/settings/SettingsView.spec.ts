@@ -9,6 +9,7 @@ import {
   getRemoteGFWListVersion,
   getSetting,
   getTproxyLanClients,
+  getTproxyWhiteIpGroups,
   putSetting,
 } from "@/api";
 import type { Setting, VersionResponse } from "@/api/types";
@@ -22,6 +23,7 @@ vi.mock("@/api", () => ({
   getSetting: vi.fn(),
   getRemoteGFWListVersion: vi.fn(),
   getTproxyLanClients: vi.fn(),
+  getTproxyWhiteIpGroups: vi.fn(),
   putSetting: vi.fn(),
   getDnsRules: vi.fn(),
   getOutbounds: vi.fn(),
@@ -81,6 +83,10 @@ beforeEach(() => {
   vi.mocked(getTproxyLanClients).mockResolvedValue({
     mode: "all",
     entries: [],
+  });
+  vi.mocked(getTproxyWhiteIpGroups).mockResolvedValue({
+    countryCodes: ["PRIVATE"],
+    customIps: [],
   });
   vi.mocked(putSetting).mockResolvedValue(undefined);
   vi.mocked(getDnsRules).mockResolvedValue({ rules: [] });
@@ -394,5 +400,14 @@ describe("settings list", () => {
 
     await choose("Transparent Proxy/System Proxy Implementation", "redirect");
     expect(wrapper.find(`input[aria-label="${label}"]`).exists()).toBe(false);
+  });
+
+  test("shows direct whitelist IP groups summary chip on the settings row", async () => {
+    vi.mocked(getTproxyWhiteIpGroups).mockResolvedValue({
+      countryCodes: ["PRIVATE", "CLOUDFLARE"],
+      customIps: ["172.30.0.0/16"],
+    });
+    await mountPage();
+    expect(wrapper.text()).toContain("Private, Cloudflare, +1 custom");
   });
 });

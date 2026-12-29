@@ -919,8 +919,15 @@ export default {
     formPlaceholder2: "172.30.0.0/16\nfd00:aaaa:bbbb::/48",
     invalidCustomIps:
       "Пользовательские IP-адреса должны содержать по одному CIDR в строке, например 10.0.0.0/8",
+    saved: "Группы IP-адресов прямого доступа сохранены и применены",
     saveFailed:
       "Не удалось сохранить группы IP-адресов прямого доступа: {message}",
+    overseasBypassWarning:
+      "Выбор групп IP Cloudflare или США пускает их трафик напрямую на уровне ядра в обход прокси (включая сервисы за Cloudflare, такие как ChatGPT/OpenAI и Claude).",
+    summary: {
+      none: "Нет",
+      customCount: "+{count} польз.",
+    },
     cn: "Материковый Китай",
     private: "Частные сети",
     us: "США",

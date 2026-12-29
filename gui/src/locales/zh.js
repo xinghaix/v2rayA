@@ -887,7 +887,14 @@ export default {
     formName2: "自定义IP（一行一个，标准CIDR格式）",
     formPlaceholder2: "172.30.0.0/16\nfd00:dead:beef::/48",
     invalidCustomIps: "自定义 IP 须每行一个 CIDR，例如 10.0.0.0/8",
+    saved: "直通白名单 IP 组已保存并生效",
     saveFailed: "无法保存直通 IP 分组：{message}",
+    overseasBypassWarning:
+      "勾选 Cloudflare 或美国后，对应 IP 段的流量会在内核层直接绕过代理直连（例如托管在 Cloudflare 上的 ChatGPT/OpenAI、Claude 等海外服务将无法走代理）。",
+    summary: {
+      none: "无",
+      customCount: "+{count} 自定义",
+    },
     cn: "中国大陆",
     private: "私网网段",
     us: "美国",

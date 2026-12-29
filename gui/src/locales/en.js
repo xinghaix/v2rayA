@@ -914,7 +914,14 @@ export default {
     formName2: "Custom IPs (one per line, standard CIDR format)",
     formPlaceholder2: "172.30.0.0/16\nfd00:aaaa:bbbb::/48",
     invalidCustomIps: "Custom IPs must be one CIDR per line, e.g. 10.0.0.0/8",
+    saved: "Direct whitelist IP groups saved and applied",
     saveFailed: "Failed to save direct IP groups: {message}",
+    overseasBypassWarning:
+      "Cloudflare or US IP groups bypass the proxy at the kernel level. Sites behind them (such as ChatGPT/OpenAI, Claude, or other Cloudflare-proxied services) will go direct.",
+    summary: {
+      none: "None",
+      customCount: "+{count} custom",
+    },
     cn: "China Mainland",
     private: "Private",
     us: "United States",

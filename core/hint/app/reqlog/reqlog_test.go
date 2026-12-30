@@ -281,8 +281,13 @@ func TestInProcessXrayRequestLogEndToEnd(t *testing.T) {
 	}
 
 	proxyURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", httpPort))
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Transport: tr,
 		Timeout:   5 * time.Second,
 	}
 
@@ -387,7 +392,7 @@ func TestInProcessXrayRequestLogEndToEnd(t *testing.T) {
 	// 4) Active streaming connection + CloseConnection over gRPC.
 	streamDone := make(chan error, 1)
 	go func() {
-		streamClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+		streamClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}}
 		r, err := streamClient.Get(targetSrv.URL + "/stream")
 		if err != nil {
 			streamDone <- err

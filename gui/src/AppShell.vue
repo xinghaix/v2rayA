@@ -46,6 +46,7 @@ import {
   openDialog,
   openLoading,
   useBanner,
+  useConfirmStopCore,
   useNotify,
   useTraffic,
 } from "@/composables";
@@ -107,6 +108,7 @@ const { t, locale } = useI18n();
 const notify = useNotify();
 const banner = useBanner();
 const traffic = useTraffic();
+const confirmStopCore = useConfirmStopCore();
 const theme = useTheme();
 const vuetifyLocale = useLocale();
 // Material's window size classes: compact < 600, medium < 840, expanded
@@ -435,6 +437,9 @@ installClientHooks({ openAddressDialog: openPorts });
 // ---- the core's state ---------------------------------------------------------
 
 const hovering = ref(false);
+function onStatusPointerEnter(event: PointerEvent) {
+  if (event.pointerType !== "touch") hovering.value = true;
+}
 const statusColor = computed(
   () =>
     ({
@@ -462,50 +467,55 @@ const statusLabels = computed(() => {
 
 const toggling = ref(false);
 async function toggleRunning() {
+  hovering.value = false;
   if (toggling.value) return;
-  toggling.value = true;
-  try {
-    if (store.running === "stopped" || store.running === "paused") {
-      const loading = openLoading();
-      const control = new AbortController();
-      try {
-        const res = await watchConnected(
-          postV2ray({ signal: control.signal }),
-          () => control.abort(),
-          {
-            onCheckFailed: (err) =>
-              notify.warning(
-                t("connection.checkFailed", { message: errorText(err) }),
-              ),
-          },
-        );
-        // the watcher may win the race; the confirmed state comes from a touch
-        const touch = res ?? (await getTouch());
-        store.setRunning(
-          runningOf(touch.running, touch.networkPaused),
-          touch.networkPaused,
-        );
-        store.connectedServer = touch.touch.connectedServer ?? [];
-        store.syncOutboundState(touch);
-        void pageRef.value?.sync?.();
-      } catch (err) {
-        notify.warning(t("v2ray.startFailed", { message: errorText(err) }));
-      } finally {
-        loading.close();
-      }
-    } else if (store.running === "running") {
-      try {
-        const res = await deleteV2ray();
-        store.setRunning("stopped");
-        store.connectedServer = res.touch.connectedServer ?? [];
-        store.syncOutboundState(res);
-        void pageRef.value?.sync?.();
-      } catch (err) {
-        notify.warning(t("v2ray.stopFailed", { message: errorText(err) }));
-      }
+  if (store.running === "stopped" || store.running === "paused") {
+    toggling.value = true;
+    const loading = openLoading();
+    const control = new AbortController();
+    try {
+      const res = await watchConnected(
+        postV2ray({ signal: control.signal }),
+        () => control.abort(),
+        {
+          onCheckFailed: (err) =>
+            notify.warning(
+              t("connection.checkFailed", { message: errorText(err) }),
+            ),
+        },
+      );
+      // the watcher may win the race; the confirmed state comes from a touch
+      const touch = res ?? (await getTouch());
+      store.setRunning(
+        runningOf(touch.running, touch.networkPaused),
+        touch.networkPaused,
+      );
+      store.connectedServer = touch.touch.connectedServer ?? [];
+      store.syncOutboundState(touch);
+      void pageRef.value?.sync?.();
+    } catch (err) {
+      notify.warning(t("v2ray.startFailed", { message: errorText(err) }));
+    } finally {
+      loading.close();
+      toggling.value = false;
     }
-  } finally {
-    toggling.value = false;
+  } else if (store.running === "running") {
+    if (!(await confirmStopCore())) return;
+    if (toggling.value || store.running !== "running") return;
+    toggling.value = true;
+    const loading = openLoading();
+    try {
+      const res = await deleteV2ray();
+      store.setRunning("stopped");
+      store.connectedServer = res.touch.connectedServer ?? [];
+      store.syncOutboundState(res);
+      void pageRef.value?.sync?.();
+    } catch (err) {
+      notify.warning(t("v2ray.stopFailed", { message: errorText(err) }));
+    } finally {
+      loading.close();
+      toggling.value = false;
+    }
   }
 }
 
@@ -596,8 +606,8 @@ onBeforeUnmount(() => {
         class="text-none"
         :class="compact ? 'me-1' : 'me-2'"
         :disabled="toggling"
-        @mouseenter="hovering = true"
-        @mouseleave="hovering = false"
+        @pointerenter="onStatusPointerEnter"
+        @pointerleave="hovering = false"
         @click="toggleRunning"
       >
         <!-- every label the button can show is laid out in the same cell, so
@@ -664,8 +674,8 @@ onBeforeUnmount(() => {
               :prepend-icon="mdiPower"
               class="text-none"
               :disabled="toggling"
-              @mouseenter="hovering = true"
-              @mouseleave="hovering = false"
+              @pointerenter="onStatusPointerEnter"
+              @pointerleave="hovering = false"
               @click="toggleRunning"
             >
               {{ statusText }}

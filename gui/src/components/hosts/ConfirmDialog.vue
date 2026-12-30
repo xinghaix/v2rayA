@@ -56,11 +56,16 @@ function cancel() {
 
 <template>
   <v-card>
-    <v-card-title v-if="title" class="md3-title-large">{{
-      title
-    }}</v-card-title>
-    <v-card-text class="md3-body-medium">
-      <div class="text-pre-line">{{ message }}</div>
+    <v-card-title
+      v-if="title"
+      class="md3-title-large px-6 pt-6 pb-2 text-wrap"
+      >{{ title }}</v-card-title
+    >
+    <v-card-text
+      class="md3-body-medium px-6"
+      :class="title ? 'pt-2 pb-4' : 'pt-6 pb-4'"
+    >
+      <div class="text-pre-line confirm-dialog__message">{{ message }}</div>
       <v-text-field
         v-if="input"
         v-model="value"
@@ -73,8 +78,7 @@ function cancel() {
         @keydown.enter.prevent="confirm"
       />
     </v-card-text>
-    <v-card-actions>
-      <v-spacer />
+    <v-card-actions class="px-6 pb-4 flex-wrap justify-end">
       <v-btn variant="text" @click="cancel">{{
         cancelText || t("operations.cancel")
       }}</v-btn>
@@ -87,3 +91,9 @@ function cancel() {
     </v-card-actions>
   </v-card>
 </template>
+
+<style scoped>
+.confirm-dialog__message {
+  overflow-wrap: anywhere;
+}
+</style>

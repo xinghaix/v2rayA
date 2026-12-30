@@ -207,4 +207,95 @@ describe("RequestsView", () => {
     expect(dialog.props("record")?.host).toBe("api.github.com");
     wrapper.unmount();
   });
+
+  it("copies host, RoutingA rule, and export payload over plain HTTP without navigator.clipboard", async () => {
+    const originalSecure = window.isSecureContext;
+    const originalClipboard = navigator.clipboard;
+    const originalExec = document.execCommand;
+    const execCommand = vi.fn().mockReturnValue(true);
+    Object.defineProperty(window, "isSecureContext", {
+      value: false,
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+      writable: true,
+    });
+
+    const { closeAllNotices, noticeState } =
+      await import("@/composables/useNotify");
+    const RequestDetailDialog = (await import("./RequestDetailDialog.vue"))
+      .default;
+    const RequestExportDialog = (await import("./RequestExportDialog.vue"))
+      .default;
+    closeAllNotices();
+
+    const record = makeRecord({ host: "fan.571589.xyz", group: "proxy" });
+    const detail = mountWithApp(RequestDetailDialog, {
+      props: {
+        modelValue: true,
+        record,
+        hasPrev: false,
+        hasNext: false,
+        positionLabel: "1 / 1",
+      },
+    });
+    await flushPromises();
+
+    const findOverlayButton = (label: string) =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes(label),
+      );
+
+    const copyHostBtn = findOverlayButton(en.requests.copyHost);
+    expect(copyHostBtn).toBeTruthy();
+    copyHostBtn!.click();
+    await flushPromises();
+    expect(noticeState.current?.kind).toBe("success");
+
+    closeAllNotices();
+    const copyRuleBtn = findOverlayButton(en.requests.copyRule);
+    expect(copyRuleBtn).toBeTruthy();
+    copyRuleBtn!.click();
+    await flushPromises();
+    expect(noticeState.current?.kind).toBe("success");
+    detail.unmount();
+
+    closeAllNotices();
+    const exporter = mountWithApp(RequestExportDialog, {
+      props: {
+        modelValue: true,
+        filteredRecords: [record],
+        allRecords: [record],
+      },
+    });
+    await flushPromises();
+    const copyExportBtn = findOverlayButton(en.requests.export.copy);
+    expect(copyExportBtn).toBeTruthy();
+    copyExportBtn!.click();
+    await flushPromises();
+    expect(noticeState.current?.kind).toBe("success");
+    expect(execCommand).toHaveBeenCalledTimes(3);
+
+    exporter.unmount();
+    closeAllNotices();
+    Object.defineProperty(window, "isSecureContext", {
+      value: originalSecure,
+      configurable: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      value: originalClipboard,
+      configurable: true,
+    });
+    Object.defineProperty(document, "execCommand", {
+      value: originalExec,
+      configurable: true,
+      writable: true,
+    });
+  });
 });

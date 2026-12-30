@@ -32,6 +32,7 @@ import {
   formatSubscriptionFetchMessage,
   openLoading,
   useConfirm,
+  useConfirmStopCore,
   useDialog,
   useNotify,
   useSubscriptionBypass,
@@ -710,9 +711,15 @@ export function useDashboard() {
     }
   }
 
+  const confirmStopCore = useConfirmStopCore();
+
   async function toggleRunning() {
     if (!canToggle.value) return;
     const starting = store.running !== "running";
+    if (!starting) {
+      if (!(await confirmStopCore())) return;
+      if (!canToggle.value || store.running !== "running") return;
+    }
     busy.value = true;
     const overlay = openLoading();
     try {

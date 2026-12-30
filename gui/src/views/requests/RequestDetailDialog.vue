@@ -13,6 +13,7 @@ import {
 } from "@mdi/js";
 import type { RequestRecord } from "@/api/types";
 import { useNotify } from "@/composables";
+import { copyText as writeClipboard } from "@/lib/clipboard";
 import {
   buildRoutingASnippet,
   formatBytes,
@@ -93,7 +94,7 @@ function hopRoleLabel(role: string): string {
 async function copyText(text: string, label: string) {
   if (!text) return;
   try {
-    await navigator.clipboard.writeText(text);
+    await writeClipboard(text);
     notify.success(t("requests.copied", { item: label }));
   } catch {
     notify.warning(t("requests.copyFailed"));

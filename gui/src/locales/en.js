@@ -178,6 +178,10 @@ export default {
     stop: "Stop",
     startFailed: "Failed to start the core: {message}",
     stopFailed: "Failed to stop the core: {message}",
+    stopConfirmTitle: "Stop the core?",
+    stopConfirmMessage:
+      "Stopping the core will disconnect active proxy connections and pause proxy services until you start it again.",
+    stopConfirmAction: "Stop core",
   },
   server: {
     protocol: "Protocol",

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { mdiContentCopy, mdiDownload } from "@mdi/js";
 import type { RequestRecord } from "@/api/types";
 import { useNotify } from "@/composables";
+import { copyText } from "@/lib/clipboard";
 import { buildExportCsv, buildExportJson } from "./model";
 
 defineOptions({ name: "RequestExportDialog" });
@@ -60,7 +61,7 @@ const previewText = computed(() => {
 
 async function copyAll() {
   try {
-    await navigator.clipboard.writeText(content.value);
+    await copyText(content.value);
     notify.success(t("requests.export.copied"));
   } catch {
     notify.warning(t("requests.copyFailed"));
@@ -160,7 +161,7 @@ function downloadFile() {
         <pre class="req-export__preview md3-body-small">{{ previewText }}</pre>
       </v-card-text>
 
-      <v-card-actions class="px-6 pb-5">
+      <v-card-actions class="px-6 pb-5 flex-wrap ga-2">
         <v-btn
           variant="tonal"
           :prepend-icon="mdiContentCopy"

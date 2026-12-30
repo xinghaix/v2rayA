@@ -178,6 +178,10 @@ export default {
     stop: "Parar",
     startFailed: "Falha ao iniciar o núcleo: {message}",
     stopFailed: "Falha ao parar o núcleo: {message}",
+    stopConfirmTitle: "Parar o núcleo?",
+    stopConfirmMessage:
+      "Parar o núcleo encerrará as conexões de proxy ativas e pausará os serviços de proxy até que ele seja iniciado novamente.",
+    stopConfirmAction: "Parar núcleo",
   },
   server: {
     protocol: "Protocolo",

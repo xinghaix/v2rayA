@@ -13,6 +13,7 @@ export {
 } from "./useDialog";
 export { useLoading, openLoading, closeAllLoadings } from "./useLoading";
 export { useConfirm, usePrompt } from "./useConfirm";
+export { useConfirmStopCore } from "./useCoreControl";
 export { useMessageSocket, createMessageSocket } from "./useWebSocket";
 export { useTraffic } from "./useTraffic";
 export { useOutboundGroups } from "./useOutboundGroups";

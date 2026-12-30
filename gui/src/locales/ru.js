@@ -178,6 +178,10 @@ export default {
     stop: "Остановить",
     startFailed: "Не удалось запустить ядро: {message}",
     stopFailed: "Не удалось остановить ядро: {message}",
+    stopConfirmTitle: "Остановить ядро?",
+    stopConfirmMessage:
+      "Остановка ядра разорвёт активные прокси-соединения и приостановит работу прокси-сервисов до повторного запуска.",
+    stopConfirmAction: "Остановить ядро",
   },
   server: {
     protocol: "Протокол",

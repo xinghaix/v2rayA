@@ -26,6 +26,7 @@ import {
   closeDialog,
   dialogState,
 } from "@/composables/useDialog";
+import ConfirmDialog from "@/components/hosts/ConfirmDialog.vue";
 import DialogHost from "@/components/hosts/DialogHost.vue";
 import GroupMembersDialog from "./GroupMembers.vue";
 import { useAppStore } from "@/stores/app";
@@ -164,7 +165,7 @@ describe("dashboard", () => {
     );
   });
 
-  test("shows the current group node, then starts and stops the core", async () => {
+  test("shows the current group node, then starts and stops the core after confirmation", async () => {
     wrapper = mountWithApp(DashboardView);
     await flushPromises();
     expect(wrapper.get('[role="status"]').text()).toBe("Ready");
@@ -172,8 +173,14 @@ describe("dashboard", () => {
     await control().trigger("click");
     await flushPromises();
     expect(postV2ray).toHaveBeenCalledOnce();
+    expect(dialogState.stack).toHaveLength(0);
     expect(wrapper.get('[role="status"]').text()).toBe("Running");
     await control().trigger("click");
+    await flushPromises();
+    expect(deleteV2ray).not.toHaveBeenCalled();
+    expect(dialogState.stack).toHaveLength(1);
+    expect(dialogState.stack[0].component).toBe(ConfirmDialog);
+    closeDialog(dialogState.stack[0].id, true);
     await flushPromises();
     expect(deleteV2ray).toHaveBeenCalledOnce();
     expect(wrapper.get('[role="status"]').text()).toBe("Ready");
@@ -182,6 +189,26 @@ describe("dashboard", () => {
     useAppStore().outboundName = "work";
     await flushPromises();
     expect(wrapper.get(".dashboard-connection").text()).toContain("Subscribed");
+  });
+
+  test("cancels stop without calling deleteV2ray and avoids stacking duplicate dialogs", async () => {
+    vi.mocked(getTouch).mockResolvedValue(response(true));
+    wrapper = mountWithApp(DashboardView);
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe("Running");
+
+    await control().trigger("click");
+    await control().trigger("click");
+    await flushPromises();
+    expect(dialogState.stack).toHaveLength(1);
+    expect(loadingState.open.size).toBe(0);
+    expect(deleteV2ray).not.toHaveBeenCalled();
+
+    closeDialog(dialogState.stack[0].id, false);
+    await flushPromises();
+    expect(deleteV2ray).not.toHaveBeenCalled();
+    expect(wrapper.get('[role="status"]').text()).toBe("Running");
+    expect(control().attributes("disabled")).toBeUndefined();
   });
 
   test("keeps the confirmed state while starting and prevents duplicate requests", async () => {
@@ -231,6 +258,9 @@ describe("dashboard", () => {
     expect(postV2ray).toHaveBeenCalledOnce();
     vi.mocked(deleteV2ray).mockRejectedValueOnce(new Error("Core is busy"));
     await control().trigger("click");
+    await flushPromises();
+    expect(dialogState.stack).toHaveLength(1);
+    closeDialog(dialogState.stack[0].id, true);
     await flushPromises();
     expect(wrapper.get('[role="status"]').text()).toBe("Running");
     expect(noticeState.current?.text).toContain("Core is busy");

@@ -177,6 +177,10 @@ export default {
     stop: "توقف",
     startFailed: "شروع هسته ناموفق بود: {message}",
     stopFailed: "توقف هسته ناموفق بود: {message}",
+    stopConfirmTitle: "توقف هسته؟",
+    stopConfirmMessage:
+      "توقف هسته باعث قطع اتصال‌های فعال پروکسی و توقف موقت سرویس‌های پروکسی تا زمان راه‌اندازی مجدد می‌شود.",
+    stopConfirmAction: "توقف هسته",
   },
   server: {
     protocol: "پروتکل",

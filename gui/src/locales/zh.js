@@ -171,6 +171,10 @@ export default {
     stop: "关闭",
     startFailed: "无法启动核心：{message}",
     stopFailed: "无法停止核心：{message}",
+    stopConfirmTitle: "停止核心？",
+    stopConfirmMessage:
+      "停止核心后将断开当前代理连接并暂停代理服务，直至重新启动。",
+    stopConfirmAction: "停止核心",
   },
   server: {
     protocol: "协议",

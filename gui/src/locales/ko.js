@@ -175,6 +175,10 @@ export default {
     stop: "중지",
     startFailed: "코어 시작 실패: {message}",
     stopFailed: "코어 중지 실패: {message}",
+    stopConfirmTitle: "코어를 중지할까요?",
+    stopConfirmMessage:
+      "코어를 중지하면 현재 프록시 연결이 끊어지고 다시 시작할 때까지 프록시 서비스가 일시 중지됩니다.",
+    stopConfirmAction: "코어 중지",
   },
   server: {
     protocol: "프로토콜",

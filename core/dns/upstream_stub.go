@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -37,11 +38,34 @@ func (m *UpstreamManager) SetDispatcher(d RouteDispatcher) {
 }
 
 func shouldAttachECS(clientIP net.IP) bool {
-	return clientIP != nil &&
-		clientIP.IsGlobalUnicast() &&
-		!clientIP.IsPrivate() &&
-		!clientIP.IsLoopback() &&
-		!clientIP.IsLinkLocalUnicast()
+	if clientIP == nil ||
+		!clientIP.IsGlobalUnicast() ||
+		clientIP.IsPrivate() ||
+		clientIP.IsLoopback() ||
+		clientIP.IsLinkLocalUnicast() {
+		return false
+	}
+	if ipv4 := clientIP.To4(); ipv4 != nil {
+		// Exclude RFC 6598 CGNAT (100.64.0.0/10, e.g. Tailscale) and RFC 2544 / FakeIP (198.18.0.0/15).
+		if ipv4[0] == 100 && ipv4[1]&0xC0 == 64 {
+			return false
+		}
+		if ipv4[0] == 198 && (ipv4[1] == 18 || ipv4[1] == 19) {
+			return false
+		}
+	}
+	return true
+}
+
+// shouldSendUpstreamECS reports whether client ECS may be sent to upstream.
+// Proxied upstreams must never receive the client's real public IP (such as a
+// LAN IPv6 GUA), which leaks user location and causes CDNs to return domestic
+// edges for proxied traffic.
+func shouldSendUpstreamECS(upstream *UpstreamInstance, clientIP net.IP) bool {
+	if upstream == nil {
+		return false
+	}
+	return isDirectProxyTag(upstream.ProxyTag) && shouldAttachECS(clientIP)
 }
 
 // Exchange sends a DNS query to the specified upstream server via UDP or TCP
@@ -97,11 +121,52 @@ func deadlineFromContext(ctx context.Context, maxTimeout time.Duration) time.Tim
 	return dl
 }
 
-// writeReadStreamDNS writes a length-prefixed DNS message over conn and reads
+const dnsStreamPoolBufSize = 4096
+
+var dnsStreamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, dnsStreamPoolBufSize)
+		return &b
+	},
+}
+
+// packLengthPrefixedDNS packs msg into a 2-byte length-prefixed TCP DNS frame.
+// When the wire size fits inside the pooled buffer (the common case), zero
+// heap allocations are performed; caller must pass the returned pool handle to
+// putStreamBuf after the frame is no longer used.
+func packLengthPrefixedDNS(msg *dns.Msg) (frame []byte, poolBuf *[]byte, err error) {
+	bp := dnsStreamBufPool.Get().(*[]byte)
+	buf := *bp
+	packed, err := msg.PackBuffer(buf[2:])
+	if err != nil {
+		dnsStreamBufPool.Put(bp)
+		return nil, nil, err
+	}
+	if len(packed) > 0 && len(packed) <= len(buf)-2 && &packed[0] == &buf[2] {
+		buf[0] = byte(len(packed) >> 8)
+		buf[1] = byte(len(packed))
+		return buf[:2+len(packed)], bp, nil
+	}
+	dnsStreamBufPool.Put(bp)
+	out := make([]byte, 2+len(packed))
+	out[0] = byte(len(packed) >> 8)
+	out[1] = byte(len(packed))
+	copy(out[2:], packed)
+	return out, nil, nil
+}
+
+func putStreamBuf(bp *[]byte) {
+	if bp == nil || len(*bp) != dnsStreamPoolBufSize {
+		return
+	}
+	dnsStreamBufPool.Put(bp)
+}
+
+// writeReadStreamDNS writes a length-prefixed DNS frame over conn and reads
 // back the matching response. If the response ID does not match msgID or ctx
 // is cancelled, an error is returned so the caller closes the connection rather
 // than returning it to the idle pool.
-func writeReadStreamDNS(ctx context.Context, conn net.Conn, packed []byte, msgID uint16) (*dns.Msg, error) {
+func writeReadStreamDNS(ctx context.Context, conn net.Conn, frame []byte, msgID uint16) (*dns.Msg, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -112,14 +177,9 @@ func writeReadStreamDNS(ctx context.Context, conn net.Conn, packed []byte, msgID
 		defer stopCancel()
 	}
 
-	tcpMsg := make([]byte, 2+len(packed))
-	tcpMsg[0] = byte(len(packed) >> 8)
-	tcpMsg[1] = byte(len(packed))
-	copy(tcpMsg[2:], packed)
-
 	dl := deadlineFromContext(ctx, 5*time.Second)
 	_ = conn.SetDeadline(dl)
-	if _, err := conn.Write(tcpMsg); err != nil {
+	if _, err := conn.Write(frame); err != nil {
 		return nil, err
 	}
 
@@ -132,13 +192,25 @@ func writeReadStreamDNS(ctx context.Context, conn net.Conn, packed []byte, msgID
 		return nil, fmt.Errorf("dns invalid response length: %d", respLen)
 	}
 
-	respData := make([]byte, respLen)
+	var (
+		respData []byte
+		respPool *[]byte
+	)
+	if respLen <= dnsStreamPoolBufSize {
+		respPool = dnsStreamBufPool.Get().(*[]byte)
+		respData = (*respPool)[:respLen]
+	} else {
+		respData = make([]byte, respLen)
+	}
 	if _, err := io.ReadFull(conn, respData); err != nil {
+		putStreamBuf(respPool)
 		return nil, err
 	}
 
 	dnsResp := new(dns.Msg)
-	if err := dnsResp.Unpack(respData); err != nil {
+	err := dnsResp.Unpack(respData)
+	putStreamBuf(respPool)
+	if err != nil {
 		return nil, fmt.Errorf("dns unpack: %w", err)
 	}
 	if dnsResp.Id != msgID {
@@ -164,10 +236,11 @@ func (m *UpstreamManager) exchangePooledStream(
 	if msg.Id == 0 {
 		msg.Id = dns.Id()
 	}
-	packed, err := msg.Pack()
+	frame, framePool, err := packLengthPrefixedDNS(msg)
 	if err != nil {
 		return nil, 0, fmt.Errorf("dns pack: %w", err)
 	}
+	defer putStreamBuf(framePool)
 
 	if err := upstream.acquireStreamSlot(ctx); err != nil {
 		return nil, 0, err
@@ -176,7 +249,7 @@ func (m *UpstreamManager) exchangePooledStream(
 
 	if pooled := upstream.popIdleConn(target); pooled != nil {
 		start := time.Now()
-		resp, err := writeReadStreamDNS(ctx, pooled, packed, msg.Id)
+		resp, err := writeReadStreamDNS(ctx, pooled, frame, msg.Id)
 		if err == nil && ctx.Err() == nil {
 			upstream.putIdleConn(target, pooled)
 			return resp, time.Since(start), nil
@@ -203,7 +276,7 @@ func (m *UpstreamManager) exchangePooledStream(
 		}
 	}
 
-	resp, err := writeReadStreamDNS(ctx, conn, packed, msg.Id)
+	resp, err := writeReadStreamDNS(ctx, conn, frame, msg.Id)
 	if err != nil {
 		_ = conn.Close()
 		return nil, 0, err
@@ -269,7 +342,7 @@ func (m *UpstreamManager) exchangeDirectContext(parentCtx context.Context, upstr
 	// IMPORTANT: SetEdns0 MUST be called BEFORE AddECSSubnet.
 	msg.SetEdns0(4096, true)
 	markOutgoing(msg)
-	if shouldAttachECS(query.ClientIP) {
+	if shouldSendUpstreamECS(upstream, query.ClientIP) {
 		builder := NewResponseBuilder()
 		builder.AddECSSubnet(msg, query.ClientIP)
 	}
@@ -479,7 +552,7 @@ func (m *UpstreamManager) exchangeViaProxyContext(parentCtx context.Context, ups
 	// would create TWO OPT records in the query, causing FORMERR.
 	msg.SetEdns0(4096, true)
 	markOutgoing(msg)
-	if shouldAttachECS(query.ClientIP) {
+	if shouldSendUpstreamECS(upstream, query.ClientIP) {
 		builder := NewResponseBuilder()
 		builder.AddECSSubnet(msg, query.ClientIP)
 	}
@@ -824,7 +897,7 @@ func (m *UpstreamManager) exchangeViaDispatcherContext(parentCtx context.Context
 	// IMPORTANT: SetEdns0 MUST be called BEFORE AddECSSubnet.
 	msg.SetEdns0(4096, true)
 	markOutgoing(msg)
-	if shouldAttachECS(query.ClientIP) {
+	if shouldSendUpstreamECS(upstream, query.ClientIP) {
 		builder := NewResponseBuilder()
 		builder.AddECSSubnet(msg, query.ClientIP)
 	}

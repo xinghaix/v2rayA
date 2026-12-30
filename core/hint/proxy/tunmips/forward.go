@@ -46,7 +46,7 @@ func newForwarder(ctx context.Context, dispatcher routing.Dispatcher) *forwarder
 }
 
 func (f *forwarder) handlers() Handlers {
-	return Handlers{TCP: f.handleTCP, UDP: f.udp.handlePacket}
+	return Handlers{TCP: f.handleTCP, UDP: f.udp.handlePacket, UDPWithLazyReply: f.udp.handlePacketLazy}
 }
 
 func (f *forwarder) handleTCP(flow Flow, conn net.Conn) {

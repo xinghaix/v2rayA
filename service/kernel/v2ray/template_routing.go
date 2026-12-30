@@ -127,10 +127,11 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 		InboundTag:  deepcopy.Copy(inbounds).([]string),
 		Domain:      []string{"domain:push-apple.com.akadns.net", "domain:push.apple.com"},
 	})
+	useSeparateLoyalsoldier := asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") && !asset.SameRuntimeAsset("LoyalsoldierSite.dat", "geosite.dat")
 	switch mode {
 	case configure.WhitelistMode:
 		// foreign domains with intranet IP should be proxied first rather than directly connected
-		if asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") {
+		if useSeparateLoyalsoldier {
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
@@ -181,7 +182,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 			},
 		)
 	case configure.GfwlistMode:
-		if asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") {
+		if useSeparateLoyalsoldier {
 			t.Routing.Rules = append(t.Routing.Rules,
 				coreObj.RoutingRule{
 					Type:        "field",
@@ -196,6 +197,22 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					OutboundTag: firstOutboundTag,
 					InboundTag:  deepcopy.Copy(inbounds).([]string),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:greatfire"},
+				})
+		} else if asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") {
+			t.Routing.Rules = append(t.Routing.Rules,
+				coreObj.RoutingRule{
+					Type:        "field",
+					RuleTag:     "gfwlist:gfw",
+					OutboundTag: firstOutboundTag,
+					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					Domain:      []string{"geosite:gfw"},
+				},
+				coreObj.RoutingRule{
+					Type:        "field",
+					RuleTag:     "gfwlist:greatfire",
+					OutboundTag: firstOutboundTag,
+					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					Domain:      []string{"geosite:greatfire"},
 				})
 		} else {
 			t.Routing.Rules = append(t.Routing.Rules,

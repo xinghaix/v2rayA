@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strconv"
@@ -30,11 +31,12 @@ import (
 )
 
 type Client struct {
-	config     *ClientConfig
-	dialer     outbound_netproxy.Dialer
-	newDialer  func(internet.Dialer) (outbound_netproxy.Dialer, error)
-	dialerOnce sync.Once
-	dialerErr  error
+	config    *ClientConfig
+	mu        sync.Mutex
+	closed    bool
+	dialer    outbound_netproxy.Dialer
+	dialerErr error
+	newDialer func(internet.Dialer) (outbound_netproxy.Dialer, error)
 }
 
 // NewClient creates a new tuic outbound handler.
@@ -226,13 +228,40 @@ func splitHostPort(addr string) (host, port string, err error) {
 	return host, port, nil
 }
 
+func (c *Client) getOrCreateDialer(dialer internet.Dialer) (outbound_netproxy.Dialer, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, io.ErrClosedPipe
+	}
+	if c.dialer == nil && c.dialerErr == nil {
+		c.dialer, c.dialerErr = c.newDialer(dialer)
+	}
+	return c.dialer, c.dialerErr
+}
+
+// Close implements common.Closable so xray shutdown closes tuic's QUIC pool cleanly.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	d := c.dialer
+	c.dialer = nil
+	c.mu.Unlock()
+	if closer, ok := d.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
 // Process implements proxy.Outbound.
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	c.dialerOnce.Do(func() {
-		c.dialer, c.dialerErr = c.newDialer(dialer)
-	})
-	if c.dialerErr != nil {
-		return errors.New("tuic: failed to create dialer").Base(c.dialerErr)
+	d, err := c.getOrCreateDialer(dialer)
+	if err != nil {
+		return errors.New("tuic: failed to create dialer").Base(err)
 	}
 	outbounds := xray_session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
@@ -243,7 +272,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 
 	destAddr := destination.NetAddr()
 
-	conn, err := c.dialer.DialContext(ctx, "tcp", destAddr)
+	conn, err := d.DialContext(ctx, "tcp", destAddr)
 	if err != nil {
 		return errors.New("tuic: failed to dial destination").Base(err)
 	}

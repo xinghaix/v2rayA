@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,9 +358,19 @@ func TestStickyLiveXrayCoreRoutingAndOverride(t *testing.T) {
 
 	observer := instance.GetFeature(extension.ObservatoryType()).(*MultiObservatory)
 	so := observer.children["group"].(*stickyObserver)
+	var simNowMu sync.Mutex
 	simNow := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	advanceNow := func(d time.Duration) {
+		simNowMu.Lock()
+		simNow = simNow.Add(d)
+		simNowMu.Unlock()
+	}
 	so.mu.Lock()
-	so.nowFn = func() time.Time { return simNow }
+	so.nowFn = func() time.Time {
+		simNowMu.Lock()
+		defer simNowMu.Unlock()
+		return simNow
+	}
 	so.mu.Unlock()
 
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -400,7 +411,7 @@ func TestStickyLiveXrayCoreRoutingAndOverride(t *testing.T) {
 	// Make node-second slightly faster (15ms faster, within 40ms tolerance): must stay on node-first.
 	delayFirstMs.Store(45)
 	delaySecondMs.Store(30)
-	simNow = simNow.Add(10 * time.Minute)
+	advanceNow(10 * time.Minute)
 	so.Check([]string{"node-first", "node-second"})
 	so.Check([]string{"node-first", "node-second"})
 	if st, _ := observer.GetBalancerState("group"); st.SelectedTag != "node-first" {
@@ -410,9 +421,9 @@ func TestStickyLiveXrayCoreRoutingAndOverride(t *testing.T) {
 	// Degrade node-first strongly (+140ms) past tolerance for 2 consecutive checks past dwell -> switches to node-second.
 	delayFirstMs.Store(170)
 	delaySecondMs.Store(10)
-	simNow = simNow.Add(time.Minute)
+	advanceNow(time.Minute)
 	so.Check([]string{"node-first", "node-second"})
-	simNow = simNow.Add(time.Minute)
+	advanceNow(time.Minute)
 	so.Check([]string{"node-first", "node-second"})
 	if st, _ := observer.GetBalancerState("group"); st.SelectedTag != "node-second" {
 		t.Fatalf("expected switch to node-second, got %+v", st)
@@ -428,7 +439,7 @@ func TestStickyLiveXrayCoreRoutingAndOverride(t *testing.T) {
 	second.down.Store(true)
 	delayFirstMs.Store(10)
 	for range 3 {
-		simNow = simNow.Add(10 * time.Second)
+		advanceNow(10 * time.Second)
 		so.Check([]string{"node-first", "node-second"})
 	}
 	if st, _ := observer.GetBalancerState("group"); st.SelectedTag != "node-first" {
@@ -440,3 +451,130 @@ func TestStickyLiveXrayCoreRoutingAndOverride(t *testing.T) {
 		t.Fatalf("traffic did not fail over to node-first")
 	}
 }
+
+func TestStickyObserverClientReuseColdConnectionsAndContextIndependence(t *testing.T) {
+	var newTCPConns atomic.Int64
+	probe := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	probe.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newTCPConns.Add(1)
+		}
+	}
+	probe.Start()
+	defer probe.Close()
+
+	var dialCalls atomic.Int64
+	so := &stickyObserver{
+		ctx:          context.Background(),
+		tag:          "group",
+		probeURL:     probe.URL,
+		probeTimeout: 2 * time.Second,
+		engine:       newStickyEngine("group", StickyPolicy{Type: PolicyStickyLeastPing}),
+		nowFn:        time.Now,
+		dialFn: func(dialCtx context.Context, dest xnet.Destination, tag string) (net.Conn, error) {
+			dialCalls.Add(1)
+			if err := dialCtx.Err(); err != nil {
+				return nil, err
+			}
+			var d net.Dialer
+			return d.DialContext(dialCtx, "tcp", dest.NetAddr())
+		},
+	}
+
+	// Round 1 uses an explicit cancelable context; cancel it right after the round completes.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	so.runRound(ctx1, []string{"node-a"})
+	cancel1()
+
+	so.clientMu.Lock()
+	client1 := so.clients["node-a"]
+	so.clientMu.Unlock()
+	if client1 == nil {
+		t.Fatal("expected cached probe client for node-a after round 1")
+	}
+
+	// Round 2 must reuse the exact same *http.Client while passing a fresh non-canceled dialCtx
+	// and opening a fresh TCP connection (DisableKeepAlives: true).
+	so.runRound(context.Background(), []string{"node-a"})
+
+	so.clientMu.Lock()
+	client2 := so.clients["node-a"]
+	so.clientMu.Unlock()
+	if client1 != client2 {
+		t.Fatal("expected node-a probe client to be reused across rounds")
+	}
+	if dialCalls.Load() != 2 {
+		t.Fatalf("expected 2 cold dials across 2 rounds (DisableKeepAlives), got %d", dialCalls.Load())
+	}
+	if newTCPConns.Load() != 2 {
+		t.Fatalf("expected 2 distinct TCP connections, got %d", newTCPConns.Load())
+	}
+
+	if err := so.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	so.clientMu.Lock()
+	remaining := len(so.clients)
+	so.clientMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected Close to clear cached probe clients, got %d", remaining)
+	}
+}
+
+func TestStickyObserverBoundedConcurrency(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer probe.Close()
+
+	var inFlight atomic.Int64
+	var maxInFlight atomic.Int64
+	var totalDials atomic.Int64
+
+	so := &stickyObserver{
+		ctx:          context.Background(),
+		tag:          "large-group",
+		probeURL:     probe.URL,
+		probeTimeout: 2 * time.Second,
+		engine:       newStickyEngine("large-group", StickyPolicy{Type: PolicyStickyLeastPing}),
+		nowFn:        time.Now,
+		dialFn: func(dialCtx context.Context, dest xnet.Destination, tag string) (net.Conn, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			totalDials.Add(1)
+			time.Sleep(15 * time.Millisecond)
+			inFlight.Add(-1)
+			var d net.Dialer
+			return d.DialContext(dialCtx, "tcp", dest.NetAddr())
+		},
+	}
+	defer so.Close()
+
+	const numTags = 36
+	tags := make([]string, numTags)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("node-%02d", i)
+	}
+
+	so.runRound(context.Background(), tags)
+
+	if got := totalDials.Load(); got != numTags {
+		t.Fatalf("expected %d total probes, got %d", numTags, got)
+	}
+	if peak := maxInFlight.Load(); peak > maxConcurrentStickyProbes {
+		t.Fatalf("concurrency exceeded cap %d: peak=%d", maxConcurrentStickyProbes, peak)
+	} else if peak < 2 {
+		t.Fatalf("expected concurrent probes, got peak=%d", peak)
+	}
+	if st := so.State(); st.SelectedTag == "" {
+		t.Fatalf("expected a selected tag after probing %d healthy nodes", numTags)
+	}
+}
+

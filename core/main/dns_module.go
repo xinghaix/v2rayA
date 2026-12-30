@@ -52,6 +52,7 @@ func startDnsModuleWithXray(configFiles cmdarg.Arg, srv *xcore.Instance) error {
 	module.SetDispatcher(adapter)
 	module.SetGeositeResolver(geositeResolver)
 	module.SetGeositeStreamResolver(geositeStreamResolver)
+	module.SetExternalDomainMatcher(geositeExternalMatcher)
 	if tracker, ok := srv.GetFeature(reqlog.TrackerType()).(*reqlog.Tracker); ok && tracker != nil {
 		module.SetQueryObserver(tracker)
 	}

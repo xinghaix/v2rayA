@@ -8,24 +8,26 @@ import (
 	"time"
 )
 
+const metricsFastQTypeMax = 65
+
 // DnsMetrics DNS 模块指标收集器
-// 使用 atomic 操作和 sync.Map 确保并发安全
+// 使用定长原子数组与读无锁 copy-on-write map 确保热路径零锁竞争、零接口装箱分配
 type DnsMetrics struct {
 	// 查询总量
-	TotalQueries     atomic.Int64
-	TotalResponses   atomic.Int64
-	TotalErrors      atomic.Int64
-	TotalTimeouts    atomic.Int64
+	TotalQueries   atomic.Int64
+	TotalResponses atomic.Int64
+	TotalErrors    atomic.Int64
+	TotalTimeouts  atomic.Int64
 
-	// 按记录类型统计
-	QueriesByType sync.Map // map[QueryType]int64
+	// 按记录类型统计（常见类型 0..65 走定长原子数组，罕见类型回落 sync.Map）
+	fastQTypes    [metricsFastQTypeMax + 1]atomic.Int64
+	QueriesByType sync.Map // map[QueryType]*atomic.Int64 (for QType > metricsFastQTypeMax)
 
-	// 按上游统计
-	QueriesByUpstream   sync.Map // map[string]*UpstreamMetrics
-	ErrorsByUpstream    sync.Map // map[string]int64
-
-	// 按规则统计
-	HitsByRule sync.Map // map[string]int64 — ruleID → 命中次数
+	// 按上游/规则统计（读无锁 copy-on-write 不可变 map 快照）
+	upstreamMapPtr atomic.Pointer[map[string]*upstreamMetricState]
+	errorMapPtr    atomic.Pointer[map[string]*atomic.Int64]
+	ruleMapPtr     atomic.Pointer[map[string]*atomic.Int64]
+	mapsMu         sync.Mutex
 
 	// 缓存统计
 	CacheHits      atomic.Int64
@@ -97,7 +99,7 @@ type MetricsSnapshot struct {
 
 // NewDnsMetrics 创建新的指标收集器
 func NewDnsMetrics() *DnsMetrics {
-	return &DnsMetrics{
+	m := &DnsMetrics{
 		startedAt: time.Now(),
 		LatencyBuckets: []LatencyBucket{
 			{Label: "<1ms", Count: 0},
@@ -108,20 +110,65 @@ func NewDnsMetrics() *DnsMetrics {
 			{Label: "200ms+", Count: 0},
 		},
 	}
+	emptyUp := make(map[string]*upstreamMetricState)
+	emptyErr := make(map[string]*atomic.Int64)
+	emptyRule := make(map[string]*atomic.Int64)
+	m.upstreamMapPtr.Store(&emptyUp)
+	m.errorMapPtr.Store(&emptyErr)
+	m.ruleMapPtr.Store(&emptyRule)
+	return m
 }
 
-// getOrCreateUpstreamMetrics 获取或创建上游指标（先 Load 避免每次查询逃逸分配）
+// getOrCreateUpstreamMetrics 获取或创建上游指标（热路径读无锁、零分配）
 func (m *DnsMetrics) getOrCreateUpstreamMetrics(upstream string) *upstreamMetricState {
-	if v, ok := m.QueriesByUpstream.Load(upstream); ok {
-		return v.(*upstreamMetricState)
+	if mp := m.upstreamMapPtr.Load(); mp != nil {
+		if um, ok := (*mp)[upstream]; ok {
+			return um
+		}
 	}
-	actual, _ := m.QueriesByUpstream.LoadOrStore(upstream, &upstreamMetricState{
-		minRTT: time.Duration(1<<63 - 1),
-	})
-	return actual.(*upstreamMetricState)
+	m.mapsMu.Lock()
+	defer m.mapsMu.Unlock()
+	cur := m.upstreamMapPtr.Load()
+	if cur != nil {
+		if um, ok := (*cur)[upstream]; ok {
+			return um
+		}
+	}
+	next := make(map[string]*upstreamMetricState, len(*cur)+1)
+	for k, v := range *cur {
+		next[k] = v
+	}
+	um := &upstreamMetricState{minRTT: time.Duration(1<<63 - 1)}
+	next[upstream] = um
+	m.upstreamMapPtr.Store(&next)
+	return um
 }
 
-// getOrInitCounter 获取或初始化一个 atomic.Int64 计数器（先 Load 避免每次查询逃逸分配）
+func (m *DnsMetrics) getOrCreateStringCounter(ptr *atomic.Pointer[map[string]*atomic.Int64], key string) *atomic.Int64 {
+	if mp := ptr.Load(); mp != nil {
+		if c, ok := (*mp)[key]; ok {
+			return c
+		}
+	}
+	m.mapsMu.Lock()
+	defer m.mapsMu.Unlock()
+	cur := ptr.Load()
+	if cur != nil {
+		if c, ok := (*cur)[key]; ok {
+			return c
+		}
+	}
+	next := make(map[string]*atomic.Int64, len(*cur)+1)
+	for k, v := range *cur {
+		next[k] = v
+	}
+	c := &atomic.Int64{}
+	next[key] = c
+	ptr.Store(&next)
+	return c
+}
+
+// getOrInitCounter 获取或初始化一个 atomic.Int64 计数器（仅罕见 QType 使用）
 func getOrInitCounter(m *sync.Map, key interface{}) *atomic.Int64 {
 	if v, ok := m.Load(key); ok {
 		return v.(*atomic.Int64)
@@ -134,8 +181,12 @@ func getOrInitCounter(m *sync.Map, key interface{}) *atomic.Int64 {
 func (m *DnsMetrics) RecordQuery(query *DnsQuery, upstream string) {
 	m.TotalQueries.Add(1)
 
-	counter := getOrInitCounter(&m.QueriesByType, query.QType)
-	counter.Add(1)
+	if query.QType <= metricsFastQTypeMax {
+		m.fastQTypes[query.QType].Add(1)
+	} else {
+		counter := getOrInitCounter(&m.QueriesByType, query.QType)
+		counter.Add(1)
+	}
 
 	if upstream != "" {
 		um := m.getOrCreateUpstreamMetrics(upstream)
@@ -176,7 +227,7 @@ func (m *DnsMetrics) RecordError(upstream string, err error) {
 	m.TotalErrors.Add(1)
 
 	if upstream != "" {
-		counter := getOrInitCounter(&m.ErrorsByUpstream, upstream)
+		counter := m.getOrCreateStringCounter(&m.errorMapPtr, upstream)
 		counter.Add(1)
 
 		um := m.getOrCreateUpstreamMetrics(upstream)
@@ -215,7 +266,7 @@ func (m *DnsMetrics) RecordRuleHit(ruleID string) {
 	if ruleID == "" {
 		return
 	}
-	counter := getOrInitCounter(&m.HitsByRule, ruleID)
+	counter := m.getOrCreateStringCounter(&m.ruleMapPtr, ruleID)
 	counter.Add(1)
 }
 
@@ -277,6 +328,11 @@ func (m *DnsMetrics) Snapshot() *MetricsSnapshot {
 		HitsByRule:        make(map[string]int64),
 	}
 
+	for qt := range m.fastQTypes {
+		if n := m.fastQTypes[qt].Load(); n > 0 {
+			s.QueriesByType[QTypeToString(QueryType(qt))] = n
+		}
+	}
 	m.QueriesByType.Range(func(key, val interface{}) bool {
 		qt := key.(QueryType)
 		counter := val.(*atomic.Int64)
@@ -284,39 +340,38 @@ func (m *DnsMetrics) Snapshot() *MetricsSnapshot {
 		return true
 	})
 
-	m.QueriesByUpstream.Range(func(key, val interface{}) bool {
-		upstream := key.(string)
-		um := val.(*upstreamMetricState)
-		um.mu.Lock()
-		avgRTT, minRTT, maxRTT := um.avgRTT, um.minRTT, um.maxRTT
-		um.mu.Unlock()
-		var lastQuery time.Time
-		if ns := um.lastQueryNano.Load(); ns > 0 {
-			lastQuery = time.Unix(0, ns)
+	if mp := m.upstreamMapPtr.Load(); mp != nil {
+		for upstream, um := range *mp {
+			um.mu.Lock()
+			avgRTT, minRTT, maxRTT := um.avgRTT, um.minRTT, um.maxRTT
+			um.mu.Unlock()
+			var lastQuery time.Time
+			if ns := um.lastQueryNano.Load(); ns > 0 {
+				lastQuery = time.Unix(0, ns)
+			}
+			s.QueriesByUpstream[upstream] = &UpstreamMetrics{
+				Queries:   um.queries.Load(),
+				Successes: um.successes.Load(),
+				Errors:    um.errors.Load(),
+				AvgRTT:    avgRTT,
+				MinRTT:    minRTT,
+				MaxRTT:    maxRTT,
+				LastQuery: lastQuery,
+			}
 		}
-		s.QueriesByUpstream[upstream] = &UpstreamMetrics{
-			Queries:   um.queries.Load(),
-			Successes: um.successes.Load(),
-			Errors:    um.errors.Load(),
-			AvgRTT:    avgRTT,
-			MinRTT:    minRTT,
-			MaxRTT:    maxRTT,
-			LastQuery: lastQuery,
+	}
+
+	if mp := m.errorMapPtr.Load(); mp != nil {
+		for k, counter := range *mp {
+			s.ErrorsByUpstream[k] = counter.Load()
 		}
-		return true
-	})
+	}
 
-	m.ErrorsByUpstream.Range(func(key, val interface{}) bool {
-		counter := val.(*atomic.Int64)
-		s.ErrorsByUpstream[key.(string)] = counter.Load()
-		return true
-	})
-
-	m.HitsByRule.Range(func(key, val interface{}) bool {
-		counter := val.(*atomic.Int64)
-		s.HitsByRule[key.(string)] = counter.Load()
-		return true
-	})
+	if mp := m.ruleMapPtr.Load(); mp != nil {
+		for k, counter := range *mp {
+			s.HitsByRule[k] = counter.Load()
+		}
+	}
 
 	s.LatencyBuckets = make([]LatencyBucket, len(m.LatencyBuckets))
 	for i := range m.LatencyBuckets {
@@ -343,22 +398,22 @@ func (m *DnsMetrics) Reset() {
 	m.RejectedQueries.Store(0)
 	m.BypassedQueries.Store(0)
 
+	for i := range m.fastQTypes {
+		m.fastQTypes[i].Store(0)
+	}
 	m.QueriesByType.Range(func(key, _ interface{}) bool {
 		m.QueriesByType.Delete(key)
 		return true
 	})
-	m.QueriesByUpstream.Range(func(key, _ interface{}) bool {
-		m.QueriesByUpstream.Delete(key)
-		return true
-	})
-	m.ErrorsByUpstream.Range(func(key, _ interface{}) bool {
-		m.ErrorsByUpstream.Delete(key)
-		return true
-	})
-	m.HitsByRule.Range(func(key, _ interface{}) bool {
-		m.HitsByRule.Delete(key)
-		return true
-	})
+
+	m.mapsMu.Lock()
+	emptyUp := make(map[string]*upstreamMetricState)
+	emptyErr := make(map[string]*atomic.Int64)
+	emptyRule := make(map[string]*atomic.Int64)
+	m.upstreamMapPtr.Store(&emptyUp)
+	m.errorMapPtr.Store(&emptyErr)
+	m.ruleMapPtr.Store(&emptyRule)
+	m.mapsMu.Unlock()
 
 	for i := range m.latencyCounts {
 		m.latencyCounts[i].Store(0)

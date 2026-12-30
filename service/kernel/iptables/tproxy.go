@@ -186,7 +186,7 @@ iptables -w 2 -t mangle -D OUTPUT -p udp --dport 53 -j DNS_MARK 2>/dev/null || t
 iptables -w 2 -t mangle -D OUTPUT -p tcp --dport 53 -j DNS_MARK 2>/dev/null || true
 iptables -w 2 -t mangle -X DNS_MARK 2>/dev/null || true
 `
-	if IsIPv6Supported() {
+	if shouldCleanIPv6() {
 		commands += `
 ip -6 rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip -6 route del local ::/0 dev lo table 100 2>/dev/null || true
@@ -417,15 +417,10 @@ func (t *nftTproxy) GetCleanCommands() Setter {
 	command := `
 ip rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip route del local 0.0.0.0/0 dev lo table 100 2>/dev/null || true
-`
-	if IsIPv6Supported() {
-		command += `
 ip -6 rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip -6 route del local ::/0 dev lo table 100 2>/dev/null || true
-		`
-	}
-
-	command += `nft delete table inet v2raya`
-	command += "\nconntrack -D --mark 0x40 2>/dev/null || true"
+nft delete table inet v2raya
+conntrack -D --mark 0x40 2>/dev/null || true
+`
 	return Setter{Cmds: command}
 }

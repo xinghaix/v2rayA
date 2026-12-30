@@ -43,6 +43,10 @@ type Handlers struct {
 	// address; it does not depend on any endpoint and may be used after UDP
 	// returns.
 	UDP func(flow Flow, payload []byte, reply func(payload []byte, from netip.AddrPort) error)
+	// UDPWithLazyReply, when set, is preferred over UDP so existing full-cone
+	// sessions can consume payload synchronously and avoid detaching a reply
+	// responder on continuation packets.
+	UDPWithLazyReply func(flow Flow, payload []byte, detachReply func() (replyFunc, error))
 }
 
 // netStack moves packets between a device and Handlers.

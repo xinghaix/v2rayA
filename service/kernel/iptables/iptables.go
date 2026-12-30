@@ -21,6 +21,16 @@ var (
 	executeCommandWithInput = cmds.ExecCommandWithInput
 )
 
+// shouldCleanIPv6 reports whether IPv6 firewall teardown rules should be emitted.
+// Unlike setup (which respects the user's IPv6 toggle), cleanup must also run
+// when IPv6 was previously enabled and later disabled so no ip6tables chains leak.
+func shouldCleanIPv6() bool {
+	return IsIPv6Supported() ||
+		commandAvailable("ip6tables") ||
+		commandAvailable("ip6tables-legacy") ||
+		commandAvailable("ip6tables-nft")
+}
+
 type Setter struct {
 	Cmds      string
 	AfterFunc func() error

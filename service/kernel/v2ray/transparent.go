@@ -169,7 +169,7 @@ ip6tables -w 2 -t mangle -X DNS_MARK 2>/dev/null || true
 	# 清理 IPv6 mark 0x80 豁免规则
 	ip6tables -w 2 -t nat -D OUTPUT -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
 	ip6tables -w 2 -t nat -D PREROUTING -m mark --mark 0x80/0x80 -j RETURN 2>/dev/null || true
-# 清理 TProxy 链
+# 清理 TProxy 链（IPv4 & IPv6）
 iptables -w 2 -t mangle -F TP_OUT 2>/dev/null || true
 iptables -w 2 -t mangle -D OUTPUT -j TP_OUT 2>/dev/null || true
 iptables -w 2 -t mangle -X TP_OUT 2>/dev/null || true
@@ -180,7 +180,17 @@ iptables -w 2 -t mangle -F TP_RULE 2>/dev/null || true
 iptables -w 2 -t mangle -X TP_RULE 2>/dev/null || true
 iptables -w 2 -t mangle -F TP_MARK 2>/dev/null || true
 iptables -w 2 -t mangle -X TP_MARK 2>/dev/null || true
-# 清理 Redirect 链
+ip6tables -w 2 -t mangle -F TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t mangle -D OUTPUT -j TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t mangle -F TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t mangle -D PREROUTING -j TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t mangle -F TP_RULE 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_RULE 2>/dev/null || true
+ip6tables -w 2 -t mangle -F TP_MARK 2>/dev/null || true
+ip6tables -w 2 -t mangle -X TP_MARK 2>/dev/null || true
+# 清理 Redirect 链（IPv4 & IPv6）
 iptables -w 2 -t nat -F TP_OUT 2>/dev/null || true
 iptables -w 2 -t nat -D OUTPUT -j TP_OUT 2>/dev/null || true
 iptables -w 2 -t nat -X TP_OUT 2>/dev/null || true
@@ -189,12 +199,29 @@ iptables -w 2 -t nat -D PREROUTING -j TP_PRE 2>/dev/null || true
 iptables -w 2 -t nat -X TP_PRE 2>/dev/null || true
 iptables -w 2 -t nat -F TP_RULE 2>/dev/null || true
 iptables -w 2 -t nat -X TP_RULE 2>/dev/null || true
+ip6tables -w 2 -t nat -F TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t nat -D OUTPUT -j TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t nat -X TP_OUT 2>/dev/null || true
+ip6tables -w 2 -t nat -F TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t nat -D PREROUTING -j TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t nat -X TP_PRE 2>/dev/null || true
+ip6tables -w 2 -t nat -F TP_RULE 2>/dev/null || true
+ip6tables -w 2 -t nat -X TP_RULE 2>/dev/null || true
 iptables -w 2 -F DROP_SPOOFING 2>/dev/null || true
 iptables -w 2 -D INPUT -j DROP_SPOOFING 2>/dev/null || true
 iptables -w 2 -D FORWARD -j DROP_SPOOFING 2>/dev/null || true
 iptables -w 2 -X DROP_SPOOFING 2>/dev/null || true
+ip6tables -w 2 -F DROP_SPOOFING 2>/dev/null || true
+ip6tables -w 2 -D INPUT -j DROP_SPOOFING 2>/dev/null || true
+ip6tables -w 2 -D FORWARD -j DROP_SPOOFING 2>/dev/null || true
+ip6tables -w 2 -X DROP_SPOOFING 2>/dev/null || true
 ip rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
 ip route del local 0.0.0.0/0 dev lo table 100 2>/dev/null || true
+ip -6 rule del fwmark 0x40/0xc0 table 100 2>/dev/null || true
+ip -6 route del local ::/0 dev lo table 100 2>/dev/null || true
+ipset destroy v2raya_white4 2>/dev/null || true
+ipset destroy v2raya_white6 2>/dev/null || true
+conntrack -D --mark 0x40 2>/dev/null || true
 nft delete table inet v2raya 2>/dev/null || true
 `
 	return iptables.Setter{Cmds: commands}.Run(true)
@@ -421,7 +448,7 @@ func wrapMissingIptablesMacErr(err error) error {
 	return err
 }
 
-func writeTransparentProxyRules(tmpl *Template) (err error) {
+func writeTransparentProxyRules(tmpl *Template, preCleaned bool) (err error) {
 	defer func() {
 		if err != nil {
 			log.Warn("writeTransparentProxyRules: %v", err)
@@ -432,8 +459,21 @@ func writeTransparentProxyRules(tmpl *Template) (err error) {
 			})
 		}
 	}()
-	cleanupResidualTransparentProxyRules()
-	stopBoundDeviceGuard()
+	if !preCleaned {
+		stopTunCore()
+		iptables.CloseWatcher()
+		if !conf.GetEnvironmentConfig().Lite {
+			removeResolvHijacker()
+			cleanupResidualTransparentProxyRules()
+			restoreTproxyBridgeNf()
+		}
+		stopBoundDeviceGuard()
+		if err := iptables.SystemProxy.GetCleanCommands().Run(true); err != nil {
+			log.Warn("restore system proxy: %v", err)
+		}
+	} else {
+		stopBoundDeviceGuard()
+	}
 	setting := tmpl.Setting
 	switch setting.TransparentType {
 	case configure.TransparentTun:

@@ -116,6 +116,7 @@ func BenchmarkDnsListenerCachedParallel(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	router.BindUpstreams(mod.upstreamMgr)
 	mod.router = router
 	handler := NewDnsHandler(5*time.Second, mod)
 

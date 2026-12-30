@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xray_obs "github.com/xtls/xray-core/app/observatory"
@@ -40,6 +41,7 @@ const (
 	defaultRecoverySuccesses     = 5
 	defaultRecoveryMinDwellMin   = 10
 	defaultRecoveryAdvantageMs   = 30
+	maxConcurrentStickyProbes    = 16
 )
 
 // StickyPolicy configures a group's sticky selection state machine inside
@@ -582,6 +584,10 @@ type stickyObserver struct {
 	cancel    context.CancelFunc
 	loopDone  chan struct{}
 	started   bool
+
+	clientMu sync.Mutex
+	clients  map[string]*http.Client
+	dialFn   func(ctx context.Context, dest net.Destination, tag string) (net.Conn, error)
 }
 
 func newStickyObserver(ctx context.Context, obs *ObserverConfig, policy StickyPolicy) (*stickyObserver, error) {
@@ -616,6 +622,7 @@ func newStickyObserver(ctx context.Context, obs *ObserverConfig, policy StickyPo
 		dispatcher:      dispatcher,
 		engine:          newStickyEngine(obs.GetTag(), policy),
 		nowFn:           time.Now,
+		clients:         make(map[string]*http.Client),
 	}
 	_ = core.OptionalFeatures(ctx, func(r routing.Router) {
 		so.routerMu.Lock()
@@ -672,7 +679,79 @@ func (o *stickyObserver) Close() error {
 	if done != nil {
 		<-done
 	}
+	o.clearProbeClients()
 	return nil
+}
+
+func (o *stickyObserver) clearProbeClients() {
+	o.clientMu.Lock()
+	clients := o.clients
+	o.clients = nil
+	o.clientMu.Unlock()
+	for _, c := range clients {
+		if tr, ok := c.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
+}
+
+func (o *stickyObserver) pruneProbeClients(activeTags []string) {
+	o.clientMu.Lock()
+	if len(o.clients) == 0 {
+		o.clientMu.Unlock()
+		return
+	}
+	keep := make(map[string]struct{}, len(activeTags))
+	for _, tag := range activeTags {
+		keep[tag] = struct{}{}
+	}
+	var removed []*http.Transport
+	for tag, c := range o.clients {
+		if _, ok := keep[tag]; !ok {
+			if tr, ok := c.Transport.(*http.Transport); ok {
+				removed = append(removed, tr)
+			}
+			delete(o.clients, tag)
+		}
+	}
+	o.clientMu.Unlock()
+	for _, tr := range removed {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (o *stickyObserver) getProbeClient(tag string) *http.Client {
+	o.clientMu.Lock()
+	defer o.clientMu.Unlock()
+	if o.clients == nil {
+		o.clients = make(map[string]*http.Client)
+	}
+	if client, ok := o.clients[tag]; ok {
+		return client
+	}
+	tr := &http.Transport{
+		// Keep probes cold so every round measures a fresh handshake/RTT and leaves no idle sockets.
+		DisableKeepAlives: true,
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			dest, err := net.ParseDestination(network + ":" + addr)
+			if err != nil {
+				return nil, err
+			}
+			if o.dialFn != nil {
+				return o.dialFn(dialCtx, dest, tag)
+			}
+			return tagged.Dialer(dialCtx, o.dispatcher, dest, tag)
+		},
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   o.probeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	o.clients[tag] = client
+	return client
 }
 
 func (o *stickyObserver) GetObservation(_ context.Context) (proto.Message, error) {
@@ -710,22 +789,40 @@ func (o *stickyObserver) runRound(ctx context.Context, explicitTags []string) {
 	}
 
 	samples := make([]ProbeSample, len(tags))
+	workers := len(tags)
+	if workers > maxConcurrentStickyProbes {
+		workers = maxConcurrentStickyProbes
+	}
+	var nextIdx atomic.Int64
 	var wg sync.WaitGroup
-	for i, tag := range tags {
-		wg.Add(1)
-		go func(idx int, outboundTag string) {
+	wg.Add(workers)
+	for range workers {
+		go func() {
 			defer wg.Done()
-			delayMs, ok := o.probeTag(ctx, outboundTag)
-			samples[idx] = ProbeSample{
-				Tag:     outboundTag,
-				OK:      ok,
-				DelayMs: delayMs,
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(tags) {
+					return
+				}
+				outboundTag := tags[idx]
+				delayMs, ok := o.probeTag(ctx, outboundTag)
+				samples[idx] = ProbeSample{
+					Tag:     outboundTag,
+					OK:      ok,
+					DelayMs: delayMs,
+				}
 			}
-		}(i, tag)
+		}()
 	}
 	wg.Wait()
 	if ctx.Err() != nil {
 		return
+	}
+	if len(explicitTags) == 0 {
+		o.pruneProbeClients(tags)
 	}
 
 	o.mu.Lock()
@@ -760,24 +857,7 @@ func (o *stickyObserver) probeTag(ctx context.Context, tag string) (int64, bool)
 	probeCtx, cancel := context.WithTimeout(ctx, o.probeTimeout)
 	defer cancel()
 
-	tr := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-			dest, err := net.ParseDestination(network + ":" + addr)
-			if err != nil {
-				return nil, err
-			}
-			return tagged.Dialer(probeCtx, o.dispatcher, dest, tag)
-		},
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   o.probeTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := o.getProbeClient(tag)
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, o.probeURL, nil)
 	if err != nil {
 		return 0, false

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -32,10 +33,13 @@ import (
 
 // Client is the anytls outbound handler.
 type Client struct {
-	config            *ClientConfig
-	sessionClient     *session.Client
-	newSessionClient  func(internet.Dialer) *session.Client
-	sessionClientOnce sync.Once
+	config           *ClientConfig
+	mu               sync.Mutex
+	closed           bool
+	sessionCtx       context.Context
+	sessionCancel    context.CancelFunc
+	sessionClient    *session.Client
+	newSessionClient func(context.Context, internet.Dialer) *session.Client
 }
 
 // NewClient creates a new anytls outbound handler.
@@ -77,7 +81,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 
 	serverDest := xray_net.TCPDestination(xray_net.ParseAddress(config.Address), xray_net.Port(config.Port))
 
-	newSessionClient := func(dialer internet.Dialer) *session.Client {
+	newSessionClient := func(sessionCtx context.Context, dialer internet.Dialer) *session.Client {
 		dialOut := anytls_util.DialOutFunc(func(ctx context.Context) (net.Conn, error) {
 			rawConn, err := dialer.Dial(ctx, serverDest)
 			if err != nil {
@@ -108,7 +112,7 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		})
 
 		return session.NewClient(
-			context.Background(),
+			sessionCtx,
 			dialOut,
 			&anytls_padding.DefaultPaddingFactory,
 			30*time.Second,
@@ -117,17 +121,56 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		)
 	}
 
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	return &Client{
 		config:           config,
+		sessionCtx:       sessionCtx,
+		sessionCancel:    sessionCancel,
 		newSessionClient: newSessionClient,
 	}, nil
 }
 
+func (c *Client) getOrCreateSessionClient(dialer internet.Dialer) (*session.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, io.ErrClosedPipe
+	}
+	if c.sessionClient == nil {
+		c.sessionClient = c.newSessionClient(c.sessionCtx, dialer)
+	}
+	return c.sessionClient, nil
+}
+
+// Close implements common.Closable so xray shutdown releases anytls's
+// idleCleanup goroutine and pooled TLS sessions cleanly.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	cancel := c.sessionCancel
+	sc := c.sessionClient
+	c.sessionClient = nil
+	c.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if sc != nil {
+		return sc.Close()
+	}
+	return nil
+}
+
 // Process implements proxy.Outbound.
 func (c *Client) Process(ctx context.Context, link *transport.Link, dialer internet.Dialer) error {
-	c.sessionClientOnce.Do(func() {
-		c.sessionClient = c.newSessionClient(dialer)
-	})
+	sc, err := c.getOrCreateSessionClient(dialer)
+	if err != nil {
+		return errors.New("anytls client closed").Base(err)
+	}
 	outbounds := xray_session.OutboundsFromContext(ctx)
 	ob := outbounds[len(outbounds)-1]
 	if !ob.Target.IsValid() {
@@ -138,7 +181,7 @@ func (c *Client) Process(ctx context.Context, link *transport.Link, dialer inter
 	// Build sing Socksaddr from xray Destination
 	dest := xrayDestToSocksaddr(destination)
 
-	stream, err := c.sessionClient.CreateStream(ctx)
+	stream, err := sc.CreateStream(ctx)
 	if err != nil {
 		return errors.New("failed to create anytls stream").Base(err)
 	}

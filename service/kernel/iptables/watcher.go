@@ -11,6 +11,7 @@ type LocalIPWatcher struct {
 	ticker      *time.Ticker
 	done        chan struct{}
 	closeOnce   sync.Once
+	stopHook    func()
 	cidrPool    map[string]struct{}
 	lastCIDRs   []string
 	fetchCIDRs  func() ([]string, error)
@@ -21,32 +22,45 @@ type LocalIPWatcher struct {
 }
 
 func NewLocalIPWatcher(interval time.Duration, AddedFunc func(cidr string), RemovedFunc func(cidr string)) *LocalIPWatcher {
-	w := LocalIPWatcher{
-		ticker:      time.NewTicker(interval),
+	w := &LocalIPWatcher{
 		done:        make(chan struct{}),
 		cidrPool:    make(map[string]struct{}),
 		fetchCIDRs:  GetLocalCIDR,
 		AddedFunc:   AddedFunc,
 		RemovedFunc: RemovedFunc,
 	}
+	w.start(interval)
+	return w
+}
+
+func (w *LocalIPWatcher) startTickerLoop(interval time.Duration) {
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	w.mu.Lock()
+	w.ticker = time.NewTicker(interval)
+	ticker := w.ticker
+	w.mu.Unlock()
 	w.SyncIP()
 	go func() {
 		for {
 			select {
 			case <-w.done:
 				return
-			case <-w.ticker.C:
+			case <-ticker.C:
 				w.SyncIP()
 			}
 		}
 	}()
-	return &w
 }
 
 func (w *LocalIPWatcher) Close() error {
 	w.closeOnce.Do(func() {
 		if w.done != nil {
 			close(w.done)
+		}
+		if w.stopHook != nil {
+			w.stopHook()
 		}
 	})
 	w.mu.Lock()

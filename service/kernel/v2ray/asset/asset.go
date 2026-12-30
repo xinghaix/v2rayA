@@ -159,6 +159,29 @@ func GetV2rayLocationAsset(filename string) (string, error) {
 	}
 }
 
+// SameRuntimeAsset reports whether two core asset filenames resolve to the
+// exact same underlying regular file (e.g. LoyalsoldierSite.dat symlinked to
+// geosite.dat). Returns false if either asset is missing or distinct.
+func SameRuntimeAsset(a, b string) bool {
+	pa, err := GetV2rayLocationAsset(a)
+	if err != nil {
+		return false
+	}
+	pb, err := GetV2rayLocationAsset(b)
+	if err != nil {
+		return false
+	}
+	fa, err := os.Stat(pa)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(pb)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(fa, fb)
+}
+
 var assetLinkMu sync.Mutex
 
 // linkAsset points link at source and returns the file to read. The asset

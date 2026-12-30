@@ -145,25 +145,39 @@ func (b *ResponseBuilder) AddEDNS0(m *dns.Msg, udpPayloadSize uint16, options ..
 	m.Extra = append(m.Extra, extra...)
 }
 
-// AddECSSubnet adds an EDNS0 Client Subnet (ECS) option to the message.
-// ECS allows the upstream to return location-specific responses.
-func (b *ResponseBuilder) AddECSSubnet(m *dns.Msg, clientIP net.IP) {
+func maskECSPrefix(clientIP net.IP) (family uint16, mask uint8, maskedIP net.IP) {
 	if clientIP == nil {
-		return
+		return 0, 0, nil
 	}
-
-	var family uint16
-	var mask uint8
-	var ip net.IP
-
 	if ipv4 := clientIP.To4(); ipv4 != nil {
-		family = 1 // IPv4
-		mask = 24
-		ip = ipv4
-	} else {
-		family = 2 // IPv6
-		mask = 48
-		ip = clientIP.To16()
+		return 1, 24, net.IP{ipv4[0], ipv4[1], ipv4[2], 0}
+	}
+	if ipv6 := clientIP.To16(); ipv6 != nil {
+		masked := make(net.IP, net.IPv6len)
+		copy(masked[:6], ipv6[:6])
+		return 2, 48, masked
+	}
+	return 0, 0, nil
+}
+
+func ecsSubnetCacheKey(clientIP net.IP) string {
+	family, mask, masked := maskECSPrefix(clientIP)
+	if masked == nil {
+		return ""
+	}
+	if family == 1 {
+		return masked.String() + "/24"
+	}
+	return fmt.Sprintf("%s/%d", masked.String(), mask)
+}
+
+// AddECSSubnet adds an EDNS0 Client Subnet (ECS) option to the message.
+// Host bits beyond the prefix length (/24 for IPv4, /48 for IPv6) are zeroed
+// per RFC 7871 §6 to avoid leaking exact client addresses or triggering FORMERR.
+func (b *ResponseBuilder) AddECSSubnet(m *dns.Msg, clientIP net.IP) {
+	family, mask, ip := maskECSPrefix(clientIP)
+	if ip == nil {
+		return
 	}
 
 	subnet := &dns.EDNS0_SUBNET{

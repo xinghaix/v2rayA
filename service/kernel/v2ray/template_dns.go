@@ -15,6 +15,7 @@ import (
 	"github.com/v2rayA/v2rayA/common/resolv"
 	"github.com/v2rayA/v2rayA/db/configure"
 	"github.com/v2rayA/v2rayA/kernel/iptables"
+	"github.com/v2rayA/v2rayA/kernel/v2ray/asset"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
@@ -377,7 +378,8 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 		}
 
 		// 解析域名匹配规则
-		var domains, suffixes []string
+		var domains, suffixes, keywords, regexes []string
+		sameLoyalsoldierSite := asset.SameRuntimeAsset("LoyalsoldierSite.dat", "geosite.dat")
 		domainStr := rule.Domain
 		if domainStr == "" {
 			domainStr = rule.Domains
@@ -388,11 +390,18 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 				if d == "" {
 					continue
 				}
-				if strings.HasPrefix(d, "domain:") {
+				switch {
+				case strings.HasPrefix(d, "domain:"):
 					suffixes = append(suffixes, strings.TrimPrefix(d, "domain:"))
-				} else if strings.HasPrefix(d, "geosite:") || strings.HasPrefix(d, "keyword:") {
-					domains = append(domains, d)
-				} else {
+				case strings.HasPrefix(d, "full:"):
+					domains = append(domains, strings.TrimPrefix(d, "full:"))
+				case strings.HasPrefix(d, "keyword:"):
+					keywords = append(keywords, strings.TrimPrefix(d, "keyword:"))
+				case strings.HasPrefix(d, "regexp:"):
+					regexes = append(regexes, strings.TrimPrefix(d, "regexp:"))
+				case sameLoyalsoldierSite && strings.HasPrefix(d, "ext:LoyalsoldierSite.dat:"):
+					domains = append(domains, "geosite:"+strings.TrimPrefix(d, "ext:LoyalsoldierSite.dat:"))
+				default:
 					domains = append(domains, d)
 				}
 			}
@@ -423,7 +432,7 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 		policy := configure.NormalizeDnsPolicy(rule.Policy, len(ruleUpstreamIDs))
 
 		// 构建规则配置（仅在有匹配条件时）
-		if len(domains) > 0 || len(suffixes) > 0 || len(clientIPs) > 0 || len(ips) > 0 {
+		if len(domains) > 0 || len(suffixes) > 0 || len(keywords) > 0 || len(regexes) > 0 || len(clientIPs) > 0 || len(ips) > 0 {
 			ruleID := rule.RuleID
 			if ruleID == "" {
 				ruleID = fmt.Sprintf("rule-%d", len(rulesList))
@@ -443,6 +452,12 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 				"domain_suffix": suffixes,
 				"ip":            ips,
 				"client_ip":     clientIPs,
+			}
+			if len(keywords) > 0 {
+				rc["domain_keyword"] = keywords
+			}
+			if len(regexes) > 0 {
+				rc["domain_regex"] = regexes
 			}
 			if len(ruleUpstreamIDs) > 1 {
 				rc["upstreams"] = ruleUpstreamIDs

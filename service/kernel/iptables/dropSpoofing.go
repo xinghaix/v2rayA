@@ -45,7 +45,7 @@ iptables -w 2 -D FORWARD -j DROP_SPOOFING
 iptables -w 2 -F DROP_SPOOFING
 iptables -w 2 -X DROP_SPOOFING
 `
-	if IsIPv6Supported() {
+	if shouldCleanIPv6() {
 		commands += `
 ip6tables -w 2 -D INPUT -j DROP_SPOOFING
 ip6tables -w 2 -D FORWARD -j DROP_SPOOFING

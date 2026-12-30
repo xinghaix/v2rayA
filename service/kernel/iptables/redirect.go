@@ -174,7 +174,7 @@ iptables -w 2 -t nat -X TP_PRE
 iptables -w 2 -t nat -F TP_RULE
 iptables -w 2 -t nat -X TP_RULE
 `
-	if IsIPv6Supported() {
+	if shouldCleanIPv6() {
 		commands += `
 ip6tables -w 2 -t nat -F DNS_REDIRECT_PRE_GATE 2>/dev/null || true
 ip6tables -w 2 -t nat -D PREROUTING -p udp --dport 53 -j DNS_REDIRECT_PRE_GATE 2>/dev/null || true

@@ -16,6 +16,29 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+// geositeExternalMatcher delegates geosite: and ext: expressions to xray-core's
+// geodata.DomainReg so the DNS router shares the exact same MphValueMatcher
+// instances already compiled by xray's routing engine (zero duplicate memory
+// residency and full Domain_Substr / @attr parity).
+func geositeExternalMatcher(expr string) (func(normDomain string) bool, bool) {
+	if os.Getenv("XRAY_LOCATION_ASSET") == "" && os.Getenv("V2RAY_LOCATION_ASSET") != "" {
+		// xray-core's platform.GetAssetLocation only reads XRAY_LOCATION_ASSET;
+		// let the legacy stream resolver handle V2RAY_LOCATION_ASSET-only setups.
+		return nil, false
+	}
+	parsed, err := geodata.ParseDomainRule(expr, geodata.Domain_Domain)
+	if err != nil {
+		log.Printf("[dns] geosite: cannot parse/load %q: %v", expr, err)
+		return nil, true
+	}
+	matcher, err := geodata.DomainReg.BuildDomainMatcher([]*geodata.DomainRule{parsed})
+	if err != nil {
+		log.Printf("[dns] geosite: cannot build matcher for %q: %v", expr, err)
+		return nil, true
+	}
+	return matcher.MatchAny, true
+}
+
 // geositeResolver implements dns.GeositeResolver by collecting streamed entries.
 func geositeResolver(tag string) (domains, suffixes []string) {
 	geositeStreamResolver(tag, func(kind dns.GeositeEntryKind, value []byte) {
@@ -26,6 +49,8 @@ func geositeResolver(tag string) (domains, suffixes []string) {
 			domains = append(domains, string(value))
 		case dns.GeositeEntryRegex:
 			domains = append(domains, "regexp:"+string(value))
+		case dns.GeositeEntryKeyword:
+			domains = append(domains, "keyword:"+string(value))
 		}
 	})
 	return domains, suffixes
@@ -50,7 +75,7 @@ func geositeStreamResolver(tag string, visit func(kind dns.GeositeEntryKind, val
 		return true
 	}
 
-	var exactCount, suffixCount int
+	var exactCount, suffixCount, keywordCount int
 	walkGeoSiteDomains(rawSite, func(domType geodata.Domain_Type, value []byte) {
 		if len(value) == 0 {
 			return
@@ -66,12 +91,13 @@ func geositeStreamResolver(tag string, visit func(kind dns.GeositeEntryKind, val
 			exactCount++
 			visit(dns.GeositeEntryRegex, value)
 		case geodata.Domain_Substr:
-			// Substring: cannot be directly used as domain matcher; skip.
+			keywordCount++
+			visit(dns.GeositeEntryKeyword, value)
 		}
 	})
 
-	if exactCount > 0 || suffixCount > 0 {
-		log.Printf("[dns] geosite: expanded %s → %d domains, %d suffixes", tag, exactCount, suffixCount)
+	if exactCount > 0 || suffixCount > 0 || keywordCount > 0 {
+		log.Printf("[dns] geosite: expanded %s → %d domains, %d suffixes, %d keywords", tag, exactCount, suffixCount, keywordCount)
 	}
 	return true
 }

@@ -41,6 +41,114 @@ func (p *udpPacket) release() {
 	}
 }
 
+// udpPacketQueue is a bounded dynamic ring queue (capped at udpQueue) that
+// avoids allocating 1024 fixed channel slots (~57 KiB) per idle UDP flow while
+// preserving single-datagram-per-ReadMultiBuffer semantics.
+type udpPacketQueue struct {
+	mu     sync.Mutex
+	notify chan struct{}
+	buf    []udpPacket
+	head   int
+	count  int
+	closed bool
+}
+
+func newUDPPacketQueue() *udpPacketQueue {
+	return &udpPacketQueue{
+		notify: make(chan struct{}, 1),
+	}
+}
+
+func (q *udpPacketQueue) push(pkt udpPacket) bool {
+	q.mu.Lock()
+	if q.closed || q.count >= udpQueue {
+		q.mu.Unlock()
+		pkt.release()
+		return false
+	}
+	if q.count == len(q.buf) {
+		nextCap := len(q.buf) * 2
+		if nextCap < 4 {
+			nextCap = 4
+		}
+		if nextCap > udpQueue {
+			nextCap = udpQueue
+		}
+		next := make([]udpPacket, nextCap)
+		if q.count > 0 {
+			n := copy(next, q.buf[q.head:])
+			if n < q.count {
+				copy(next[n:], q.buf[:q.count-n])
+			}
+		}
+		q.buf = next
+		q.head = 0
+	}
+	idx := q.head + q.count
+	if idx >= len(q.buf) {
+		idx -= len(q.buf)
+	}
+	q.buf[idx] = pkt
+	q.count++
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+	q.mu.Unlock()
+	return true
+}
+
+func (q *udpPacketQueue) pop() (udpPacket, bool) {
+	for {
+		q.mu.Lock()
+		if q.count > 0 {
+			pkt := q.buf[q.head]
+			q.buf[q.head] = udpPacket{}
+			q.head++
+			if q.head == len(q.buf) {
+				q.head = 0
+			}
+			q.count--
+			if q.count == 0 {
+				q.head = 0
+				if len(q.buf) > 64 {
+					q.buf = nil
+				}
+			}
+			q.mu.Unlock()
+			return pkt, true
+		}
+		if q.closed {
+			q.mu.Unlock()
+			return udpPacket{}, false
+		}
+		q.mu.Unlock()
+		<-q.notify
+	}
+}
+
+func (q *udpPacketQueue) close() {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.closed = true
+	for i := 0; i < q.count; i++ {
+		idx := q.head + i
+		if idx >= len(q.buf) {
+			idx -= len(q.buf)
+		}
+		q.buf[idx].release()
+		q.buf[idx] = udpPacket{}
+	}
+	q.buf = nil
+	q.head = 0
+	q.count = 0
+	close(q.notify)
+	q.mu.Unlock()
+}
+
 // udpSessions keys sessions by the application's source address only, so
 // datagrams from one socket to any number of remotes share one outbound
 // session and replies from any remote find their way back: full-cone NAT.
@@ -57,7 +165,15 @@ func newUDPSessions(f *forwarder) *udpSessions {
 // handlePacket is the stack's UDP callback; it must not block. payload is
 // only valid during the call, so it is copied directly into a pooled buffer.
 func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
+	u.handlePacketLazy(flow, payload, func() (replyFunc, error) { return reply, nil })
+}
+
+func (u *udpSessions) handlePacketLazy(flow Flow, payload []byte, detachReply func() (replyFunc, error)) {
 	if u.f.dns != nil && u.f.dns.matches(flow.Destination) {
+		reply, err := detachReply()
+		if err != nil {
+			return
+		}
 		u.f.dns.handleUDP(flow, payload, reply)
 		return
 	}
@@ -70,8 +186,7 @@ func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 		pkt.data = append([]byte(nil), payload...)
 	}
 
-	// The send happens under the lock because finished closes egress under
-	// the write lock; a send after that close would panic.
+	// Fast path for existing sessions: enqueue without detaching a new responder.
 	u.mu.RLock()
 	if conn, ok := u.m[flow.Source]; ok {
 		conn.enqueue(pkt)
@@ -83,7 +198,13 @@ func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 	u.mu.Lock()
 	conn, ok := u.m[flow.Source]
 	if !ok {
-		conn = &udpConn{sessions: u, src: flow.Source, first: flow.Destination, reply: reply, egress: make(chan udpPacket, udpQueue)}
+		reply, err := detachReply()
+		if err != nil {
+			u.mu.Unlock()
+			pkt.release()
+			return
+		}
+		conn = &udpConn{sessions: u, src: flow.Source, first: flow.Destination, reply: reply, queue: newUDPPacketQueue()}
 		u.m[flow.Source] = conn
 		go u.run(conn)
 	}
@@ -92,12 +213,10 @@ func (u *udpSessions) handlePacket(flow Flow, payload []byte, reply replyFunc) {
 }
 
 func (c *udpConn) enqueue(pkt udpPacket) {
-	select {
-	case c.egress <- pkt:
-	default:
-		n := pkt.payloadLen()
-		pkt.release()
-		errors.LogDebug(context.Background(), "tun-mips: drop udp ", n, " bytes to ", pkt.dest, ": queue full")
+	n := pkt.payloadLen()
+	dest := pkt.dest
+	if !c.queue.push(pkt) {
+		errors.LogDebug(context.Background(), "tun-mips: drop udp ", n, " bytes to ", dest, ": queue full")
 	}
 }
 
@@ -107,18 +226,15 @@ func (u *udpSessions) run(conn *udpConn) {
 }
 
 func (u *udpSessions) finished(src netip.AddrPort) {
-	var closed chan udpPacket
+	var closed *udpPacketQueue
 	u.mu.Lock()
 	if conn, ok := u.m[src]; ok {
 		delete(u.m, src)
-		close(conn.egress)
-		closed = conn.egress
+		closed = conn.queue
 	}
 	u.mu.Unlock()
 	if closed != nil {
-		for pkt := range closed {
-			pkt.release()
-		}
+		closed.close()
 	}
 }
 
@@ -131,7 +247,7 @@ type udpConn struct {
 	src      netip.AddrPort
 	first    netip.AddrPort
 	reply    replyFunc
-	egress   chan udpPacket
+	queue    *udpPacketQueue
 	// uplink and downlink, when set, receive the byte counts the inbound
 	// statistics want; see forwarder.dispatch.
 	uplink, downlink stats.Counter
@@ -157,7 +273,7 @@ func (c *udpConn) count(counter stats.Counter, n int) {
 }
 
 func (c *udpConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	p, ok := <-c.egress
+	p, ok := c.queue.pop()
 	if !ok {
 		return nil, io.EOF
 	}
@@ -192,7 +308,7 @@ func (c *udpConn) ReadMultiBuffer() (buf.MultiBuffer, error) {
 }
 
 func (c *udpConn) Read(p []byte) (int, error) {
-	pkt, ok := <-c.egress
+	pkt, ok := c.queue.pop()
 	if !ok {
 		return 0, io.EOF
 	}

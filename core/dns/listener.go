@@ -264,8 +264,10 @@ func (l *DnsListener) handlePacket(w dns.ResponseWriter, msg *dns.Msg) {
 		dnsLogf("[dns] query: %s %s from %s", dns.Type(q.Qtype).String(), q.Name, clientAddr.String())
 	}
 
-	ctx, cancel := context.WithTimeout(l.ctx, time.Duration(l.config.Timeout)*time.Second)
-	defer cancel()
+	ctx := l.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	resp, err := l.handler.HandleQuery(ctx, query)
 	if err != nil {

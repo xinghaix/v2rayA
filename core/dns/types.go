@@ -162,32 +162,34 @@ type UpstreamConfig struct {
 
 // RuleConfig holds DNS routing rule configuration.
 type RuleConfig struct {
-	ID           string      `json:"id,omitempty"`
-	Domain       []string    `json:"domain,omitempty"`
-	DomainSuffix []string    `json:"domain_suffix,omitempty"`
-	DomainRegex  []string    `json:"domain_regex,omitempty"`
-	IP           []string    `json:"ip,omitempty"`
-	QueryType    []QueryType `json:"query_type,omitempty"`
-	ClientIP     []string    `json:"client_ip,omitempty"`
-	Upstream     string      `json:"upstream"`
-	Upstreams    []string    `json:"upstreams,omitempty"`
-	Action       string      `json:"action,omitempty"`
-	Policy       string      `json:"policy,omitempty"`
+	ID            string      `json:"id,omitempty"`
+	Domain        []string    `json:"domain,omitempty"`
+	DomainSuffix  []string    `json:"domain_suffix,omitempty"`
+	DomainKeyword []string    `json:"domain_keyword,omitempty"`
+	DomainRegex   []string    `json:"domain_regex,omitempty"`
+	IP            []string    `json:"ip,omitempty"`
+	QueryType     []QueryType `json:"query_type,omitempty"`
+	ClientIP      []string    `json:"client_ip,omitempty"`
+	Upstream      string      `json:"upstream"`
+	Upstreams     []string    `json:"upstreams,omitempty"`
+	Action        string      `json:"action,omitempty"`
+	Policy        string      `json:"policy,omitempty"`
 }
 
 // DnsRule represents a fully parsed DNS routing rule with metadata.
 type DnsRule struct {
-	ID           string
-	Domain       []string
-	DomainSuffix []string
-	DomainRegex  []string
-	IP           []string
-	QueryType    []QueryType
-	ClientIP     []string
-	Upstream     string
-	Upstreams    []string
-	Action       string
-	Policy       string
+	ID            string
+	Domain        []string
+	DomainSuffix  []string
+	DomainKeyword []string
+	DomainRegex   []string
+	IP            []string
+	QueryType     []QueryType
+	ClientIP      []string
+	Upstream      string
+	Upstreams     []string
+	Action        string
+	Policy        string
 }
 
 // DnsStats accumulates DNS query statistics.

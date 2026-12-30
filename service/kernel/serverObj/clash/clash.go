@@ -94,8 +94,14 @@ func ResolveWithSkipped(raw string) (infos []serverObj.ServerObj, skipped int, o
 	if !strings.Contains(raw, "proxies:") {
 		return nil, 0, false, nil
 	}
+	trimmed := trimClashYAMLAfterProxies(raw)
 	var cfg clashConfig
-	if e := yaml.Unmarshal([]byte(raw), &cfg); e != nil || len(cfg.Proxies) == 0 {
+	e := yaml.Unmarshal([]byte(trimmed), &cfg)
+	if (e != nil || len(cfg.Proxies) == 0) && len(trimmed) < len(raw) {
+		cfg = clashConfig{}
+		e = yaml.Unmarshal([]byte(raw), &cfg)
+	}
+	if e != nil || len(cfg.Proxies) == 0 {
 		return nil, 0, false, nil
 	}
 	unsupported := map[string]int{}
@@ -126,6 +132,65 @@ func ResolveWithSkipped(raw string) (infos []serverObj.ServerObj, skipped int, o
 		return nil, skipped, true, fmt.Errorf("no supported proxy in the Clash config (%d entries)", len(cfg.Proxies))
 	}
 	return infos, skipped, true, nil
+}
+
+// trimClashYAMLAfterProxies returns the prefix of raw through the end of the
+// top-level `proxies:` block, dropping trailing top-level sections such as
+// `proxy-groups:`, `rules:`, and `rule-providers:`. Everything before
+// `proxies:` is preserved intact so top-level YAML anchors referenced by
+// proxies remain valid.
+func trimClashYAMLAfterProxies(raw string) string {
+	n := len(raw)
+	pos := 0
+	inProxies := false
+	firstLine := true
+
+	for pos < n {
+		lineStart := pos
+		nl := strings.IndexByte(raw[pos:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = n
+			pos = n
+		} else {
+			lineEnd = pos + nl
+			pos = lineEnd + 1
+		}
+
+		line := raw[lineStart:lineEnd]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if firstLine {
+			firstLine = false
+			line = strings.TrimPrefix(line, "\xef\xbb\xbf")
+		}
+
+		if !inProxies {
+			if strings.HasPrefix(line, "proxies:") {
+				rest := strings.TrimSpace(line[len("proxies:"):])
+				if rest == "" || strings.HasPrefix(rest, "#") || (strings.HasPrefix(rest, "&") && !strings.ContainsAny(rest, "[{")) {
+					inProxies = true
+					continue
+				}
+				return raw
+			}
+			continue
+		}
+
+		if len(line) == 0 {
+			continue
+		}
+		c := line[0]
+		if c == ' ' || c == '\t' || c == '#' {
+			continue
+		}
+		if c == '-' && (len(line) == 1 || line[1] == ' ' || line[1] == '\t') {
+			continue
+		}
+		return raw[:lineStart]
+	}
+	return raw
 }
 
 func (p *clashProxy) hostPort() string {

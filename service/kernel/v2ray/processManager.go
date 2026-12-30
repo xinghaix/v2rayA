@@ -164,12 +164,8 @@ func (m *CoreProcessManager) setupTransparentProxy(p *Process, generation uint64
 		setting = configure.GetSettingNotNil()
 	}
 	if IsTransparentOn(setting) {
-		if err = m.mutateHost(p, generation, func() error { deleteTransparentProxyRules(); return nil }); err != nil {
-			return err
-		}
-
+		thook := conf.GetEnvironmentConfig().TransparentHook
 		runHook := func(stage string) error {
-			thook := conf.GetEnvironmentConfig().TransparentHook
 			if thook == "" {
 				return nil
 			}
@@ -188,9 +184,20 @@ func (m *CoreProcessManager) setupTransparentProxy(p *Process, generation uint64
 			}
 			return nil
 		}
-		if err = m.mutateHost(p, generation, func() error { return runHook("pre-start") }); err != nil {
-			return err
+
+		preCleaned := false
+		if thook != "" {
+			if err = m.mutateHost(p, generation, func() error { deleteTransparentProxyRules(); return nil }); err != nil {
+				return err
+			}
+			if err = m.mutateHost(p, generation, func() error { return runHook("pre-start") }); err != nil {
+				return err
+			}
+			preCleaned = true
 		}
+
+		// Wait for the new DNS listener while any previously-kept interception
+		// rules remain active, eliminating plaintext UDP:53 leaks across reload.
 		waitForTransparentDNS(tmpl)
 		if err = m.checkProcessOwner(p, generation); err != nil {
 			return err
@@ -198,7 +205,7 @@ func (m *CoreProcessManager) setupTransparentProxy(p *Process, generation uint64
 		if err = m.mutateHost(p, generation, func() error {
 			// Partial rulesets must also be torn down.
 			m.transparentOn.Store(true)
-			return writeTransparentProxyRules(tmpl)
+			return writeTransparentProxyRules(tmpl, preCleaned)
 		}); err != nil {
 			return err
 		}
@@ -301,6 +308,31 @@ func (m *CoreProcessManager) Stop(saveRunning bool) {
 }
 
 func (m *CoreProcessManager) stop(saveRunning bool) {
+	m.stopLocked(saveRunning, false)
+}
+
+func (m *CoreProcessManager) canKeepTransparentAcrossReloadLocked(oldP *Process, nextT *Template) bool {
+	if oldP == nil || oldP.template == nil || oldP.template.Setting == nil || nextT == nil || nextT.Setting == nil {
+		return false
+	}
+	if !m.transparentOn.Load() || m.networkPaused || m.testing {
+		return false
+	}
+	if !IsTransparentOn(oldP.template.Setting) || !IsTransparentOn(nextT.Setting) {
+		return false
+	}
+	tType := nextT.Setting.TransparentType
+	if oldP.template.Setting.TransparentType != tType {
+		return false
+	}
+	if tType != configure.TransparentTproxy && tType != configure.TransparentRedirect {
+		return false
+	}
+	env := conf.GetEnvironmentConfig()
+	return env.CoreHook == "" && env.TransparentHook == ""
+}
+
+func (m *CoreProcessManager) stopLocked(saveRunning bool, keepTransparent bool) {
 	if m.p == nil {
 		return
 	}
@@ -310,22 +342,28 @@ func (m *CoreProcessManager) stop(saveRunning bool) {
 	m.stopConnectivityMonitorLocked()
 	m.networkPaused = false
 
-	m.beforeStop(p)
+	if !keepTransparent {
+		m.beforeStop(p)
+	}
 
 	err := p.Close()
 	if err != nil {
 		log.Warn("CoreProcessManager.Stop: %v", err)
 	}
-	if saveRunning {
+	if saveRunning && !keepTransparent {
 		configure.SetRunning(false)
 	}
 
-	m.afterStop(p)
+	if !keepTransparent {
+		m.afterStop(p)
+	}
 
 	m.p = nil
 
-	// Notify connected frontend clients that the proxy is no longer running.
-	ApiFeed.ProductMessage("running_state", map[string]interface{}{"running": false, "networkPaused": false})
+	if !keepTransparent {
+		// Notify connected frontend clients that the proxy is no longer running.
+		ApiFeed.ProductMessage("running_state", map[string]interface{}{"running": false, "networkPaused": false})
+	}
 }
 
 // MarkShuttingDown records that the service is exiting: a core that dies
@@ -453,21 +491,29 @@ func (m *CoreProcessManager) Start(t *Template) (err error) {
 
 	// Phase 2 (locked): stop the old process, run the pre-start hook (ordered
 	// after the pre-stop hook in beforeStop), then start the new core.
-	// afterStart is deferred to Phase 3 so that heavy operations (DNS, TUN,
-	// transparent-proxy hooks) do not block while the lock is held.
+	// When reloading in-place with the same TPROXY/Redirect mode and no hooks,
+	// keep active interception rules in place across NewProcess + DNS readiness
+	// so LAN UDP:53 cannot leak out WAN during core restart.
 	m.mu.Lock()
-	m.stop(true)
+	keepTransparent := m.canKeepTransparentAcrossReloadLocked(m.p, t)
+	var keptSetting *configure.Setting
+	if keepTransparent {
+		keptSetting = m.p.template.Setting
+	}
+	m.stopLocked(true, keepTransparent)
 	// A marker left by a start that never committed is torn down first. A
 	// teardown that fails is logged, not fatal: refusing every later start
 	// would leave that state behind with no service to fix it.
-	if state, err := configure.GetHostState(); err != nil {
-		log.Warn("read pending host state: %v", err)
-	} else if state != nil {
-		if err := RecoverHostState(state); err != nil {
-			log.Warn("recover pending host state: %v", err)
-		}
-		if err := configure.SetHostState(nil); err != nil {
-			log.Warn("clear pending host state: %v", err)
+	if !keepTransparent {
+		if state, err := configure.GetHostState(); err != nil {
+			log.Warn("read pending host state: %v", err)
+		} else if state != nil {
+			if err := RecoverHostState(state); err != nil {
+				log.Warn("recover pending host state: %v", err)
+			}
+			if err := configure.SetHostState(nil); err != nil {
+				log.Warn("clear pending host state: %v", err)
+			}
 		}
 	}
 	m.generation++
@@ -478,6 +524,13 @@ func (m *CoreProcessManager) Start(t *Template) (err error) {
 		return nil // afterStart executed post-lock in Phase 3
 	}, m.handleUnexpectedStop)
 	if err != nil {
+		if keepTransparent {
+			hostMu.Lock()
+			m.checkAndStopTransparentProxy(keptSetting)
+			hostMu.Unlock()
+			configure.SetRunning(false)
+			ApiFeed.ProductMessage("running_state", map[string]interface{}{"running": false, "networkPaused": false})
+		}
 		m.mu.Unlock()
 		return err
 	}

@@ -64,6 +64,7 @@ type DnsModule struct {
 	dispatcher            RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
 	geositeResolver       GeositeResolver       // geosite 标签解析器（Start 前设置，避免重复编译规则）
 	geositeStreamResolver GeositeStreamResolver // 流式 geosite 标签解析器（避免中间切片与 protobuf 对象分配）
+	externalDomainMatcher ExternalDomainMatcher // 共享 geosite/ext 匹配器（如 xray DomainReg）
 	queryObserver         atomic.Pointer[queryObserverBox]
 	mu                    sync.RWMutex
 	ctx                   context.Context
@@ -288,28 +289,30 @@ func (m *DnsModule) Start() error {
 	rules := make([]*DnsRule, len(m.config.Rules))
 	for i, rc := range m.config.Rules {
 		rules[i] = &DnsRule{
-			ID:           rc.ID,
-			Domain:       rc.Domain,
-			DomainSuffix: rc.DomainSuffix,
-			DomainRegex:  rc.DomainRegex,
-			IP:           rc.IP,
-			QueryType:    rc.QueryType,
-			ClientIP:     rc.ClientIP,
-			Upstream:     rc.Upstream,
-			Upstreams:    rc.Upstreams,
-			Action:       rc.Action,
-			Policy:       rc.Policy,
+			ID:            rc.ID,
+			Domain:        rc.Domain,
+			DomainSuffix:  rc.DomainSuffix,
+			DomainKeyword: rc.DomainKeyword,
+			DomainRegex:   rc.DomainRegex,
+			IP:            rc.IP,
+			QueryType:     rc.QueryType,
+			ClientIP:      rc.ClientIP,
+			Upstream:      rc.Upstream,
+			Upstreams:     rc.Upstreams,
+			Action:        rc.Action,
+			Policy:        rc.Policy,
 		}
 	}
 
 	defaultUpstreams, defaultPolicy := selectDefaultUpstreams(m.config)
 
-	// Create the Router.
-	router, err := NewRouterWithStreamDefaults(rules, m.config.Upstreams, defaultUpstreams, defaultPolicy, m.geositeResolver, m.geositeStreamResolver)
+	// Create the Router and pre-bind upstream instances for lock-free hot-path lookup.
+	router, err := NewRouterWithResolvers(rules, m.config.Upstreams, defaultUpstreams, defaultPolicy, m.geositeResolver, m.geositeStreamResolver, m.externalDomainMatcher)
 	if err != nil {
 		m.cancel()
 		return fmt.Errorf("dns module: failed to create router: %w", err)
 	}
+	router.BindUpstreams(m.upstreamMgr)
 	m.router = router
 
 	// Create the DNS handler with the configured timeout.
@@ -821,6 +824,14 @@ func (m *DnsModule) SetGeositeStreamResolver(r GeositeStreamResolver) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.geositeStreamResolver = r
+}
+
+// SetExternalDomainMatcher sets the shared geosite/ext matcher hook (e.g. xray
+// geodata.DomainReg) used when compiling DNS routing rules.
+func (m *DnsModule) SetExternalDomainMatcher(r ExternalDomainMatcher) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.externalDomainMatcher = r
 }
 
 func (m *DnsModule) getComponents() (*Router, *UpstreamManager) {

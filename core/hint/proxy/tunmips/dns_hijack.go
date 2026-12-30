@@ -150,11 +150,12 @@ func (h *dnsHijack) handleUDP(flow Flow, payload []byte, reply replyFunc) {
 			errors.LogWarning(context.Background(), "tun-mips: dns ", flow.Destination, " -> ", h.target, ": ", err)
 			return
 		}
-		s = &dnsUDPSession{flow: flow, conn: up, reply: reply}
+		s = &dnsUDPSession{flow: flow, conn: up, reply: reply, last: time.Now()}
 		h.sessions[flow] = s
 		go h.readReplies(s)
+	} else {
+		s.touch()
 	}
-	s.touch()
 	h.mu.Unlock()
 
 	if _, err := s.conn.Write(clampUDPSize(payload)); err != nil {

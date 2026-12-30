@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
+	"gopkg.in/yaml.v3"
 )
 
 const clashSample = `
@@ -220,3 +221,91 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+func buildLargeClashYAML(numProxies, numRules int) string {
+	var b []byte
+	b = append(b, "port: 7890\nallow-lan: true\ncommon_tls: &common_tls\n  tls: true\n  skip-cert-verify: false\nproxies:\n"...)
+	for i := 0; i < numProxies; i++ {
+		b = append(b, "  - name: node-"...)
+		b = append(b, byte('0'+(i/10)%10), byte('0'+i%10))
+		b = append(b, "\n    type: trojan\n    server: 198.51.100.1\n    port: 443\n    password: pass\n    <<: *common_tls\n"...)
+	}
+	b = append(b, "proxy-groups:\n  - name: Proxy\n    type: select\n    proxies:\n      - node-00\nrules:\n"...)
+	for i := 0; i < numRules; i++ {
+		b = append(b, "  - DOMAIN-SUFFIX,example-rule-domain.com,Proxy\n"...)
+	}
+	return string(b)
+}
+
+func TestTrimClashYAMLAfterProxiesAndAnchors(t *testing.T) {
+	t.Run("preserves top-level anchors before proxies and drops trailing rules", func(t *testing.T) {
+		raw := buildLargeClashYAML(5, 20000)
+		trimmed := trimClashYAMLAfterProxies(raw)
+		if len(trimmed) >= len(raw)/10 {
+			t.Fatalf("expected trimmed YAML to be much smaller than full YAML: trimmed=%d full=%d", len(trimmed), len(raw))
+		}
+		if contains(trimmed, "rules:") || contains(trimmed, "proxy-groups:") {
+			t.Fatalf("trimmed YAML still contains trailing sections")
+		}
+		infos, skipped, ok, err := ResolveWithSkipped(raw)
+		if err != nil || !ok || skipped != 0 || len(infos) != 5 {
+			t.Fatalf("ResolveWithSkipped got len=%d skipped=%d ok=%v err=%v", len(infos), skipped, ok, err)
+		}
+	})
+
+	t.Run("supports zero-indented sequence items, BOM, and CRLF", func(t *testing.T) {
+		raw := "\xef\xbb\xbfport: 7890\r\nproxies:\r\n- name: zero-indent-a\r\n  type: trojan\r\n  server: a.example.com\r\n  port: 443\r\n  password: p1\r\n- name: zero-indent-b\r\n  type: ss\r\n  server: b.example.com\r\n  port: 8388\r\n  cipher: aes-256-gcm\r\n  password: p2\r\nrules:\r\n  - MATCH,DIRECT\r\n"
+		trimmed := trimClashYAMLAfterProxies(raw)
+		if contains(trimmed, "rules:") {
+			t.Fatalf("expected rules section to be trimmed, got:\n%s", trimmed)
+		}
+		infos, ok, err := Resolve(raw)
+		if err != nil || !ok || len(infos) != 2 {
+			t.Fatalf("Resolve got len=%d ok=%v err=%v", len(infos), ok, err)
+		}
+	})
+
+	t.Run("handles inline flow sequence proxies without breaking", func(t *testing.T) {
+		raw := "proxies: [{name: inline-tr, type: trojan, server: 1.2.3.4, port: 443, password: pw}]\nrules:\n  - MATCH,DIRECT\n"
+		infos, ok, err := Resolve(raw)
+		if err != nil || !ok || len(infos) != 1 {
+			t.Fatalf("Resolve inline got len=%d ok=%v err=%v", len(infos), ok, err)
+		}
+	})
+
+	t.Run("falls back to full raw YAML when trimmed slice cuts a multi-line quoted value", func(t *testing.T) {
+		raw := "proxies:\n  - name: \"line1\nline2\"\n    type: trojan\n    server: 1.2.3.4\n    port: 443\n    password: pw\nrules:\n  - MATCH,DIRECT\n"
+		if trimmed := trimClashYAMLAfterProxies(raw); len(trimmed) >= len(raw) {
+			t.Fatalf("expected trimClashYAMLAfterProxies to cut before unindented continuation line")
+		}
+		infos, ok, err := Resolve(raw)
+		if err != nil || !ok || len(infos) != 1 {
+			t.Fatalf("Resolve fallback got len=%d ok=%v err=%v", len(infos), ok, err)
+		}
+	})
+}
+
+func BenchmarkResolveClashLargeRulesTrimmed(b *testing.B) {
+	raw := buildLargeClashYAML(50, 20000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		infos, ok, err := Resolve(raw)
+		if err != nil || !ok || len(infos) != 50 {
+			b.Fatalf("unexpected result: len=%d ok=%v err=%v", len(infos), ok, err)
+		}
+	}
+}
+
+func BenchmarkResolveClashLargeRulesFullUnmarshal(b *testing.B) {
+	raw := buildLargeClashYAML(50, 20000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		var cfg clashConfig
+		if err := yaml.Unmarshal([]byte(raw), &cfg); err != nil || len(cfg.Proxies) != 50 {
+			b.Fatalf("unexpected unmarshal: len=%d err=%v", len(cfg.Proxies), err)
+		}
+	}
+}
+

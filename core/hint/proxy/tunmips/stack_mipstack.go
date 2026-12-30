@@ -64,6 +64,25 @@ func (s *mipsStack) Start(dev tun.Device, h Handlers) error {
 		return err
 	}
 	udp, err := mipstack.NewUDPForwarder(st, mipstack.UDPForwarderOptions{}, func(r *mipstack.UDPForwarderRequest) {
+		if h.UDPWithLazyReply != nil {
+			flow := Flow{Source: r.Flow().Source, Destination: r.Flow().Destination}
+			detached := false
+			h.UDPWithLazyReply(flow, r.Payload(), func() (replyFunc, error) {
+				detached = true
+				responder, err := r.DetachForReplies()
+				if err != nil {
+					return nil, err
+				}
+				return func(payload []byte, from netip.AddrPort) error {
+					_, err := responder.ReplyFrom(payload, from)
+					return err
+				}, nil
+			})
+			if !detached {
+				_ = r.Drop()
+			}
+			return
+		}
 		if h.UDP == nil {
 			r.Drop()
 			return

@@ -14,6 +14,7 @@ const (
 	GeositeEntryExact GeositeEntryKind = iota
 	GeositeEntrySuffix
 	GeositeEntryRegex
+	GeositeEntryKeyword
 )
 
 // GeositeResolver resolves a geosite tag (e.g. "cn", "geolocation-!cn")
@@ -26,6 +27,13 @@ type GeositeResolver func(tag string) (domains, suffixes []string)
 // materializing intermediate []string or protobuf struct slices.
 // Returns true when tag was handled (whether or not entries were found).
 type GeositeStreamResolver func(tag string, visit func(kind GeositeEntryKind, value []byte)) bool
+
+// ExternalDomainMatcher builds a matcher for a geosite/ext expression (e.g.
+// "geosite:cn", "geosite:google@cn", "ext:LoyalsoldierSite.dat:gfw").
+// The returned function receives a normalized domain (ASCII-lowercased, no
+// trailing dot). Returning (nil, true) means the expression was handled and
+// skipped (e.g. missing tag); returning (nil, false) allows fallback expansion.
+type ExternalDomainMatcher func(expr string) (match func(normDomain string) bool, handled bool)
 
 // RuleMatcher is the interface for DNS query rule matchers.
 type RuleMatcher interface {
@@ -79,12 +87,13 @@ func asciiLower(s string) string {
 }
 
 // DomainRule matches DNS queries by domain name.
-// It supports exact match, suffix match (wildcard), and regex match.
+// It supports exact match, suffix match (wildcard), keyword match, and regex match.
 type DomainRule struct {
-	Domain   string
-	IsSuffix bool // true: match suffix like .example.com; false: exact match
-	IsRegex  bool // true: regex match
-	Re       *regexp.Regexp
+	Domain    string
+	IsSuffix  bool // true: match suffix like .example.com; false: exact match
+	IsKeyword bool // true: substring match
+	IsRegex   bool // true: regex match
+	Re        *regexp.Regexp
 }
 
 // Match checks if the query domain matches this domain rule.
@@ -93,6 +102,11 @@ func (r *DomainRule) Match(query *DnsQuery) bool {
 
 	if r.IsRegex {
 		return r.Re.MatchString(name)
+	}
+
+	if r.IsKeyword {
+		kw := asciiLower(strings.TrimSpace(r.Domain))
+		return kw != "" && strings.Contains(name, kw)
 	}
 
 	domain := normalizeDomainForMatch(r.Domain)
@@ -118,6 +132,9 @@ func (r *DomainRule) Type() string {
 	if r.IsRegex {
 		return "domain_regex"
 	}
+	if r.IsKeyword {
+		return "domain_keyword"
+	}
 	if r.IsSuffix {
 		return "domain_suffix"
 	}
@@ -129,16 +146,16 @@ func (r *DomainRule) Value() string {
 	return r.Domain
 }
 
-// DomainGroupMatcher compiles exact, suffix, subdomain-only, and regex patterns
-// from a single rule into pointer-free compact hash tables so geosite lists
-// with tens of thousands of domains match in O(labels) time with zero
-// allocations and O(1) GC mark overhead.
+// DomainGroupMatcher compiles exact, suffix, subdomain-only, keyword, regex,
+// and external (xray DomainReg) matchers from a single rule.
 type DomainGroupMatcher struct {
-	exact   compactDomainSet
-	suffix  compactDomainSet
-	subOnly compactDomainSet
-	regexes []*regexp.Regexp
-	count   int
+	exact    compactDomainSet
+	suffix   compactDomainSet
+	subOnly  compactDomainSet
+	keywords []string
+	regexes  []*regexp.Regexp
+	external []func(normDomain string) bool
+	count    int
 }
 
 func (m *DomainGroupMatcher) addExact(d string) {
@@ -203,11 +220,35 @@ func (m *DomainGroupMatcher) addSuffixBytes(b []byte) {
 	}
 }
 
+func (m *DomainGroupMatcher) addKeyword(kw string) {
+	norm := asciiLower(strings.TrimSpace(kw))
+	if norm == "" {
+		return
+	}
+	m.keywords = append(m.keywords, norm)
+	m.count++
+}
+
+func (m *DomainGroupMatcher) addKeywordBytes(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	m.addKeyword(string(b))
+}
+
 func (m *DomainGroupMatcher) addRegex(re *regexp.Regexp) {
 	if re == nil {
 		return
 	}
 	m.regexes = append(m.regexes, re)
+	m.count++
+}
+
+func (m *DomainGroupMatcher) addExternal(fn func(normDomain string) bool) {
+	if fn == nil {
+		return
+	}
+	m.external = append(m.external, fn)
 	m.count++
 }
 
@@ -249,8 +290,18 @@ func (m *DomainGroupMatcher) Match(query *DnsQuery) bool {
 			}
 		}
 	}
+	for _, kw := range m.keywords {
+		if strings.Contains(name, kw) {
+			return true
+		}
+	}
 	for _, re := range m.regexes {
 		if re.MatchString(name) {
+			return true
+		}
+	}
+	for _, fn := range m.external {
+		if fn(name) {
 			return true
 		}
 	}
@@ -264,6 +315,14 @@ func (m *DomainGroupMatcher) Type() string {
 func (m *DomainGroupMatcher) Value() string {
 	return fmt.Sprintf("%d domain patterns", m.count)
 }
+
+// neverMatchRule ensures a rule whose domain constraints all failed to resolve
+// (e.g. a missing geosite tag) fails closed instead of becoming a catch-all.
+type neverMatchRule struct{}
+
+func (neverMatchRule) Match(*DnsQuery) bool { return false }
+func (neverMatchRule) Type() string         { return "never" }
+func (neverMatchRule) Value() string        { return "unresolved" }
 
 // IPRule matches DNS queries by response IP CIDR range.
 // Note: This matcher is used for response IP-based filtering.
@@ -411,28 +470,118 @@ func BuildMatchers(rule *DnsRule, resolver GeositeResolver) ([]RuleMatcher, erro
 	return BuildMatchersWithStream(rule, resolver, nil)
 }
 
+func isExternalDomainExpr(d string) bool {
+	return strings.HasPrefix(d, "geosite:") ||
+		strings.HasPrefix(d, "ext:") ||
+		strings.HasPrefix(d, "ext-domain:") ||
+		strings.HasPrefix(d, "ext-site:")
+}
+
 // BuildMatchersWithStream behaves like BuildMatchers but prefers streamResolver
 // when non-nil so large geosite tags populate compactDomainSet directly without
 // allocating intermediate []string slices.
 func BuildMatchersWithStream(rule *DnsRule, resolver GeositeResolver, streamResolver GeositeStreamResolver) ([]RuleMatcher, error) {
+	return BuildMatchersWithResolvers(rule, resolver, streamResolver, nil)
+}
+
+// BuildMatchersWithResolvers constructs RuleMatchers from a DnsRule, preferring
+// externalMatcher for geosite:/ext: expressions (so core/main can share xray's
+// geodata.DomainReg matchers with zero duplicate residency) and falling back to
+// streamResolver / resolver when externalMatcher is nil or declines an expression.
+func BuildMatchersWithResolvers(rule *DnsRule, resolver GeositeResolver, streamResolver GeositeStreamResolver, externalMatcher ExternalDomainMatcher) ([]RuleMatcher, error) {
 	// Collect matchers by field group. Each group uses OR logic internally.
 	var domainGroup DomainGroupMatcher
 	var singleDomain *DomainRule
 	var ipMatchers []RuleMatcher
 	var qtypeMatchers []RuleMatcher
 	var clientIPMatchers []RuleMatcher
+	hasDomainConstraint := false
+
+	flushSingle := func() {
+		if singleDomain == nil {
+			return
+		}
+		switch {
+		case singleDomain.IsRegex:
+			domainGroup.addRegex(singleDomain.Re)
+		case singleDomain.IsKeyword:
+			domainGroup.addKeyword(singleDomain.Domain)
+		case singleDomain.IsSuffix:
+			domainGroup.addSuffix(singleDomain.Domain)
+		default:
+			domainGroup.addExact(singleDomain.Domain)
+		}
+		singleDomain = nil
+	}
+
+	addExact := func(d string) {
+		norm := normalizeDomainForMatch(d)
+		if norm == "" {
+			return
+		}
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: norm}
+			return
+		}
+		flushSingle()
+		domainGroup.addExact(norm)
+	}
+
+	addSuffix := func(d string) {
+		norm := normalizeDomainForMatch(d)
+		if norm == "" {
+			return
+		}
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: norm, IsSuffix: true}
+			return
+		}
+		flushSingle()
+		domainGroup.addSuffix(norm)
+	}
+
+	addKeyword := func(kw string) {
+		norm := asciiLower(strings.TrimSpace(kw))
+		if norm == "" {
+			return
+		}
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: norm, IsKeyword: true}
+			return
+		}
+		flushSingle()
+		domainGroup.addKeyword(norm)
+	}
+
+	addRegex := func(pattern string) error {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return fmt.Errorf("invalid domain regex %q: %w", pattern, err)
+		}
+		if domainGroup.count == 0 && singleDomain == nil {
+			singleDomain = &DomainRule{Domain: pattern, IsRegex: true, Re: re}
+			return nil
+		}
+		flushSingle()
+		domainGroup.addRegex(re)
+		return nil
+	}
 
 	addGeositeEntry := func(dom string) {
-		if strings.HasPrefix(dom, "regexp:") {
+		switch {
+		case strings.HasPrefix(dom, "regexp:"):
 			if re, err := regexp.Compile(strings.TrimPrefix(dom, "regexp:")); err == nil {
 				domainGroup.addRegex(re)
 			}
-			return
+		case strings.HasPrefix(dom, "keyword:"):
+			domainGroup.addKeyword(strings.TrimPrefix(dom, "keyword:"))
+		default:
+			domainGroup.addExact(dom)
 		}
-		domainGroup.addExact(dom)
 	}
 
 	expandGeositeTag := func(tag string) {
+		flushSingle()
 		if streamResolver != nil {
 			handled := streamResolver(tag, func(kind GeositeEntryKind, value []byte) {
 				switch kind {
@@ -440,6 +589,8 @@ func BuildMatchersWithStream(rule *DnsRule, resolver GeositeResolver, streamReso
 					domainGroup.addExactBytes(value)
 				case GeositeEntrySuffix:
 					domainGroup.addSuffixBytes(value)
+				case GeositeEntryKeyword:
+					domainGroup.addKeywordBytes(value)
 				case GeositeEntryRegex:
 					if re, err := regexp.Compile(string(value)); err == nil {
 						domainGroup.addRegex(re)
@@ -468,82 +619,80 @@ func BuildMatchersWithStream(rule *DnsRule, resolver GeositeResolver, streamReso
 		}
 	}
 
-	// ── Domain group (OR): exact + suffix + regex + geosite expansion ──
+	addExternalExpr := func(expr string) {
+		if externalMatcher != nil {
+			if fn, handled := externalMatcher(expr); handled {
+				if fn != nil {
+					flushSingle()
+					domainGroup.addExternal(fn)
+				}
+				return
+			}
+		}
+		if strings.HasPrefix(expr, "geosite:") {
+			expandGeositeTag(strings.TrimPrefix(expr, "geosite:"))
+		}
+	}
+
+	// ── Domain group (OR): exact + suffix + keyword + regex + geosite/ext ──
 	for _, d := range rule.Domain {
-		if strings.HasPrefix(d, "geosite:") {
-			expandGeositeTag(strings.TrimPrefix(d, "geosite:"))
+		d = strings.TrimSpace(d)
+		if d == "" {
 			continue
 		}
-		if domainGroup.count == 0 && singleDomain == nil {
-			singleDomain = &DomainRule{Domain: normalizeDomainForMatch(d), IsSuffix: false, IsRegex: false}
-		} else {
-			if singleDomain != nil {
-				domainGroup.addExact(singleDomain.Domain)
-				singleDomain = nil
+		hasDomainConstraint = true
+		switch {
+		case isExternalDomainExpr(d):
+			addExternalExpr(d)
+		case strings.HasPrefix(d, "domain:"):
+			addSuffix(strings.TrimPrefix(d, "domain:"))
+		case strings.HasPrefix(d, "full:"):
+			addExact(strings.TrimPrefix(d, "full:"))
+		case strings.HasPrefix(d, "keyword:"):
+			addKeyword(strings.TrimPrefix(d, "keyword:"))
+		case strings.HasPrefix(d, "regexp:"):
+			if err := addRegex(strings.TrimPrefix(d, "regexp:")); err != nil {
+				return nil, err
 			}
-			domainGroup.addExact(d)
+		default:
+			addExact(d)
 		}
 	}
 
 	for _, d := range rule.DomainSuffix {
-		if strings.HasPrefix(d, "geosite:") {
-			if singleDomain != nil {
-				if singleDomain.IsSuffix {
-					domainGroup.addSuffix(singleDomain.Domain)
-				} else {
-					domainGroup.addExact(singleDomain.Domain)
-				}
-				singleDomain = nil
-			}
-			expandGeositeTag(strings.TrimPrefix(d, "geosite:"))
+		d = strings.TrimSpace(d)
+		if d == "" {
 			continue
 		}
-		if domainGroup.count == 0 && singleDomain == nil {
-			singleDomain = &DomainRule{Domain: normalizeDomainForMatch(d), IsSuffix: true, IsRegex: false}
-		} else {
-			if singleDomain != nil {
-				if singleDomain.IsSuffix {
-					domainGroup.addSuffix(singleDomain.Domain)
-				} else {
-					domainGroup.addExact(singleDomain.Domain)
-				}
-				singleDomain = nil
-			}
-			domainGroup.addSuffix(d)
+		hasDomainConstraint = true
+		if isExternalDomainExpr(d) {
+			addExternalExpr(d)
+			continue
 		}
+		addSuffix(strings.TrimPrefix(d, "domain:"))
+	}
+
+	for _, d := range rule.DomainKeyword {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		hasDomainConstraint = true
+		addKeyword(strings.TrimPrefix(d, "keyword:"))
 	}
 
 	for _, d := range rule.DomainRegex {
-		re, err := regexp.Compile(d)
-		if err != nil {
-			return nil, fmt.Errorf("invalid domain regex %q: %w", d, err)
+		if d == "" {
+			continue
 		}
-		if domainGroup.count == 0 && singleDomain == nil {
-			singleDomain = &DomainRule{Domain: d, IsRegex: true, Re: re}
-		} else {
-			if singleDomain != nil {
-				if singleDomain.IsRegex {
-					domainGroup.addRegex(singleDomain.Re)
-				} else if singleDomain.IsSuffix {
-					domainGroup.addSuffix(singleDomain.Domain)
-				} else {
-					domainGroup.addExact(singleDomain.Domain)
-				}
-				singleDomain = nil
-			}
-			domainGroup.addRegex(re)
+		hasDomainConstraint = true
+		if err := addRegex(strings.TrimPrefix(d, "regexp:")); err != nil {
+			return nil, err
 		}
 	}
 
 	if singleDomain != nil && domainGroup.count > 0 {
-		if singleDomain.IsRegex {
-			domainGroup.addRegex(singleDomain.Re)
-		} else if singleDomain.IsSuffix {
-			domainGroup.addSuffix(singleDomain.Domain)
-		} else {
-			domainGroup.addExact(singleDomain.Domain)
-		}
-		singleDomain = nil
+		flushSingle()
 	}
 
 	// ── IP group (OR) ──
@@ -578,6 +727,10 @@ func BuildMatchersWithStream(rule *DnsRule, resolver GeositeResolver, streamReso
 		domainGroup.seal()
 		groupCopy := domainGroup
 		matchers = append(matchers, &groupCopy)
+	} else if hasDomainConstraint {
+		// All specified domain patterns failed to resolve (e.g. missing geosite
+		// tag): fail closed rather than turning a scoped rule into a catch-all.
+		matchers = append(matchers, neverMatchRule{})
 	}
 	if len(ipMatchers) > 0 {
 		if len(ipMatchers) == 1 {

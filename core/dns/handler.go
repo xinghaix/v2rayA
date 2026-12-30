@@ -50,7 +50,7 @@ func cloneOwnedDnsResponse(response *DnsResponse) *DnsResponse {
 
 func buildSingleflightKey(key CacheKey) string {
 	var b strings.Builder
-	b.Grow(len(key.UpstreamAddr) + len(key.ProxyTag) + len(key.Name) + 12)
+	b.Grow(len(key.UpstreamAddr) + len(key.ProxyTag) + len(key.Name) + len(key.ECSSubnet) + 13)
 	b.WriteString(key.UpstreamAddr)
 	b.WriteByte('|')
 	b.WriteString(key.ProxyTag)
@@ -58,6 +58,10 @@ func buildSingleflightKey(key CacheKey) string {
 	b.WriteString(key.Name)
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatUint(uint64(key.QType), 10))
+	if key.ECSSubnet != "" {
+		b.WriteByte('|')
+		b.WriteString(key.ECSSubnet)
+	}
 	return b.String()
 }
 
@@ -184,6 +188,15 @@ func buildGroupCacheKey(query *DnsQuery, upstreams []*UpstreamInstance, policy s
 	if primary != nil && primary.ProxyTag != "" {
 		proxyTag = primary.ProxyTag
 	}
+	ecsSubnet := ""
+	if shouldAttachECS(query.ClientIP) {
+		for _, u := range upstreams {
+			if shouldSendUpstreamECS(u, query.ClientIP) {
+				ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+				break
+			}
+		}
+	}
 	var b strings.Builder
 	b.WriteString(policy)
 	b.WriteByte(':')
@@ -204,6 +217,7 @@ func buildGroupCacheKey(query *DnsQuery, upstreams []*UpstreamInstance, policy s
 		ProxyTag:     proxyTag,
 		Name:         asciiLower(query.Name),
 		QType:        query.QType,
+		ECSSubnet:    ecsSubnet,
 	}
 }
 
@@ -543,11 +557,16 @@ func buildCacheKey(query *DnsQuery, upstream *UpstreamInstance) CacheKey {
 	if upstream != nil {
 		upstreamAddr = upstream.Addr
 	}
+	ecsSubnet := ""
+	if shouldSendUpstreamECS(upstream, query.ClientIP) {
+		ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+	}
 	return CacheKey{
 		UpstreamAddr: upstreamAddr,
 		ProxyTag:     proxyTag,
 		Name:         asciiLower(query.Name),
 		QType:        query.QType,
+		ECSSubnet:    ecsSubnet,
 	}
 }
 
@@ -620,7 +639,7 @@ func (h *DnsHandler) HandleQuery(ctx context.Context, query *DnsQuery) (*DnsResp
 		return h.handleReject(query, module, result)
 
 	case "bypass":
-		return h.handleBypass(query, module, result, upstreamMgr)
+		return h.handleBypass(ctx, query, module, result, upstreamMgr)
 
 	default: // "route"
 		return h.handleRoute(ctx, query, module, result, upstreamMgr)
@@ -632,20 +651,38 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 	result *RouteResult, upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
 	var upstreamBuf [8]*UpstreamInstance
-	upstreams := resolveRouteUpstreams(result, module, upstreamMgr, &upstreamBuf)
-	if len(upstreams) == 0 || upstreamMgr == nil {
-		log.Printf("[dns] no upstream available for %s %s, returning stub", QTypeToString(query.QType), query.Name)
-		return h.buildStubResponse(query), nil
+	var upstreams []*UpstreamInstance
+	var policy string
+	var cacheKey CacheKey
+	if result.boundMgr == upstreamMgr && len(result.boundUpstreams) > 0 {
+		upstreams = result.boundUpstreams
+		policy = result.boundPolicy
+		ecsSubnet := ""
+		if result.hasDirectBound && shouldAttachECS(query.ClientIP) {
+			ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+		}
+		cacheKey = CacheKey{
+			UpstreamAddr: result.groupCacheAddr,
+			ProxyTag:     result.groupProxyTag,
+			Name:         asciiLower(query.Name),
+			QType:        query.QType,
+			ECSSubnet:    ecsSubnet,
+		}
+	} else {
+		upstreams = resolveRouteUpstreams(result, module, upstreamMgr, &upstreamBuf)
+		if len(upstreams) == 0 || upstreamMgr == nil {
+			log.Printf("[dns] no upstream available for %s %s, returning stub", QTypeToString(query.QType), query.Name)
+			return h.buildStubResponse(query), nil
+		}
+		policy = normalizeRoutePolicy(result.Policy, len(upstreams))
+		cacheKey = buildGroupCacheKey(query, upstreams, policy)
 	}
 
 	primary := upstreams[0]
-	policy := normalizeRoutePolicy(result.Policy, len(upstreams))
 	upstreamID := result.UpstreamID
 	if upstreamID == "" {
 		upstreamID = primary.ID
 	}
-
-	cacheKey := buildGroupCacheKey(query, upstreams, policy)
 
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, upstreamID)
@@ -724,7 +761,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 		}
 	}
 
-	canCoalesce := !query.IsBootstrap && !shouldAttachECS(query.ClientIP)
+	canCoalesce := !query.IsBootstrap
 	var (
 		resp       *DnsResponse
 		rtt        time.Duration
@@ -766,7 +803,17 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			skipped = out.skipped
 		}
 	} else {
-		resp, rtt, servedUpID, skipped, err = h.exchangeUpstreams(ctx, upstreams, policy, query, upstreamMgr, module.metrics)
+		exchCtx := ctx
+		var cancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			timeout := h.timeout
+			if timeout <= 0 {
+				timeout = 5 * time.Second
+			}
+			exchCtx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		resp, rtt, servedUpID, skipped, err = h.exchangeUpstreams(exchCtx, upstreams, policy, query, upstreamMgr, module.metrics)
 		if err == nil && resp != nil && cache != nil && !query.IsBootstrap {
 			cache.Set(cacheKey, resp, resp.TTL)
 		}
@@ -915,7 +962,7 @@ func (h *DnsHandler) handleReject(query *DnsQuery, module *DnsModule, result *Ro
 }
 
 // handleBypass handles bypass queries — sends directly without proxy routing.
-func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *RouteResult,
+func (h *DnsHandler) handleBypass(ctx context.Context, query *DnsQuery, module *DnsModule, result *RouteResult,
 	upstreamMgr *UpstreamManager) (*DnsResponse, error) {
 
 	if dnsDebugEnabled {
@@ -955,8 +1002,22 @@ func (h *DnsHandler) handleBypass(query *DnsQuery, module *DnsModule, result *Ro
 		}
 	}
 
+	bypassCtx := ctx
+	if bypassCtx == nil {
+		bypassCtx = context.Background()
+	}
+	if _, hasDeadline := bypassCtx.Deadline(); !hasDeadline {
+		timeout := h.timeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		var cancel context.CancelFunc
+		bypassCtx, cancel = context.WithTimeout(bypassCtx, timeout)
+		defer cancel()
+	}
+
 	start := time.Now()
-	resp, err := upstreamMgr.Exchange(upstream, query)
+	resp, err := upstreamMgr.ExchangeContext(bypassCtx, upstream, query, 2)
 	rtt := time.Since(start)
 
 	if err != nil {

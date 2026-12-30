@@ -186,8 +186,13 @@ jobs:
           REPO: ${{ github.repository }}
           LOWERCASE_OWNER: ${{ github.repository_owner }}
         run: |
-          NOTES_FILE=".github/release-notes/${TAG}.md"
-          if [ ! -s "$NOTES_FILE" ]; then
+          EXISTING_BODY=""
+          RELEASE_EXISTS=0
+          if EXISTING_BODY="$(gh release view "$TAG" --json body --jq '.body' 2>/dev/null)"; then
+            RELEASE_EXISTS=1
+          fi
+          TRIMMED_BODY="$(printf '%s' "$EXISTING_BODY" | tr -d '[:space:]')"
+          if [ "$RELEASE_EXISTS" -eq 0 ] || [ -z "$TRIMMED_BODY" ]; then
             NOTES_FILE="$(mktemp)"
             PREV_TAG="$(git tag --list 'v*.*.*-*' --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
             if [ -n "$PREV_TAG" ]; then
@@ -231,11 +236,11 @@ jobs:
               echo ""
               echo "$COMPARE_LINE"
             } > "$NOTES_FILE"
-          fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
-          else
-            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
+            if [ "$RELEASE_EXISTS" -eq 0 ]; then
+              gh release create "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
+            else
+              gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES_FILE"
+            fi
           fi
           gh release upload "$TAG" release/* --clobber
       - name: Set up QEMU

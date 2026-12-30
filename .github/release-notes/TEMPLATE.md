@@ -1,9 +1,9 @@
 <!--
-Standard bilingual GitHub Release notes template for xinghaix/v2rayA.
+Standard bilingual GitHub Release notes format template for xinghaix/v2rayA.
 Rules:
-1. Keep English and Chinese combined in one release body, strictly English first, then Chinese.
-2. Save per-release notes as `.github/release-notes/<tag>.md` (e.g. `.github/release-notes/v2.5.18-20.md`) before pushing the tag.
-3. `.github/workflows/release_ghcr.yml` publishes `.github/release-notes/<tag>.md` automatically as the GitHub Release body (or falls back to a bilingual auto-generated template if the file is absent).
+1. Keep English and Chinese combined in one GitHub Release body, strictly English first, then Chinese, ending with the Full Changelog compare link.
+2. Do NOT commit per-release notes files (e.g. `.github/release-notes/<tag>.md`) into the repository. This file only pins the format; write the actual release notes directly into the GitHub Release body (via `gh release create` / `gh release edit` or the GitHub Releases UI).
+3. `.github/workflows/release_ghcr.yml` preserves any existing non-empty GitHub Release body untouched and only generates a bilingual EN-then-ZH fallback when the release does not yet exist or its body is empty.
 -->
 
 ## English

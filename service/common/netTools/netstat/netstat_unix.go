@@ -195,16 +195,15 @@ loop1:
 }
 
 func getProcName(s string) string {
-	i := strings.Index(s, "(")
-	if i < 0 {
+	_, after, ok := strings.Cut(s, "(")
+	if !ok {
 		return ""
 	}
-	s = s[i+1:]
-	j := strings.LastIndex(s, ")")
-	if j < 0 {
+	name, _, ok := strings.CutLast(after, ")")
+	if !ok {
 		return ""
 	}
-	return s[:j]
+	return name
 }
 
 func getProcessInfo(pid string) (pn string, ppid string) {

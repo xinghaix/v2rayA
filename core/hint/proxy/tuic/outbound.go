@@ -214,13 +214,10 @@ func xrayDestination(network, addr string) (xray_net.Destination, error) {
 // splitHostPort splits a host:port string, returning host and port separately.
 // It handles IPv6 addresses in brackets.
 func splitHostPort(addr string) (host, port string, err error) {
-	// Try standard net.SplitHostPort first.
-	i := strings.LastIndex(addr, ":")
-	if i < 0 {
+	host, port, ok := strings.CutLast(addr, ":")
+	if !ok {
 		return addr, "", nil
 	}
-	host = addr[:i]
-	port = addr[i+1:]
 	// Strip brackets from IPv6.
 	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
 		host = host[1 : len(host)-1]

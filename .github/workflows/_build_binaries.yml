@@ -63,7 +63,7 @@ jobs:
             core/go.sum
             service/go.mod
             service/go.sum
-          go-version: "1.27"
+          go-version: "1.28.0-rc.1"
       # Zig supplies a C compiler for the cgo legs, so no distro cross-gcc is
       # needed; the version pinned in the action is one that targets loongarch64.
       - name: Install Zig

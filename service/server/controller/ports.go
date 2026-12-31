@@ -14,8 +14,11 @@ import (
 )
 
 func getHostnameFromHost(host string) string {
-	i := strings.LastIndex(host, ":")
-	if _, err := strconv.Atoi(host[i+1:]); err != nil {
+	_, port, ok := strings.CutLast(host, ":")
+	if !ok {
+		return host
+	}
+	if _, err := strconv.Atoi(port); err != nil {
 		return host
 	}
 	h, _, err := net.SplitHostPort(host)

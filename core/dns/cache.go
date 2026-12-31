@@ -90,10 +90,10 @@ type DnsCache struct {
 	maxSize         int
 	frontWindow     uint64 // 前窗口内热点读在 RLock 下免写锁提升；maxSize < 16 时为 0 保持严格 LRU
 	writeSeq        atomic.Uint64
-	statHits        atomic.Int64
-	statMisses      atomic.Int64
-	statEvictions   atomic.Int64
-	statPrefetchCnt atomic.Int64
+	statHits        sync.Counter[int64]
+	statMisses      sync.Counter[int64]
+	statEvictions   sync.Counter[int64]
+	statPrefetchCnt sync.Counter[int64]
 }
 
 // CacheStats 缓存统计
@@ -845,14 +845,14 @@ func (c *DnsCache) Stats() CacheStats {
 	size := c.lruList.Len()
 	c.mu.RUnlock()
 
-	hits := c.statHits.Load()
-	misses := c.statMisses.Load()
+	hits := c.statHits.Value()
+	misses := c.statMisses.Value()
 	s := CacheStats{
 		Size:        size,
 		Hits:        hits,
 		Misses:      misses,
-		Evictions:   c.statEvictions.Load(),
-		PrefetchCnt: c.statPrefetchCnt.Load(),
+		Evictions:   c.statEvictions.Value(),
+		PrefetchCnt: c.statPrefetchCnt.Value(),
 	}
 	total := hits + misses
 	if total > 0 {

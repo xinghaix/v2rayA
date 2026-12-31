@@ -205,9 +205,9 @@ func ValidateProxyMode(mode ProxyMode, allowEmpty bool) error {
 // The DNS REDIRECT and TPROXY rules and the module's listeners all take it
 // from here.
 func (s *Setting) DnsModulePort() string {
-	if i := strings.LastIndexByte(s.DnsListenAddr, ':'); i >= 0 && i+1 < len(s.DnsListenAddr) {
-		if _, err := strconv.Atoi(s.DnsListenAddr[i+1:]); err == nil {
-			return s.DnsListenAddr[i+1:]
+	if _, port, ok := strings.CutLast(s.DnsListenAddr, ":"); ok && port != "" {
+		if _, err := strconv.Atoi(port); err == nil {
+			return port
 		}
 	}
 	return "52353"

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -395,9 +397,24 @@ func Run() error {
 
 func newHTTPServer(handler http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
+		Handler:                      handler,
+		ReadHeaderTimeout:            10 * time.Second,
+		IdleTimeout:                  120 * time.Second,
+		MaxHeaderValueCount:          256,
+		DisableImplicitMultipartForm: true,
+		QueryLimits: url.QueryLimits{
+			MaxValueCount: 1000,
+		},
+		PostFormLimits: http.PostFormLimits{
+			MaxMemory:     16 << 20,
+			MaxValueCount: 1000,
+		},
+		MultipartFormLimits: multipart.FormLimits{
+			MaxMemory:           16 << 20,
+			MaxFileDisk:         32 << 20,
+			MaxPartCount:        64,
+			MaxHeaderValueCount: 256,
+		},
 	}
 }
 

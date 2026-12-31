@@ -1,6 +1,6 @@
 module github.com/v2rayA/v2rayA
 
-go 1.26
+go 1.28rc1
 
 require (
 	github.com/adrg/xdg v0.4.0

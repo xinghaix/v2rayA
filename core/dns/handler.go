@@ -712,7 +712,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 				dnsLogf("[dns] cache-hit: %s %s", QTypeToString(query.QType), query.Name)
 			}
 
-			module.statCacheHits.Add(1)
+			module.getStatCounters().cacheHits.Add(1)
 
 			if module.metrics != nil {
 				module.metrics.RecordCacheHit()
@@ -754,7 +754,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			dnsLogf("[dns] cache-miss: %s %s", QTypeToString(query.QType), query.Name)
 		}
 
-		module.statCacheMisses.Add(1)
+		module.getStatCounters().cacheMisses.Add(1)
 
 		if module.metrics != nil {
 			module.metrics.RecordCacheMiss()
@@ -936,7 +936,7 @@ func (h *DnsHandler) handleReject(query *DnsQuery, module *DnsModule, result *Ro
 		dnsLogf("[dns] reject: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
 	}
 
-	module.statRejectedQueries.Add(1)
+	module.getStatCounters().rejectedQueries.Add(1)
 
 	if module.metrics != nil {
 		module.metrics.RecordQuery(query, "")
@@ -969,7 +969,7 @@ func (h *DnsHandler) handleBypass(ctx context.Context, query *DnsQuery, module *
 		dnsLogf("[dns] bypass: %s %s (rule=%s)", QTypeToString(query.QType), query.Name, result.RuleID)
 	}
 
-	module.statBypassedQueries.Add(1)
+	module.getStatCounters().bypassedQueries.Add(1)
 
 	var upstream *UpstreamInstance
 	if upstreamMgr != nil {

@@ -44,6 +44,13 @@ type queryObserverBox struct {
 	obs QueryObserver
 }
 
+type moduleStatCounters struct {
+	rejectedQueries sync.Counter[int64]
+	bypassedQueries sync.Counter[int64]
+	cacheHits       sync.Counter[int64]
+	cacheMisses     sync.Counter[int64]
+}
+
 // DnsModule is the top-level lifecycle manager for the DNS module.
 // It coordinates the listener, router, upstream manager, cache, and statistics.
 type DnsModule struct {
@@ -54,11 +61,8 @@ type DnsModule struct {
 	upstreamMgr           *UpstreamManager
 	cache                 *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
 	stats                 DnsStats
-	statTotalQueries      atomic.Int64
-	statRejectedQueries   atomic.Int64
-	statBypassedQueries   atomic.Int64
-	statCacheHits         atomic.Int64
-	statCacheMisses       atomic.Int64
+	statTotalQueries      atomic.Int64 // read on every upstream response for AvgRTT weight
+	statCounters          atomic.Pointer[moduleStatCounters]
 	metrics               *DnsMetrics     // 指标收集器（新增）
 	diagnostics           *Diagnostics    // 诊断模块（新增）
 	dispatcher            RouteDispatcher // xray-core 内部路由调度器（Start 前设置）
@@ -73,6 +77,17 @@ type DnsModule struct {
 	healthy               bool
 }
 
+func (m *DnsModule) getStatCounters() *moduleStatCounters {
+	if c := m.statCounters.Load(); c != nil {
+		return c
+	}
+	fresh := &moduleStatCounters{}
+	if m.statCounters.CompareAndSwap(nil, fresh) {
+		return fresh
+	}
+	return m.statCounters.Load()
+}
+
 // NewDnsModule creates a new DnsModule with the given configuration.
 func NewDnsModule(config *DnsModuleConfig) *DnsModule {
 	if config == nil {
@@ -82,7 +97,7 @@ func NewDnsModule(config *DnsModuleConfig) *DnsModule {
 	// module opens, including one a caller creates before Start, must leave
 	// through the physical interface once a TUN holds the default route.
 	SetEgressInterface(config.EgressInterface)
-	return &DnsModule{
+	m := &DnsModule{
 		config: config,
 		stats: DnsStats{
 			RoutedQueries: make(map[string]int64),
@@ -91,6 +106,8 @@ func NewDnsModule(config *DnsModuleConfig) *DnsModule {
 		metrics:     NewDnsMetrics(),
 		diagnostics: nil, // 在 Start 中创建，因为需要引用 module 自身
 	}
+	m.statCounters.Store(&moduleStatCounters{})
+	return m
 }
 
 func upstreamHostname(u UpstreamConfig) string {
@@ -181,10 +198,7 @@ func (m *DnsModule) Start() error {
 
 	// Initialize statistics.
 	m.statTotalQueries.Store(0)
-	m.statRejectedQueries.Store(0)
-	m.statBypassedQueries.Store(0)
-	m.statCacheHits.Store(0)
-	m.statCacheMisses.Store(0)
+	m.statCounters.Store(&moduleStatCounters{})
 	m.stats = DnsStats{
 		RoutedQueries: make(map[string]int64),
 		StartedAt:     time.Now(),
@@ -698,11 +712,12 @@ func (m *DnsModule) Stats() map[string]interface{} {
 	defer m.mu.RUnlock()
 
 	// Collect DnsStats (backward compatibility).
+	counters := m.getStatCounters()
 	totalQueries := m.statTotalQueries.Load()
-	rejected := m.statRejectedQueries.Load()
-	bypassed := m.statBypassedQueries.Load()
-	cacheHits := m.statCacheHits.Load()
-	cacheMisses := m.statCacheMisses.Load()
+	rejected := counters.rejectedQueries.Value()
+	bypassed := counters.bypassedQueries.Value()
+	cacheHits := counters.cacheHits.Value()
+	cacheMisses := counters.cacheMisses.Value()
 
 	m.stats.mu.Lock()
 	avgRTT := m.stats.AvgRTT

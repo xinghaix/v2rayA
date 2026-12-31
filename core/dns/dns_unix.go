@@ -4,18 +4,27 @@ package dns
 
 import (
 	"bufio"
+	"io"
 	"net/netip"
 	"os"
 	"strings"
 )
 
-func GetSystemDNS() (servers []netip.AddrPort) {
+func GetSystemDNS() []netip.AddrPort {
 	f, err := os.Open("/etc/resolv.conf")
 	if err != nil {
 		return defaultDNS
 	}
 	defer f.Close()
-	scanner := bufio.NewScanner(f)
+	servers, err := parseSystemDNS(f)
+	if err != nil && len(servers) == 0 {
+		return defaultDNS
+	}
+	return servers
+}
+
+func parseSystemDNS(r io.Reader) (servers []netip.AddrPort, err error) {
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := scanner.Text()
 		f := getFields(line)
@@ -25,13 +34,13 @@ func GetSystemDNS() (servers []netip.AddrPort) {
 		switch f[0] {
 		case "nameserver":
 			if len(f) > 1 {
-				if addr, err := netip.ParseAddr(f[1]); err == nil {
+				if addr, parseErr := netip.ParseAddr(f[1]); parseErr == nil {
 					servers = append(servers, netip.AddrPortFrom(addr, 53))
 				}
 			}
 		}
 	}
-	return
+	return servers, scanner.Err()
 }
 
 func countAnyByte(s string, t string) int {

@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MPL-2.0
 module github.com/v2rayA/v2raya-core
 
-go 1.27
+go 1.28rc1
 
 require (
 	anytls v0.0.12

@@ -9,6 +9,7 @@ go 1.28rc1
 
 require (
 	anytls v0.0.12
+	github.com/apernet/quic-go v0.61.1-0.20260806010916-184d081eef3e
 	github.com/daeuniverse/outbound v0.0.0-20250722064253-00c4fbb38759
 	github.com/metacubex/mipstack v0.0.0-20261015155213-7a8d2e89418a
 	github.com/miekg/dns v1.1.73
@@ -17,6 +18,7 @@ require (
 	// Pseudo-version for Xray-core v26.7.28 (commit 5ca6f4b7). v26 tags are not
 	// resolvable via go mod because Xray's module path lacks the /v26 suffix.
 	github.com/xtls/xray-core v1.260327.1-0.20261031132019-a4a3dff5b20c
+	golang.org/x/sync v0.24.0
 	golang.org/x/sys v0.49.0
 	golang.zx2c4.com/wireguard v0.0.0-20250521234502-f333402bd9cb
 	golang.zx2c4.com/wireguard/windows v1.1.1
@@ -25,8 +27,7 @@ require (
 )
 
 require (
-	github.com/andybalholm/brotli v1.2.3 // indirect
-	github.com/apernet/quic-go v0.61.1-0.20260806010916-184d081eef3e // indirect
+	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/awnumar/fastrand v0.0.0-20210315215012-30ee0990fa2d // indirect
 	github.com/awnumar/memcall v0.0.0-20190816154910-db5ea08008a3 // indirect
 	github.com/awnumar/memguard v0.19.1 // indirect
@@ -76,7 +77,6 @@ require (
 	golang.org/x/exp v0.0.0-20250207012021-f9890c6ad9f3 // indirect
 	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/net v0.61.0 // indirect
-	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/tools v0.51.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

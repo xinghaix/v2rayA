@@ -117,7 +117,11 @@ client.interceptors.request.use((config) => {
   if (token !== null && url.startsWith(apiRoot())) {
     config.headers = config.headers ?? {};
     config.headers.Authorization = token;
-    config.headers["X-V2raya-Request-Id"] = nanoid();
+    const method = (config.method ?? "get").toLowerCase();
+    // Only state-changing requests need an idempotency request id.
+    if (method !== "get" && method !== "head") {
+      config.headers["X-V2raya-Request-Id"] = nanoid();
+    }
   }
   // Every request gets the session's controller, so a reset aborts it; a
   // caller's own signal (the connect watcher) is joined to it.
@@ -203,20 +207,21 @@ export const requestActivity = readonly(activity);
 const busyRetries = [400, 800, 1600];
 
 export async function call<T>(
-  config: AxiosRequestConfig & { url: string },
+  config: AxiosRequestConfig & { url: string; silent?: boolean },
 ): Promise<T> {
+  const { silent, ...axiosConfig } = config;
   const url =
-    config.url.startsWith("http") || config.url.startsWith("/")
-      ? config.url
-      : `${apiRoot()}/${config.url}`;
-  const isRead = (config.method ?? "get").toLowerCase() === "get";
+    axiosConfig.url.startsWith("http") || axiosConfig.url.startsWith("/")
+      ? axiosConfig.url
+      : `${apiRoot()}/${axiosConfig.url}`;
+  const isRead = (axiosConfig.method ?? "get").toLowerCase() === "get";
   for (let attempt = 0; ; attempt++) {
-    activity.inFlight++;
+    if (!silent) activity.inFlight++;
     let res;
     try {
-      res = await client.request<ApiEnvelope<T>>({ ...config, url });
+      res = await client.request<ApiEnvelope<T>>({ ...axiosConfig, url });
     } finally {
-      activity.inFlight--;
+      if (!silent) activity.inFlight--;
     }
     const body = res.data;
     if (body?.code === "SUCCESS") return body.data;

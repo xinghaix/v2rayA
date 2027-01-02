@@ -2,7 +2,7 @@
 // The theme, language and account menus of the shell: icon buttons in
 // the top app bar (medium and compact windows), list items at the bottom
 // of the navigation drawer (expanded windows).
-import { computed, defineAsyncComponent } from "vue";
+import { computed, defineAsyncComponent, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   mdiAccountCircleOutline,
@@ -16,8 +16,8 @@ import { ensureLocaleLoaded } from "@/plugins/i18n";
 import { resetSession } from "@/session";
 import { useAppStore } from "@/stores/app";
 import { languages } from "./languages";
-import ThemePanel from "./ThemePanel.vue";
 
+const ThemePanel = defineAsyncComponent(() => import("./ThemePanel.vue"));
 const ChangePasswordDialog = defineAsyncComponent(
   () => import("@/dialogs/ChangePassword.vue"),
 );
@@ -27,6 +27,11 @@ const emit = defineEmits<{ action: [] }>();
 const { t, locale } = useI18n();
 const store = useAppStore();
 const { open } = useDialog();
+const themeOpen = ref(false);
+const themeEverOpened = ref(false);
+watch(themeOpen, (opened) => {
+  if (opened) themeEverOpened.value = true;
+});
 
 const currentLang = computed(
   () => languages.find((l) => l.flag === locale.value)?.label ?? locale.value,
@@ -47,7 +52,7 @@ function logout() {
 </script>
 
 <template>
-  <v-menu :close-on-content-click="false">
+  <v-menu v-model="themeOpen" :close-on-content-click="false">
     <template #activator="{ props: menu }">
       <v-btn
         v-if="variant === 'icons'"
@@ -66,7 +71,7 @@ function logout() {
       />
     </template>
     <v-card class="theme-panel">
-      <ThemePanel />
+      <ThemePanel v-if="themeEverOpened" />
     </v-card>
   </v-menu>
 

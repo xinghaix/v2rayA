@@ -140,6 +140,15 @@ func LookupAutoCertPinFromMap(obj serverObj.ServerObj, setting *Setting, sub *Su
 	if !ok {
 		return ""
 	}
+	return LookupAutoCertPinWithTarget(target, true, pins)
+}
+
+// LookupAutoCertPinWithTarget resolves a cached pin from pins when the caller
+// already evaluated EffectiveAutoPinCert and serverObj.ShouldAutoPin.
+func LookupAutoCertPinWithTarget(target serverObj.CertPinTarget, autoPinEnabled bool, pins map[string]CertPinRecord) string {
+	if !autoPinEnabled || len(pins) == 0 {
+		return ""
+	}
 	rec, found := pins[target.Key()]
 	if !found || rec.Status != CertPinStatusPinned {
 		return ""

@@ -5,6 +5,8 @@ import { createMessageSocket, WS_CLOSE_SESSION_REVOKED } from "./useWebSocket";
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
   url: string;
+  readyState = 0;
+  sent: string[] = [];
   onopen: ((ev: Event) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onclose: ((ev: CloseEvent) => void) | null = null;
@@ -15,15 +17,22 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this);
   }
 
+  send(data: string) {
+    this.sent.push(data);
+  }
+
   close() {
+    this.readyState = 3;
     this.closed = true;
   }
 
   emitOpen() {
+    this.readyState = 1;
     this.onopen?.(new Event("open"));
   }
 
   emitClose(code: number) {
+    this.readyState = 3;
     this.onclose?.({ code } as CloseEvent);
   }
 }
@@ -97,5 +106,47 @@ test("triggers onDisconnectCheck on failed handshake and abnormal 1006 close", (
   FakeWebSocket.instances[2].emitClose(1000);
   expect(onDisconnectCheck).toHaveBeenCalledTimes(2);
 
+  socket.stop();
+});
+
+test("sends subscribe topics on open, deduplicates identical lists, and re-sends on reconnect", () => {
+  const socket = createMessageSocket({
+    onMessage: vi.fn(),
+    onOpen: vi.fn(),
+  });
+  socket.setTopics?.(["running_state", "catalog_changed", "traffic"]);
+  socket.start();
+  expect(FakeWebSocket.instances[0].sent).toEqual([]);
+
+  FakeWebSocket.instances[0].emitOpen();
+  expect(FakeWebSocket.instances[0].sent).toEqual([
+    JSON.stringify({
+      type: "subscribe",
+      topics: ["running_state", "catalog_changed", "traffic"],
+    }),
+  ]);
+
+  // Identical topic list is not resent.
+  socket.setTopics?.(["running_state", "catalog_changed", "traffic"]);
+  expect(FakeWebSocket.instances[0].sent).toHaveLength(1);
+
+  // Switching view/visibility sends the updated list immediately.
+  socket.setTopics?.(["running_state", "catalog_changed"]);
+  expect(FakeWebSocket.instances[0].sent).toHaveLength(2);
+  expect(JSON.parse(FakeWebSocket.instances[0].sent[1])).toEqual({
+    type: "subscribe",
+    topics: ["running_state", "catalog_changed"],
+  });
+
+  // After reconnect, the latest topic selection is re-sent automatically.
+  FakeWebSocket.instances[0].emitClose(1000);
+  vi.advanceTimersByTime(1000);
+  FakeWebSocket.instances[1].emitOpen();
+  expect(FakeWebSocket.instances[1].sent).toEqual([
+    JSON.stringify({
+      type: "subscribe",
+      topics: ["running_state", "catalog_changed"],
+    }),
+  ]);
   socket.stop();
 });

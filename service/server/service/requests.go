@@ -245,8 +245,12 @@ func EnrichRequestRecord(raw v2ray.RequestRecord, meta *v2ray.ReqMeta) EnrichedR
 	}
 
 	// Build enriched chain hops with human labels.
-	seenTags := make(map[string]struct{}, len(raw.Chain)+2)
-	hops := make([]EnrichedChainHop, 0, len(raw.Chain)+2)
+	needStaticDeps := meta != nil && hasOB && len(obMeta.StaticDeps) > 0
+	var seenTags map[string]struct{}
+	if needStaticDeps {
+		seenTags = make(map[string]struct{}, len(raw.Chain)+2)
+	}
+	hops := make([]EnrichedChainHop, 0, len(raw.Chain))
 	for _, h := range raw.Chain {
 		label := h.Tag
 		proto := h.Proto
@@ -260,7 +264,9 @@ func EnrichRequestRecord(raw v2ray.RequestRecord, meta *v2ray.ReqMeta) EnrichedR
 				}
 			}
 		}
-		seenTags[h.Tag] = struct{}{}
+		if seenTags != nil {
+			seenTags[h.Tag] = struct{}{}
+		}
 		hops = append(hops, EnrichedChainHop{
 			Tag:   h.Tag,
 			Label: cleanWrappedTag(label),
@@ -270,7 +276,7 @@ func EnrichRequestRecord(raw v2ray.RequestRecord, meta *v2ray.ReqMeta) EnrichedR
 	}
 
 	// Complete static proxySettings chains when mux/pooling bypassed runtime re-entry.
-	if meta != nil && hasOB && len(obMeta.StaticDeps) > 0 {
+	if needStaticDeps {
 		inferred := collectStaticDeps(meta, raw.OutboundTag, seenTags)
 		if len(inferred) > 0 {
 			hops = append(inferred, hops...)

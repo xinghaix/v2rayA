@@ -242,6 +242,7 @@ func NewProcess(tmpl *Template,
 		}
 	}
 	log.Trace("Cost of waiting for v2ray-core: %v", time.Since(startTime).String())
+	tmpl.TrimAfterSerialize()
 	return process, nil
 }
 
@@ -254,6 +255,19 @@ const (
 	coreLogInfo coreLogSeverity = iota
 	coreLogWarn
 	coreLogError
+)
+
+var (
+	prefixErrBracket   = []byte("[Error] ")
+	prefixFailedTo     = []byte("Failed to ")
+	prefixPanic        = []byte("panic:")
+	prefixDnsErr       = []byte("[dns] error:")
+	prefixDnsErrWrite  = []byte("[dns] error writing response")
+	prefixDnsLoop      = []byte("[dns] loop detected:")
+	prefixDnsPrefetch  = []byte("[dns] prefetch error")
+	prefixDnsModWarn   = []byte("[dns module] warning:")
+	bytesSkippedOut    = []byte(coreSkippedOutboundPrefix)
+	bytesIsolatedOut   = []byte(coreIsolatedOutboundPrefix)
 )
 
 // classifyCoreLogLevel maps v2raya_core stdout/stderr lines to v2rayA log
@@ -279,35 +293,134 @@ func classifyCoreLogLevel(msg string) coreLogSeverity {
 	}
 }
 
+func classifyCoreLogLevelBytes(msg []byte) coreLogSeverity {
+	switch {
+	case hasBytesPrefix(msg, prefixErrBracket),
+		hasBytesPrefix(msg, prefixFailedTo),
+		hasBytesPrefix(msg, prefixPanic):
+		return coreLogError
+	case hasBytesPrefix(msg, prefixDnsErr),
+		hasBytesPrefix(msg, prefixDnsErrWrite),
+		hasBytesPrefix(msg, prefixDnsLoop),
+		hasBytesPrefix(msg, prefixDnsPrefetch),
+		hasBytesPrefix(msg, prefixDnsModWarn),
+		containsBytes(msg, bytesSkippedOut),
+		containsBytes(msg, bytesIsolatedOut):
+		return coreLogWarn
+	default:
+		return coreLogInfo
+	}
+}
+
+func hasBytesPrefix(b, prefix []byte) bool {
+	if len(b) < len(prefix) {
+		return false
+	}
+	for i := range prefix {
+		if b[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsBytes(b, sub []byte) bool {
+	if len(sub) == 0 || len(b) < len(sub) {
+		return false
+	}
+	first := sub[0]
+	limit := len(b) - len(sub)
+	for i := 0; i <= limit; i++ {
+		if b[i] != first {
+			continue
+		}
+		match := true
+		for j := 1; j < len(sub); j++ {
+			if b[i+j] != sub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+// stripCoreLogTimestamp removes a leading "YYYY/MM/DD HH:MM:SS " prefix in O(1)
+// without allocating or calling time.Parse.
+func stripCoreLogTimestamp(line []byte) []byte {
+	if len(line) < 20 {
+		return line
+	}
+	if isASCIIDigit(line[0]) && isASCIIDigit(line[1]) && isASCIIDigit(line[2]) && isASCIIDigit(line[3]) &&
+		line[4] == '/' &&
+		isASCIIDigit(line[5]) && isASCIIDigit(line[6]) &&
+		line[7] == '/' &&
+		isASCIIDigit(line[8]) && isASCIIDigit(line[9]) &&
+		line[10] == ' ' &&
+		isASCIIDigit(line[11]) && isASCIIDigit(line[12]) &&
+		line[13] == ':' &&
+		isASCIIDigit(line[14]) && isASCIIDigit(line[15]) &&
+		line[16] == ':' &&
+		isASCIIDigit(line[17]) && isASCIIDigit(line[18]) &&
+		line[19] == ' ' {
+		// Validate basic calendar/clock bounds to match time.Parse semantics.
+		month := (line[5]-'0')*10 + (line[6] - '0')
+		day := (line[8]-'0')*10 + (line[9] - '0')
+		hour := (line[11]-'0')*10 + (line[12] - '0')
+		min := (line[14]-'0')*10 + (line[15] - '0')
+		sec := (line[17]-'0')*10 + (line[18] - '0')
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && min <= 59 && sec <= 59 {
+			return line[20:]
+		}
+	}
+	return line
+}
+
 func (w logInfoWriter) Write(p []byte) (n int, err error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	s := string(p)
-	// trim the ending \n
-	length := len(s)
-	if s[length-1] == '\n' {
-		s = s[:length-1]
+	data := p
+	if data[len(data)-1] == '\n' {
+		data = data[:len(data)-1]
 	}
-	// print each line separately
-	lines := strings.Split(s, "\n")
-	for _, line := range lines {
-		msg := line
-		// remove timestamp
-		fields := strings.SplitN(line, " ", 3)
-		if len(fields) >= 3 {
-			if _, err := time.Parse("2006/01/02 15:04:05", fields[0]+" "+fields[1]); err == nil {
-				msg = fields[2]
+	infoOn := log.InfoEnabled()
+	for {
+		idx := -1
+		for i, c := range data {
+			if c == '\n' {
+				idx = i
+				break
 			}
 		}
-		switch classifyCoreLogLevel(msg) {
-		case coreLogError:
-			log.Error("%v", msg)
-		case coreLogWarn:
-			log.Warn("%v", msg)
-		default:
-			log.Info("%v", msg)
+		var line []byte
+		if idx < 0 {
+			line = data
+		} else {
+			line = data[:idx]
 		}
+		msg := stripCoreLogTimestamp(line)
+		switch classifyCoreLogLevelBytes(msg) {
+		case coreLogError:
+			log.Error("%v", string(msg))
+		case coreLogWarn:
+			log.Warn("%v", string(msg))
+		default:
+			if infoOn {
+				log.Info("%v", string(msg))
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		data = data[idx+1:]
 	}
 	return len(p), nil
 }
@@ -344,7 +457,7 @@ type coreLogWriter struct {
 	mu     sync.Mutex
 	dst    io.Writer
 	onLine func(string)
-	buf    string
+	buf    []byte
 }
 
 func newCoreLogWriter(dst io.Writer, onLine func(string)) *coreLogWriter {
@@ -357,18 +470,25 @@ func (w *coreLogWriter) Write(p []byte) (int, error) {
 		return n, err
 	}
 	w.mu.Lock()
-	w.buf += string(p)
+	w.buf = append(w.buf, p...)
 	var lines []string
-	for {
-		idx := strings.IndexByte(w.buf, '\n')
-		if idx < 0 {
-			if len(w.buf) > maxCoreLogLineBuf {
-				w.buf = ""
-			}
-			break
+	start := 0
+	for i := 0; i < len(w.buf); i++ {
+		if w.buf[i] == '\n' {
+			lines = append(lines, string(w.buf[start:i]))
+			start = i + 1
 		}
-		lines = append(lines, w.buf[:idx])
-		w.buf = w.buf[idx+1:]
+	}
+	if start > 0 {
+		rem := len(w.buf) - start
+		if rem == 0 {
+			w.buf = nil
+		} else {
+			copy(w.buf[:rem], w.buf[start:])
+			w.buf = w.buf[:rem]
+		}
+	} else if len(w.buf) > maxCoreLogLineBuf {
+		w.buf = nil
 	}
 	w.mu.Unlock()
 	for _, line := range lines {

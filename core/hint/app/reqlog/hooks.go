@@ -304,6 +304,10 @@ func (h *wrappedHandler) GetOutbound() proxy.Outbound {
 }
 
 func (h *wrappedHandler) Dispatch(ctx context.Context, link *transport.Link) {
+	if !h.tracker.Enabled() {
+		h.inner.Dispatch(ctx, link)
+		return
+	}
 	tc := traceFromContext(ctx)
 	if tc == nil {
 		h.inner.Dispatch(ctx, link)

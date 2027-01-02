@@ -313,8 +313,8 @@ func TestECSCacheKey_ProxiedIgnoresClientIP(t *testing.T) {
 
 	k1 := buildCacheKey(q1, proxied)
 	k2 := buildCacheKey(q2, proxied)
-	if k1.ECSSubnet != "" || k2.ECSSubnet != "" {
-		t.Fatalf("proxied cache keys must have empty ECSSubnet, got %q and %q", k1.ECSSubnet, k2.ECSSubnet)
+	if k1.ECSSubnet.IsValid() || k2.ECSSubnet.IsValid() {
+		t.Fatalf("proxied cache keys must have empty ECSSubnet, got %q and %q", k1.ECSSubnet.String(), k2.ECSSubnet.String())
 	}
 	if k1 != k2 {
 		t.Fatalf("proxied cache keys should match regardless of client IP: %+v vs %+v", k1, k2)

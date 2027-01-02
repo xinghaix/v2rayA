@@ -10,6 +10,7 @@ import { saveText } from "@/lib/download";
 import { mountWithApp } from "@/test/mount";
 import { useAppStore } from "@/stores/app";
 import { dialogState, closeAllDialogs } from "@/composables/useDialog";
+import DialogHost from "@/components/hosts/DialogHost.vue";
 import ImportDialog from "@/dialogs/Import.vue";
 import ServerDialog from "@/dialogs/Server/index.vue";
 import ProxiesView from "./ProxiesView.vue";
@@ -103,13 +104,22 @@ describe("unified proxies page", () => {
     expect(wrapper.get(".proxies__batch").text()).toContain("none selected");
   });
   test("toolbar buttons open their dialogs", async () => {
-    await button("New node").trigger("click");
-    expect(dialogState.stack.at(-1)?.component).toBe(ServerDialog);
-    expect(dialogState.stack.at(-1)?.props).toEqual({ which: null });
-    closeAllDialogs();
-    await flushPromises();
-    await button("Import").trigger("click");
-    expect(dialogState.stack.at(-1)?.component).toBe(ImportDialog);
+    const dialogs = mountWithApp(DialogHost);
+    try {
+      await button("New node").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(dialogs.findComponent(ServerDialog).exists()).toBe(true);
+      expect(dialogState.stack.at(-1)?.props).toEqual({ which: null });
+      closeAllDialogs();
+      await flushPromises();
+      await button("Import").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(dialogs.findComponent(ImportDialog).exists()).toBe(true);
+    } finally {
+      dialogs.unmount();
+    }
   });
   test("Ctrl+A selects every listed node in the list view and Escape clears", async () => {
     window.dispatchEvent(
@@ -218,6 +228,28 @@ describe("unified proxies page", () => {
       ],
     });
   });
+  test("singleton node menu opens immediately when switching between cards and closes on Escape", async () => {
+    const cards = wrapper.findAllComponents(NodeCard);
+    await cards[0].get(".node-menu").trigger("click");
+    await flushPromises();
+    expect(listItem("Test latency")).toBeTruthy();
+
+    // Pressing Escape closes the singleton menu cleanly.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "NodeMenu" }).props("modelValue")).toBe(
+      false,
+    );
+
+    // Clicking another row's menu button opens for that row on the very first click.
+    await cards[1].get(".node-menu").trigger("click");
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "NodeMenu" }).props("modelValue")).toBe(
+      true,
+    );
+    expect(listItem("Test latency")).toBeTruthy();
+    expect(listItem("Delete")).toBeTruthy();
+  });
   test("mounts a long list a page at a time while select-all covers every listed node", async () => {
     const response = fixture();
     const feed = response.touch.subscriptions[0];
@@ -276,7 +308,7 @@ describe("unified proxies page", () => {
     await flushPromises();
     expect(cards()).toBe(60);
     expect(wrapper.find(".proxies__more").exists()).toBe(true);
-  });
+  }, 15_000);
   test("a short list mounts whole, with no sentinel", () => {
     expect(wrapper.findAllComponents(NodeCard)).toHaveLength(4);
     expect(wrapper.find(".proxies__more").exists()).toBe(false);

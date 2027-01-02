@@ -2,9 +2,9 @@ package v2ray
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
-	"net"
-	"strconv"
+	"hash/fnv"
 	"strings"
 	"sync"
 	"time"
@@ -194,6 +194,69 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 	return observatoryProducer(apiPort, observatoryTags, ApiFeedInterval, true)
 }
 
+func hashObservatoryFrame(
+	outboundName string,
+	statuses []OutboundStatus,
+	hasState bool,
+	st BalancerGroupState,
+	selectedWhich *configure.Which,
+	primaryWhich *configure.Which,
+) uint64 {
+	h := fnv.New64a()
+	var buf [8]byte
+	writeU64 := func(v uint64) {
+		binary.LittleEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	writeStr := func(s string) {
+		writeU64(uint64(len(s)))
+		_, _ = h.Write([]byte(s))
+	}
+	writeWhich := func(w *configure.Which) {
+		if w == nil {
+			writeU64(0)
+			return
+		}
+		writeU64(1)
+		writeStr(string(w.TYPE))
+		writeU64(uint64(w.ID))
+		writeU64(uint64(w.Sub))
+		writeStr(w.Outbound)
+	}
+
+	writeStr(outboundName)
+	writeU64(uint64(len(statuses)))
+	for i := range statuses {
+		s := &statuses[i]
+		if s.Alive {
+			writeU64(1)
+		} else {
+			writeU64(0)
+		}
+		writeU64(uint64(s.Delay))
+		writeStr(s.OutboundTag)
+		writeWhich(s.Which)
+		writeU64(uint64(s.LastSeenTime))
+		writeU64(uint64(s.LastTryTime))
+	}
+	if hasState {
+		writeU64(1)
+		writeStr(st.Strategy)
+		writeStr(st.SelectedTag)
+		writeWhich(selectedWhich)
+		writeWhich(primaryWhich)
+		if st.FailoverActive {
+			writeU64(1)
+		} else {
+			writeU64(0)
+		}
+		writeU64(uint64(st.StickySince))
+	} else {
+		writeU64(0)
+	}
+	return h.Sum64()
+}
+
 func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.Duration, hasAutoPinCandidates bool) (closeFunc func()) {
 	if bgInterval < ApiFeedInterval {
 		bgInterval = ApiFeedInterval
@@ -202,14 +265,10 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 	var closeOnce sync.Once
 	go func() {
 		const product = "observatory"
-		var conn *grpc.ClientConn
 		var cachedProc *Process
 		var cachedRefs []*configure.NodeRef
-		defer func() {
-			if conn != nil {
-				_ = conn.Close()
-			}
-		}()
+		lastPublishedDigest := make(map[string]uint64, len(observatoryTags))
+		var lastPublishedEpoch uint64
 
 		sleepOrWake := func(d time.Duration, wakeOnSub bool) bool {
 			timer := time.NewTimer(d)
@@ -280,27 +339,16 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 				continue
 			}
 
-			// Set up a connection to the server lazily only when a consumer needs it.
-			if conn == nil {
-				dialCtx, dialCancel := context.WithTimeout(ctx, ApiFeedInterval)
-				c, err := grpc.DialContext(
-					dialCtx,
-					net.JoinHostPort("127.0.0.1", strconv.Itoa(apiPort)),
-					grpc.WithInsecure(),
-					grpc.WithBlock(),
-				)
-				dialCancel()
-				if err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					log.Warn("ObservatoryProducer: did not connect: %v", err)
-					if !sleepOrWake(waitDur, !hasSub) {
-						return
-					}
-					continue
+			conn, err := defaultCoreAPIPool.get(apiPort)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
 				}
-				conn = c
+				log.Warn("ObservatoryProducer: did not connect: %v", err)
+				if !sleepOrWake(waitDur, !hasSub) {
+					return
+				}
+				continue
 			}
 
 			// When idle without WebSocket subscribers or auto-pin hooks, only poll
@@ -312,8 +360,7 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 						return
 					}
 					if status.Code(err) == codes.Unavailable {
-						_ = conn.Close()
-						conn = nil
+						defaultCoreAPIPool.reset(apiPort, conn)
 					}
 				} else {
 					for _, tag := range observatoryTags {
@@ -334,8 +381,7 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 					return
 				}
 				if status.Code(err) == codes.Unavailable {
-					_ = conn.Close()
-					conn = nil
+					defaultCoreAPIPool.reset(apiPort, conn)
 					if !sleepOrWake(waitDur, !hasSub) {
 						return
 					}
@@ -345,6 +391,8 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 			} else {
 				if p != cachedProc {
 					cachedProc = p
+					clear(lastPublishedDigest)
+					lastPublishedEpoch = 0
 					if len(p.outboundTag2Ref) == 0 && len(p.tag2Ref) == 0 {
 						cachedRefs = configure.GetConnectedServers().Get()
 					} else {
@@ -352,6 +400,8 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 					}
 				}
 				publishSub := ApiFeed.SubscriberCount(product) > 0
+				subEpoch := ApiFeed.SubscriberEpoch(product)
+				forcePublish := subEpoch != lastPublishedEpoch
 				var statesByTag map[string]BalancerGroupState
 				if publishSub || needBalancerHook {
 					statesByTag, _ = getBalancerStates(ctx, conn, observatoryTags)
@@ -388,37 +438,47 @@ func observatoryProducer(apiPort int, observatoryTags []string, bgInterval time.
 						notifyBalancerState(p, r.OutboundName, st)
 					}
 					if publishSub {
-						msg := gin.H{
-							"outboundName":   r.OutboundName,
-							"outboundStatus": os,
-						}
+						var selectedWhich *configure.Which
+						var primaryWhich *configure.Which
 						if hasState {
-							var selectedWhich *configure.Which
 							if st.SelectedTag != "" {
 								if ref, resolved := p.resolveObservedRef(r.OutboundName, st.SelectedTag, cachedRefs); resolved {
 									selectedWhich = &configure.Which{NodeRef: ref}
 								}
 							}
-							var primaryWhich *configure.Which
 							if st.PrimaryTag != "" {
 								if ref, resolved := p.resolveObservedRef(r.OutboundName, st.PrimaryTag, cachedRefs); resolved {
 									primaryWhich = &configure.Which{NodeRef: ref}
 								}
 							}
-							msg["selectedWhich"] = selectedWhich
-							msg["balancerState"] = BalancerStatePayload{
-								Strategy:       st.Strategy,
-								SelectedTag:    st.SelectedTag,
-								PrimaryWhich:   primaryWhich,
-								FailoverActive: st.FailoverActive,
-								StickySince:    st.StickySince,
-							}
 						}
-						ApiFeed.ProductMessage(product, msg)
+						digest := hashObservatoryFrame(r.OutboundName, os, hasState, st, selectedWhich, primaryWhich)
+						prevDigest, hasPrev := lastPublishedDigest[r.OutboundName]
+						if forcePublish || !hasPrev || digest != prevDigest {
+							msg := gin.H{
+								"outboundName":   r.OutboundName,
+								"outboundStatus": os,
+							}
+							if hasState {
+								msg["selectedWhich"] = selectedWhich
+								msg["balancerState"] = BalancerStatePayload{
+									Strategy:       st.Strategy,
+									SelectedTag:    st.SelectedTag,
+									PrimaryWhich:   primaryWhich,
+									FailoverActive: st.FailoverActive,
+									StickySince:    st.StickySince,
+								}
+							}
+							ApiFeed.ProductMessage(product, msg)
+							lastPublishedDigest[r.OutboundName] = digest
+						}
 					}
 					if hook != nil && needHook {
 						hook(r.OutboundName, os)
 					}
+				}
+				if publishSub {
+					lastPublishedEpoch = subEpoch
 				}
 			}
 
@@ -486,12 +546,6 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		const product = "traffic"
-		var conn *grpc.ClientConn
-		defer func() {
-			if conn != nil {
-				_ = conn.Close()
-			}
-		}()
 		var counter trafficCounter
 		for {
 			if ApiFeed.SubscriberCount(product) == 0 {
@@ -500,44 +554,33 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 					return
 				}
 			}
-			if conn == nil {
-				dialCtx, dialCancel := context.WithTimeout(ctx, ApiFeedInterval)
-				c, err := grpc.DialContext(
-					dialCtx,
-					net.JoinHostPort("127.0.0.1", strconv.Itoa(apiPort)),
-					grpc.WithInsecure(),
-					grpc.WithBlock(),
-				)
-				dialCancel()
-				if err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					log.Warn("TrafficProducer: did not connect: %v", err)
-					timer := time.NewTimer(ApiFeedInterval)
-					select {
-					case <-ctx.Done():
-						timer.Stop()
-						return
-					case <-timer.C:
-					}
-					continue
+			conn, err := defaultCoreAPIPool.get(apiPort)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
 				}
-				conn = c
+				log.Warn("TrafficProducer: did not connect: %v", err)
+				timer := time.NewTimer(ApiFeedInterval)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				continue
 			}
 			queryCtx, queryCancel := context.WithTimeout(ctx, ApiFeedInterval)
 			var response statscommand.QueryStatsResponse
 			// The merged core registers xray's service; the v2fly messages share its wire format.
-			err := conn.Invoke(queryCtx, "/xray.app.stats.command.StatsService/QueryStats",
+			err = conn.Invoke(queryCtx, "/xray.app.stats.command.StatsService/QueryStats",
 				&statscommand.QueryStatsRequest{Pattern: "outbound>>>", Reset_: false}, &response)
 			queryCancel()
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
-				if status.Code(err) == codes.Unavailable && conn != nil {
-					_ = conn.Close()
-					conn = nil
+				if status.Code(err) == codes.Unavailable {
+					defaultCoreAPIPool.reset(apiPort, conn)
 				}
 				log.Warn("TrafficProducer: %v", err)
 			} else {

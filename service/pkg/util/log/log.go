@@ -16,6 +16,7 @@ package log
 
 import (
 	"os"
+	"sync/atomic"
 
 	jsoniter "github.com/json-iterator/go"
 
@@ -25,6 +26,8 @@ import (
 // Log is the under log object
 var Log *logs.BeeLogger
 
+var activeLogLevel atomic.Int32
+
 func init() {
 	Log = logs.NewLogger(200)
 	Log.EnableFuncCallDepth(true)
@@ -33,6 +36,7 @@ func init() {
 	// beego v2's NewLogger already defaults to 3; adding +1 shifted every log line
 	// up to the caller's caller (e.g., once.go:78 or asm_amd64.s).
 	Log.SetLogFuncCallDepth(3)
+	activeLogLevel.Store(logs.LevelDebug)
 }
 
 func InitLog(logWay string, logFile string, logLevel string, maxdays int64, disableLogColor bool, disableTimestamp bool) {
@@ -93,6 +97,12 @@ func ParseLevel(logLevel string) int {
 func SetLogLevel(logLevel string) {
 	level := ParseLevel(logLevel)
 	Log.SetLevel(level)
+	activeLogLevel.Store(int32(level))
+}
+
+// InfoEnabled reports whether Info-level log lines will currently be emitted.
+func InfoEnabled() bool {
+	return activeLogLevel.Load() >= logs.LevelInformational
 }
 
 // wrap log

@@ -145,6 +145,62 @@ func (b *ResponseBuilder) AddEDNS0(m *dns.Msg, udpPayloadSize uint16, options ..
 	m.Extra = append(m.Extra, extra...)
 }
 
+// ECSSubnetKey is a compact, pointer-free value representation of a masked
+// RFC 7871 ECS prefix (/24 for IPv4, /48 for IPv6) used inside CacheKey without
+// allocating strings or adding GC-scanned pointers.
+type ECSSubnetKey struct {
+	addr [16]byte
+	bits uint8 // 0 = unset, 24 = IPv4/24, 48 = IPv6/48
+}
+
+func (k ECSSubnetKey) IsValid() bool {
+	return k.bits != 0
+}
+
+func (k ECSSubnetKey) String() string {
+	switch k.bits {
+	case 24:
+		return net.IP(k.addr[:4]).String() + "/24"
+	case 48:
+		return net.IP(k.addr[:]).String() + "/48"
+	default:
+		return ""
+	}
+}
+
+func ecsSubnetKey(clientIP net.IP) ECSSubnetKey {
+	if clientIP == nil {
+		return ECSSubnetKey{}
+	}
+	if len(clientIP) == net.IPv4len {
+		var k ECSSubnetKey
+		k.addr[0], k.addr[1], k.addr[2] = clientIP[0], clientIP[1], clientIP[2]
+		k.bits = 24
+		return k
+	}
+	if len(clientIP) == net.IPv6len {
+		// Check IPv4-in-IPv6 prefix (::ffff:a.b.c.d) without net.IP.To4 allocation.
+		isV4 := true
+		for i := 0; i < 10; i++ {
+			if clientIP[i] != 0 {
+				isV4 = false
+				break
+			}
+		}
+		if isV4 && clientIP[10] == 0xff && clientIP[11] == 0xff {
+			var k ECSSubnetKey
+			k.addr[0], k.addr[1], k.addr[2] = clientIP[12], clientIP[13], clientIP[14]
+			k.bits = 24
+			return k
+		}
+		var k ECSSubnetKey
+		copy(k.addr[:6], clientIP[:6])
+		k.bits = 48
+		return k
+	}
+	return ECSSubnetKey{}
+}
+
 func maskECSPrefix(clientIP net.IP) (family uint16, mask uint8, maskedIP net.IP) {
 	if clientIP == nil {
 		return 0, 0, nil
@@ -161,14 +217,7 @@ func maskECSPrefix(clientIP net.IP) (family uint16, mask uint8, maskedIP net.IP)
 }
 
 func ecsSubnetCacheKey(clientIP net.IP) string {
-	family, mask, masked := maskECSPrefix(clientIP)
-	if masked == nil {
-		return ""
-	}
-	if family == 1 {
-		return masked.String() + "/24"
-	}
-	return fmt.Sprintf("%s/%d", masked.String(), mask)
+	return ecsSubnetKey(clientIP).String()
 }
 
 // AddECSSubnet adds an EDNS0 Client Subnet (ECS) option to the message.

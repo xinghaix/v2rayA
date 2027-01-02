@@ -63,8 +63,8 @@ func (s *SubscriptionRaw) IsLocal() bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Address)), LocalSubscriptionScheme+"://")
 }
 
-func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
-	s := SubscriptionRaw{
+func subscriptionMetaRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
+	return &SubscriptionRaw{
 		NodeDns:                row.NodeDns,
 		DatabaseID:             row.DatabaseID,
 		UpdateMode:             SubscriptionUpdateMode(row.UpdateMode),
@@ -81,8 +81,33 @@ func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
 		Status:                 row.Status,
 		Info:                   row.Info,
 		AutoSelect:             row.AutoSelect,
-		Servers:                make([]ServerRaw, 0, len(row.Servers)),
 	}
+}
+
+func subscriptionRawToMetaRow(sub *SubscriptionRaw) db.SubscriptionRow {
+	return db.SubscriptionRow{
+		DatabaseID:             sub.DatabaseID,
+		Address:                sub.Address,
+		Remarks:                sub.Remarks,
+		ProfileTitle:           sub.ProfileTitle,
+		Status:                 sub.Status,
+		Info:                   sub.Info,
+		AutoSelect:             sub.AutoSelect,
+		NodeDns:                sub.NodeDns,
+		UpdateMode:             string(sub.UpdateMode),
+		UpdateIntervalMinutes:  sub.UpdateIntervalMinutes,
+		FailureIntervalMinutes: sub.FailureIntervalMinutes,
+		AllowDirectRecovery:    sub.AllowDirectRecovery,
+		UserAgent:              sub.UserAgent,
+		Temporary:              sub.Temporary,
+		Disabled:               sub.Disabled,
+		AutoPinCert:            sub.AutoPinCert,
+	}
+}
+
+func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
+	s := subscriptionMetaRowToRaw(row)
+	s.Servers = make([]ServerRaw, 0, len(row.Servers))
 	for i, raw := range row.Servers {
 		sr, err := String2ServerRaw(raw)
 		if err != nil {
@@ -91,7 +116,7 @@ func subscriptionRowToRaw(row *db.SubscriptionRow) *SubscriptionRaw {
 		}
 		s.Servers = append(s.Servers, *sr)
 	}
-	return &s
+	return s
 }
 
 func Bytes2SubscriptionRaw(b []byte) (*SubscriptionRaw, error) {

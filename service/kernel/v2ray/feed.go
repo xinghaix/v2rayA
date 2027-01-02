@@ -9,6 +9,7 @@ import (
 type Feed struct {
 	boxes   map[string][]*chan Message
 	waiters map[string]chan struct{}
+	epochs  map[string]uint64
 	mu      sync.Mutex
 	boxSize int
 }
@@ -29,6 +30,7 @@ func NewSubscriptions(boxSize int) *Feed {
 	return &Feed{
 		boxes:   make(map[string][]*chan Message),
 		waiters: make(map[string]chan struct{}),
+		epochs:  make(map[string]uint64),
 		boxSize: boxSize,
 	}
 }
@@ -48,6 +50,15 @@ func (s *Feed) SubscriberCount(product string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.boxes[product])
+}
+
+// SubscriberEpoch returns a monotonically increasing counter bumped whenever a
+// subscriber attaches to product, allowing diffing producers to push an initial
+// snapshot to newly attached clients even when state has not changed.
+func (s *Feed) SubscriberEpoch(product string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epochs[product]
 }
 
 // SubscriberWakeCh returns a channel that is closed immediately if product
@@ -92,25 +103,48 @@ func (s *Feed) WaitForSubscriber(ctx context.Context, product string) bool {
 }
 
 func (s *Feed) SubscribeMessage(product string) (box *Box) {
+	messages := make(chan Message, s.boxSize)
+	cancel := s.subscribeChannel(product, messages, true)
+	if cancel == nil {
+		return nil
+	}
+	return &Box{
+		Messages: messages,
+		Cancel:   cancel,
+	}
+}
+
+// SubscribeInto delivers messages for product into the caller-owned channel dst
+// without closing dst when canceled. Multiple products can multiplex into one
+// channel so each WebSocket client needs only a single writer goroutine.
+func (s *Feed) SubscribeInto(product string, dst chan Message) (cancel func()) {
+	if dst == nil {
+		return nil
+	}
+	return s.subscribeChannel(product, dst, false)
+}
+
+func (s *Feed) subscribeChannel(product string, messages chan Message, closeOnCancel bool) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.boxes[product]; !ok {
 		return nil
 	}
-	messages := make(chan Message, s.boxSize)
-	s.boxes[product] = append(s.boxes[product], &messages)
+	chPtr := &messages
+	s.boxes[product] = append(s.boxes[product], chPtr)
+	s.epochs[product]++
 	if ch, ok := s.waiters[product]; ok {
 		close(ch)
 		delete(s.waiters, product)
 	}
 	index := len(s.boxes[product]) - 1
-	cancel := func() {
+	return func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if index >= len(s.boxes[product]) || s.boxes[product][index] != &messages {
+		if index >= len(s.boxes[product]) || s.boxes[product][index] != chPtr {
 			index = -1
 			for i := range s.boxes[product] {
-				if s.boxes[product][i] == &messages {
+				if s.boxes[product][i] == chPtr {
 					index = i
 					break
 				}
@@ -120,12 +154,10 @@ func (s *Feed) SubscribeMessage(product string) (box *Box) {
 			// the cancel function is invoked more than once
 			return
 		}
-		close(*s.boxes[product][index])
+		if closeOnCancel {
+			close(*s.boxes[product][index])
+		}
 		s.boxes[product] = append(s.boxes[product][:index], s.boxes[product][index+1:]...)
-	}
-	return &Box{
-		Messages: messages,
-		Cancel:   cancel,
 	}
 }
 

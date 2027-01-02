@@ -41,6 +41,44 @@ func currentOutboundStatus() outboundStatusSnapshot {
 	}
 }
 
+// currentOutboundStatusFromConnected reuses the already-filtered connected list
+// from GenerateTouch so GET /api/touch does not re-query connected lists per outbound.
+func currentOutboundStatusFromConnected(connected []*configure.Which) outboundStatusSnapshot {
+	outboundStateMu.RLock()
+	if inFlightSnapshot != nil {
+		snap := *inFlightSnapshot
+		outboundStateMu.RUnlock()
+		return snap
+	}
+	rev := outboundRev
+	outboundStateMu.RUnlock()
+	order := configure.GetOutbounds()
+	active := configure.GetActiveOutboundRaw()
+	validActive := false
+	for _, name := range order {
+		if name == active {
+			validActive = true
+			break
+		}
+	}
+	if !validActive {
+		active = configure.DefaultOutboundName
+	}
+	available := make(map[string]struct{}, len(order))
+	for _, w := range connected {
+		out := w.Outbound
+		if out == "" {
+			out = configure.DefaultOutboundName
+		}
+		available[out] = struct{}{}
+	}
+	return outboundStatusSnapshot{
+		activeOutbound:    active,
+		effectiveOutbound: configure.ResolveEffectiveOutboundForAvailable(active, available, order),
+		rev:               rev,
+	}
+}
+
 func bumpOutboundRev() {
 	outboundStateMu.Lock()
 	outboundRev++

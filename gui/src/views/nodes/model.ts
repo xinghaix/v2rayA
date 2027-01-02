@@ -1,5 +1,11 @@
 // Shared node state and backend operations for the dashboard and proxies page.
-import { computed, getCurrentScope, onScopeDispose, ref, watch } from "vue";
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  ref,
+  shallowRef,
+} from "vue";
 import dayjs from "dayjs";
 import { getNodeLatency, getTouch, putOutboundConnections } from "@/api";
 import type {
@@ -40,6 +46,11 @@ export function whichKey(w: Which): string {
   return `${w._type}|${w.id}|${w._type === "subscriptionServer" ? w.sub : ""}`;
 }
 
+/** rowWhichKey computes whichKey(whichOf(row)) without allocating an intermediate Which object. */
+export function rowWhichKey(row: Row): string {
+  return `${row._type}|${row.id}|${row._type === "subscriptionServer" ? row.sub : ""}`;
+}
+
 /** rowKey identifies a row across refreshes: a subscription update reorders nodes and reuses ids, so the key is what the row points at. */
 export function rowKey(row: Selectable): string {
   if (row._type === "subscription")
@@ -72,25 +83,33 @@ export function compareConnection(a: Row, b: Row, asc = true): number {
   return compareLatency(a, b, asc);
 }
 
+const rowSearchCache = new WeakMap<Row, string>();
+function rowSearchText(row: Row): string {
+  let cached = rowSearchCache.get(row);
+  if (cached === undefined) {
+    cached = `${row.name}\0${row.address}\0${row.net}`.toLowerCase();
+    rowSearchCache.set(row, cached);
+  }
+  return cached;
+}
+
 export function filterRows(rows: Row[], query: string): Row[] {
   const search = query.trim().toLowerCase();
   if (!search) return rows;
-  return rows.filter(
-    (row) =>
-      row.name.toLowerCase().includes(search) ||
-      row.address.toLowerCase().includes(search) ||
-      row.net.toLowerCase().includes(search),
-  );
+  return rows.filter((row) => rowSearchText(row).includes(search));
 }
 
 export function useNodes() {
   const store = useAppStore();
-  const touch = ref<Touch>({
+  // Shallow storage avoids wrapping thousands of TouchServer entries in deep reactive Proxies.
+  const touch = shallowRef<Touch>({
     servers: [],
     subscriptions: [],
     connectedServer: [],
   });
   const ready = ref(false);
+  // Bumped whenever testAll mutates row.pingLatency in place so shallowRef consumers update.
+  const latencyVersion = ref(0);
   // a response that lands after the page is gone must not overwrite what the
   // next page has since written to the store
   const probes = new AbortController();
@@ -119,43 +138,20 @@ export function useNodes() {
     store.syncOutboundState(res);
     const next = res.touch;
     const tz = next.subscriptions.length ? dayjs.tz.guess() : "";
-    next.subscriptions.forEach((s, i) => {
+    for (let i = 0; i < next.subscriptions.length; i++) {
+      const s = next.subscriptions[i];
       s.status = dayjs(s.status).tz(tz).format("YYYY-MM-DD HH:mm:ss");
-      s.servers.forEach((v) => {
-        v.sub = i;
-        v.connected = false;
-      });
-    });
-    next.servers.forEach((v) => (v.connected = false));
-    for (const w of next.connectedServer ?? []) {
-      if ((w.outbound ?? "proxy") !== store.outboundName) continue;
-      const row = locate(next, w);
-      if (row) row.connected = true;
+      for (let j = 0; j < s.servers.length; j++) {
+        s.servers[j].sub = i;
+      }
     }
     touch.value = next;
+    latencyVersion.value++;
     store.setRunning(
       runningOf(res.running, !!res.networkPaused),
       !!res.networkPaused,
     );
     store.connectedServer = next.connectedServer ?? [];
-  }
-
-  // the connected marks depend on the outbound in view
-  watch(
-    () => store.outboundName,
-    () => {
-      for (const row of allRows()) row.connected = false;
-      for (const { row } of connectedRows.value) row.connected = true;
-    },
-  );
-
-  function allRows(): Row[] {
-    return [
-      ...touch.value.servers,
-      ...touch.value.subscriptions
-        .filter((s) => !s.disabled)
-        .flatMap((s) => s.servers),
-    ];
   }
 
   let syncInFlight: Promise<void> | null = null;
@@ -173,7 +169,7 @@ export function useNodes() {
   }
 
   function inGroup(row: Row, group: string): boolean {
-    return membership.value.get(whichKey(whichOf(row)))?.has(group) ?? false;
+    return membership.value.get(rowWhichKey(row))?.has(group) ?? false;
   }
 
   /** toggleGroup adds the row to the group's members, or removes it. */
@@ -205,7 +201,8 @@ export function useNodes() {
       (r) => ({ ...whichOf(r), sub: r.sub ?? null }) as Which,
     );
     const previous = rows.map((r) => r.pingLatency);
-    rows.forEach((r) => (r.pingLatency = testingText));
+    for (let i = 0; i < rows.length; i++) rows[i].pingLatency = testingText;
+    latencyVersion.value++;
     try {
       const res = await getNodeLatency(whiches, probes.signal);
       if (probes.signal.aborted) return;
@@ -215,18 +212,22 @@ export function useNodes() {
       }
     } catch (err) {
       if (probes.signal.aborted) return;
-      rows.forEach((r) => (r.pingLatency = ""));
+      for (let i = 0; i < rows.length; i++) rows[i].pingLatency = "";
       throw err;
     } finally {
-      rows.forEach((r, i) => {
-        if (r.pingLatency === testingText) r.pingLatency = previous[i] ?? "";
-      });
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].pingLatency === testingText) {
+          rows[i].pingLatency = previous[i] ?? "";
+        }
+      }
+      latencyVersion.value++;
     }
   }
 
   return {
     touch,
     ready,
+    latencyVersion,
     connectedRows,
     membership,
     sync,

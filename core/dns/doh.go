@@ -335,7 +335,11 @@ func (m *UpstreamManager) exchangeDoHContext(parentCtx context.Context, upstream
 	}
 	buf := dohBodyBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	defer dohBodyBufPool.Put(buf)
+	defer func() {
+		if buf.Cap() <= 8192 {
+			dohBodyBufPool.Put(buf)
+		}
+	}()
 
 	if _, err := buf.ReadFrom(io.LimitReader(resp.Body, dns.MaxMsgSize+1)); err != nil {
 		return nil, 0, err

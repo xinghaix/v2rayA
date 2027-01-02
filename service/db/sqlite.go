@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/v2rayA/v2rayA/conf"
@@ -25,7 +26,36 @@ var (
 	dbPath   string
 	readOnly bool
 	IsNewDB  bool // true if the database was just created (no pre-existing file)
+
+	invalidationMu    sync.Mutex
+	invalidationHooks atomic.Pointer[[]func(bucket, key string)]
 )
+
+// RegisterInvalidationHook registers a callback invoked whenever system_config
+// is mutated or the database is closed. Empty bucket means full invalidation.
+func RegisterInvalidationHook(fn func(bucket, key string)) {
+	if fn == nil {
+		return
+	}
+	invalidationMu.Lock()
+	defer invalidationMu.Unlock()
+	var next []func(bucket, key string)
+	if cur := invalidationHooks.Load(); cur != nil {
+		next = append(next, (*cur)...)
+	}
+	next = append(next, fn)
+	invalidationHooks.Store(&next)
+}
+
+func notifyInvalidation(bucket, key string) {
+	hooks := invalidationHooks.Load()
+	if hooks == nil {
+		return
+	}
+	for _, fn := range *hooks {
+		fn(bucket, key)
+	}
+}
 
 // ErrNeedMigration is returned when an old BoltDB database is detected,
 // indicating that migration to SQLite is required before normal operation.
@@ -33,9 +63,9 @@ var ErrNeedMigration = errors.New("bolt.db exists, migration required")
 
 func sqliteDSN(path string) string {
 	if sqliteDriverName == "sqlite" {
-		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-2000)&_pragma=temp_store(MEMORY)"
+		return path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-2000)&_pragma=temp_store(MEMORY)&_pragma=journal_size_limit(4194304)"
 	}
-	return path + "?_busy_timeout=5000&_foreign_keys=1&_synchronous=NORMAL&_cache_size=-2000&_temp_store=MEMORY"
+	return path + "?_busy_timeout=5000&_foreign_keys=1&_synchronous=NORMAL&_cache_size=-2000&_temp_store=MEMORY&_journal_size_limit=4194304"
 }
 
 func validateSQLiteDriver() error {
@@ -100,6 +130,7 @@ func initDB() {
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA cache_size=-2000",
 		"PRAGMA temp_store=MEMORY",
+		"PRAGMA journal_size_limit=4194304",
 	}
 	for _, p := range pragmas {
 		if _, err := sqlDB.Exec(p); err != nil {
@@ -170,12 +201,15 @@ func Open() error {
 // Close closes the SQLite database connection
 func Close() error {
 	if sqlDB == nil {
+		notifyInvalidation("", "")
 		return nil
 	}
+	_, _ = sqlDB.Exec("PRAGMA wal_checkpoint(PASSIVE)")
 	err := sqlDB.Close()
 	// a later GetDB opens afresh instead of handing out the closed handle
 	sqlDB = nil
 	onceDB = sync.Once{}
+	notifyInvalidation("", "")
 	return err
 }
 
@@ -201,5 +235,9 @@ func ReadModifyWrite(fn func(tx *sql.Tx) error) error {
 		return err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	notifyInvalidation("", "")
+	return nil
 }

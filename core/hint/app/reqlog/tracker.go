@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/v2rayA/v2raya-core/dns"
 	"github.com/xtls/xray-core/common"
@@ -176,6 +177,11 @@ func TrackerType() interface{} {
 	return (**Tracker)(nil)
 }
 
+type contentTraceShard struct {
+	mu sync.Mutex
+	m  map[*session.Content]*traceContext
+}
+
 // Tracker stores bounded request history and active connection telemetry.
 // All hot-path checks use lock-free atomics so disabled state incurs zero
 // memory allocation and negligible CPU overhead.
@@ -187,8 +193,9 @@ type Tracker struct {
 
 	// contentTraces maps *session.Content -> *traceContext between
 	// Dispatcher entry and outbound Handler.Dispatch so Router.PickRoute
-	// can attach matched ruleTag without modifying xray-core.
-	contentTraces sync.Map
+	// can attach matched ruleTag without modifying xray-core. Sharded
+	// mutex maps avoid sync.Map dirty-map promotion churn on ephemeral keys.
+	contentTraces [16]contentTraceShard
 
 	mu             sync.Mutex
 	capacity       int
@@ -198,6 +205,7 @@ type Tracker struct {
 	seq            uint64
 	resetSeq       uint64
 	evicted        uint64
+	estRecordBytes int64
 
 	// Circular buffer allocated lazily only while enabled.
 	ring      []*ringEntry
@@ -246,28 +254,52 @@ func (t *Tracker) touchAccess() {
 	t.lastAccessUnix.Store(time.Now().Unix())
 }
 
+func (t *Tracker) traceShard(c *session.Content) *contentTraceShard {
+	h := uintptr(unsafe.Pointer(c))
+	return &t.contentTraces[(h>>4^h>>12)&15]
+}
+
 func (t *Tracker) registerContentTrace(c *session.Content, tc *traceContext) {
 	if c == nil || tc == nil {
 		return
 	}
-	t.contentTraces.Store(c, tc)
+	sh := t.traceShard(c)
+	sh.mu.Lock()
+	if sh.m == nil {
+		sh.m = make(map[*session.Content]*traceContext, 16)
+	}
+	sh.m[c] = tc
+	sh.mu.Unlock()
 }
 
 func (t *Tracker) lookupContentTrace(c *session.Content) *traceContext {
 	if c == nil {
 		return nil
 	}
-	if v, ok := t.contentTraces.Load(c); ok {
-		return v.(*traceContext)
-	}
-	return nil
+	sh := t.traceShard(c)
+	sh.mu.Lock()
+	tc := sh.m[c]
+	sh.mu.Unlock()
+	return tc
 }
 
 func (t *Tracker) unregisterContentTrace(c *session.Content) {
 	if c == nil {
 		return
 	}
-	t.contentTraces.Delete(c)
+	sh := t.traceShard(c)
+	sh.mu.Lock()
+	delete(sh.m, c)
+	sh.mu.Unlock()
+}
+
+func (t *Tracker) clearContentTraces() {
+	for i := range t.contentTraces {
+		sh := &t.contentTraces[i]
+		sh.mu.Lock()
+		sh.m = nil
+		sh.mu.Unlock()
+	}
 }
 
 // State returns a snapshot of current capture configuration and resource stats.
@@ -302,20 +334,21 @@ func (t *Tracker) estimateMemoryLocked() int64 {
 	if t.ring == nil {
 		return 0
 	}
-	// Backing slice pointer array + per-entry struct/string estimates + map overhead.
-	est := int64(cap(t.ring)) * 8
-	for i := 0; i < t.ringCount; i++ {
-		e := t.ring[(t.ringStart+i)%len(t.ring)]
-		if e == nil {
-			continue
-		}
-		est += estimateRecordBytes(&e.rec)
-		if e.live != nil {
-			est += 128
-		}
-	}
+	// Backing slice pointer array + incrementally maintained record/live bytes + map overhead.
+	est := int64(cap(t.ring))*8 + t.estRecordBytes
 	est += int64(len(t.byID)+len(t.active)) * 48
 	return est
+}
+
+func estimateEntryBytes(e *ringEntry) int64 {
+	if e == nil {
+		return 0
+	}
+	n := estimateRecordBytes(&e.rec)
+	if e.live != nil {
+		n += 128
+	}
+	return n
 }
 
 func estimateRecordBytes(r *Record) int64 {
@@ -355,6 +388,7 @@ func (t *Tracker) ApplyConfig(patch ConfigPatch) State {
 	if patch.PreciseTraffic != nil {
 		t.preciseTraffic.Store(*patch.PreciseTraffic)
 	}
+	idleChanged := false
 	if patch.IdleTimeoutSec != nil {
 		idle := *patch.IdleTimeoutSec
 		if idle < 0 {
@@ -362,7 +396,10 @@ func (t *Tracker) ApplyConfig(patch ConfigPatch) State {
 		} else if idle > MaxIdleTimeoutSec {
 			idle = MaxIdleTimeoutSec
 		}
-		t.idleTimeoutSec = idle
+		if idle != t.idleTimeoutSec {
+			t.idleTimeoutSec = idle
+			idleChanged = true
+		}
 	}
 
 	if patch.Enabled != nil {
@@ -375,6 +412,7 @@ func (t *Tracker) ApplyConfig(patch ConfigPatch) State {
 			t.byID = make(map[uint64]*ringEntry, min(t.capacity, 256))
 			t.active = make(map[uint64]*ringEntry, 64)
 			t.evicted = 0
+			t.estRecordBytes = 0
 			t.seq++
 			t.resetSeq = t.seq
 			t.touchAccess()
@@ -386,6 +424,9 @@ func (t *Tracker) ApplyConfig(patch ConfigPatch) State {
 		}
 	} else if t.enabled.Load() {
 		t.touchAccess()
+		if idleChanged {
+			t.stopIdleLocked()
+		}
 		t.ensureIdleWatcherLocked()
 	}
 
@@ -401,10 +442,8 @@ func (t *Tracker) disableAndReleaseLocked() {
 	t.byID = nil
 	t.active = nil
 	t.evicted = 0
-	t.contentTraces.Range(func(key, _ any) bool {
-		t.contentTraces.Delete(key)
-		return true
-	})
+	t.estRecordBytes = 0
+	t.clearContentTraces()
 }
 
 func (t *Tracker) resizeRingLocked(newCap int) {
@@ -412,6 +451,7 @@ func (t *Tracker) resizeRingLocked(newCap int) {
 		t.ring = make([]*ringEntry, newCap)
 		t.ringStart = 0
 		t.ringCount = 0
+		t.estRecordBytes = 0
 		return
 	}
 	oldLen := len(t.ring)
@@ -422,9 +462,13 @@ func (t *Tracker) resizeRingLocked(newCap int) {
 	for i := 0; i < dropped; i++ {
 		old := t.ring[(t.ringStart+i)%oldLen]
 		if old != nil {
+			t.estRecordBytes -= estimateEntryBytes(old)
 			delete(t.byID, old.rec.ID)
 			t.evicted++
 		}
+	}
+	if t.estRecordBytes < 0 {
+		t.estRecordBytes = 0
 	}
 	for i := 0; i < keep; i++ {
 		newRing[i] = t.ring[(t.ringStart+startOffset+i)%oldLen]
@@ -448,7 +492,7 @@ func (t *Tracker) ensureIdleWatcherLocked() {
 	}
 	stop := make(chan struct{})
 	t.stopIdle = stop
-	go t.idleLoop(stop)
+	go t.idleLoop(stop, time.Duration(t.idleTimeoutSec)*time.Second)
 }
 
 func (t *Tracker) stopIdleLocked() {
@@ -458,27 +502,38 @@ func (t *Tracker) stopIdleLocked() {
 	}
 }
 
-func (t *Tracker) idleLoop(stop <-chan struct{}) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
+func (t *Tracker) idleLoop(stop <-chan struct{}, timeout time.Duration) {
+	wait := timeout
+	if wait < time.Second {
+		wait = time.Second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
 		select {
 		case <-stop:
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			t.mu.Lock()
 			if !t.enabled.Load() || t.idleTimeoutSec <= 0 || t.closed {
 				t.mu.Unlock()
 				return
 			}
+			target := time.Duration(t.idleTimeoutSec) * time.Second
 			last := t.lastAccessUnix.Load()
-			if last > 0 && time.Since(time.Unix(last, 0)) >= time.Duration(t.idleTimeoutSec)*time.Second {
+			elapsed := time.Since(time.Unix(last, 0))
+			if last > 0 && elapsed >= target {
 				t.stopIdle = nil
 				t.disableAndReleaseLocked()
 				t.mu.Unlock()
 				return
 			}
+			remaining := target - elapsed
+			if remaining < time.Second {
+				remaining = time.Second
+			}
 			t.mu.Unlock()
+			timer.Reset(remaining)
 		}
 	}
 }
@@ -497,6 +552,7 @@ func (t *Tracker) Clear() State {
 	t.ringCount = 0
 	t.byID = make(map[uint64]*ringEntry, len(t.active))
 	t.evicted = 0
+	t.estRecordBytes = 0
 	t.seq++
 	t.resetSeq = t.seq
 	// Re-insert still-active connections so they remain observable and closable.
@@ -573,12 +629,17 @@ func (t *Tracker) pushRingLocked(e *ringEntry) {
 	} else {
 		old := t.ring[t.ringStart]
 		if old != nil {
+			t.estRecordBytes -= estimateEntryBytes(old)
+			if t.estRecordBytes < 0 {
+				t.estRecordBytes = 0
+			}
 			delete(t.byID, old.rec.ID)
 			t.evicted++
 		}
 		t.ring[t.ringStart] = e
 		t.ringStart = (t.ringStart + 1) % capLen
 	}
+	t.estRecordBytes += estimateEntryBytes(e)
 	t.byID[e.rec.ID] = e
 }
 
@@ -592,6 +653,7 @@ func (t *Tracker) appendHop(id uint64, hop ChainHop) {
 		return
 	}
 	e := t.byID[id]
+	inRing := e != nil
 	if e == nil {
 		e = t.active[id]
 	}
@@ -610,6 +672,9 @@ func (t *Tracker) appendHop(id uint64, hop ChainHop) {
 	} else {
 		e.rec.Chain = append(e.rec.Chain, hop)
 	}
+	if inRing {
+		t.estRecordBytes += int64(48 + len(hop.Tag) + len(hop.Proto) + len(hop.Role))
+	}
 	t.seq++
 	e.rec.Seq = t.seq
 }
@@ -624,12 +689,17 @@ func (t *Tracker) finishRecord(id uint64, live *liveHandle, status, errMsg strin
 		return
 	}
 	e := t.byID[id]
+	inRing := e != nil
 	if e == nil {
 		e = t.active[id]
 	}
 	delete(t.active, id)
 	if e == nil {
 		return
+	}
+	var beforeBytes int64
+	if inRing {
+		beforeBytes = estimateEntryBytes(e)
 	}
 	if live != nil {
 		applyLiveMetrics(&e.rec, live, dur)
@@ -645,6 +715,12 @@ func (t *Tracker) finishRecord(id uint64, live *liveHandle, status, errMsg strin
 			e.rec.Status = status
 		} else {
 			e.rec.Status = "closed"
+		}
+	}
+	if inRing {
+		t.estRecordBytes += estimateEntryBytes(e) - beforeBytes
+		if t.estRecordBytes < 0 {
+			t.estRecordBytes = 0
 		}
 	}
 	t.seq++
@@ -759,7 +835,24 @@ func (t *Tracker) Query(req QueryRequest) QueryResponse {
 	}
 
 	now := time.Now()
-	out := make([]Record, 0, min(t.ringCount, limit))
+	maxOut := min(t.ringCount, limit)
+	allocHint := maxOut
+	if !fullSync {
+		delta := 0
+		if t.seq > req.SinceSeq {
+			diff := t.seq - req.SinceSeq
+			if diff > uint64(maxOut) {
+				delta = maxOut
+			} else {
+				delta = int(diff)
+			}
+		}
+		allocHint = min(len(t.active)+delta, maxOut)
+	}
+	var out []Record
+	if allocHint > 0 {
+		out = make([]Record, 0, allocHint)
+	}
 	// Iterate newest to oldest.
 	for i := t.ringCount - 1; i >= 0 && len(out) < limit; i-- {
 		e := t.ring[(t.ringStart+i)%len(t.ring)]

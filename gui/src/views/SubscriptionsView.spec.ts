@@ -11,6 +11,7 @@ import {
   closeDialog,
 } from "@/composables/useDialog";
 import { closeAllNotices } from "@/composables/useNotify";
+import DialogHost from "@/components/hosts/DialogHost.vue";
 import ImportDialog from "@/dialogs/Import.vue";
 import SubscriptionSettings from "@/dialogs/SubscriptionSettings.vue";
 import SubscriptionsView from "./SubscriptionsView.vue";
@@ -83,15 +84,24 @@ describe("subscriptions page", () => {
     },
   );
   test("its buttons open the settings and the import dialogs", async () => {
-    await button("Auto-update").trigger("click");
-    expect(dialogState.stack.at(-1)?.component).toBe(SubscriptionSettings);
-    closeAllDialogs();
-    await flushPromises();
-    await button("Import a subscription").trigger("click");
-    expect(dialogState.stack.at(-1)?.component).toBe(ImportDialog);
-    expect(dialogState.stack.at(-1)?.props).toMatchObject({
-      kind: "subscription",
-    });
+    const dialogs = mountWithApp(DialogHost);
+    try {
+      await button("Auto-update").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(dialogs.findComponent(SubscriptionSettings).exists()).toBe(true);
+      closeAllDialogs();
+      await flushPromises();
+      await button("Import a subscription").trigger("click");
+      await vi.dynamicImportSettled();
+      await flushPromises();
+      expect(dialogs.findComponent(ImportDialog).exists()).toBe(true);
+      expect(dialogState.stack.at(-1)?.props).toMatchObject({
+        kind: "subscription",
+      });
+    } finally {
+      dialogs.unmount();
+    }
   });
   test("with no subscriptions it offers to import one", async () => {
     wrapper.unmount();

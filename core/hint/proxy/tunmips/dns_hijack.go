@@ -30,6 +30,20 @@ const (
 	dnsLocalRefresh = 10 * time.Second
 )
 
+type dnsPendingQuery struct {
+	flow     Flow
+	reply    replyFunc
+	origID   uint16
+	deadline int64
+}
+
+var dnsRelayBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, dnsMaxMessage)
+		return &b
+	},
+}
+
 // dnsHijack answers every port-53 flow whose destination is not an address
 // of this host by relaying it to the core's own DNS module instead of
 // routing it. The application keeps talking to the resolver it chose;
@@ -40,13 +54,22 @@ type dnsHijack struct {
 	local   atomic.Pointer[map[netip.Addr]struct{}]
 	localAt atomic.Int64
 
-	mu       sync.Mutex
-	sessions map[Flow]*dnsUDPSession
-	tcpLive  int
+	mu          sync.Mutex
+	closed      bool
+	muxConn     stdnet.Conn
+	nextID      uint16
+	pending     map[uint16]dnsPendingQuery
+	expireTimer *time.Timer
+	sessions    map[Flow]*dnsUDPSession
+	tcpLive     int
 }
 
 func newDNSHijack(target string) *dnsHijack {
-	h := &dnsHijack{target: target, sessions: make(map[Flow]*dnsUDPSession)}
+	h := &dnsHijack{
+		target:   target,
+		pending:  make(map[uint16]dnsPendingQuery),
+		sessions: make(map[Flow]*dnsUDPSession),
+	}
 	h.refreshLocal()
 	return h
 }
@@ -55,7 +78,7 @@ func newDNSHijack(target string) *dnsHijack {
 // core's own listener on 127.2.0.17, a LAN resolver on this box) never
 // enters the TUN in the first place, and if it somehow does it is not
 // ours to redirect. Addresses come and go with DHCP, so the snapshot is
-// retaken every dnsLocalRefresh by whichever query notices it is stale.
+// retaken every dnsLocalRefresh asynchronously off the packet pump.
 func (h *dnsHijack) refreshLocal() {
 	local := make(map[netip.Addr]struct{})
 	if addrs, err := stdnet.InterfaceAddrs(); err == nil {
@@ -83,7 +106,7 @@ func (h *dnsHijack) matches(dest netip.AddrPort) bool {
 	now := time.Now().UnixNano()
 	if prev := h.localAt.Load(); now-prev > int64(dnsLocalRefresh) {
 		if h.localAt.CompareAndSwap(prev, now) {
-			h.refreshLocal()
+			go h.refreshLocal()
 		}
 	}
 	_, local := (*h.local.Load())[addr]
@@ -132,11 +155,169 @@ func (h *dnsHijack) handleTCP(flow Flow, conn stdnet.Conn) {
 	}
 }
 
-// handleUDP forwards one datagram; the reply comes back through reply with
-// the queried resolver as its source. Sessions are per four-tuple so each
-// answer returns to the socket and resolver address it belongs to.
-func (h *dnsHijack) handleUDP(flow Flow, payload []byte, reply replyFunc) {
+func isStandardDNSQuery(payload []byte) bool {
+	return len(payload) >= 12 && payload[2]&0x80 == 0 && binary.BigEndian.Uint16(payload[4:6]) >= 1
+}
+
+func (h *dnsHijack) armExpireLocked(delay time.Duration) {
+	if h.closed || len(h.pending) == 0 {
+		return
+	}
+	if delay < 100*time.Millisecond {
+		delay = 100 * time.Millisecond
+	}
+	if h.expireTimer == nil {
+		h.expireTimer = time.AfterFunc(delay, h.sweepExpired)
+	}
+}
+
+func (h *dnsHijack) sweepExpired() {
 	h.mu.Lock()
+	h.expireTimer = nil
+	if h.closed || len(h.pending) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	now := time.Now().UnixNano()
+	var nextDeadline int64
+	for id, ent := range h.pending {
+		if now >= ent.deadline {
+			delete(h.pending, id)
+			continue
+		}
+		if nextDeadline == 0 || ent.deadline < nextDeadline {
+			nextDeadline = ent.deadline
+		}
+	}
+	if nextDeadline > 0 {
+		h.armExpireLocked(time.Duration(nextDeadline - now))
+	}
+	h.mu.Unlock()
+}
+
+func (h *dnsHijack) readMuxReplies(conn stdnet.Conn) {
+	buf := make([]byte, dnsMaxMessage)
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			h.mu.Lock()
+			if h.muxConn == conn {
+				h.muxConn = nil
+			}
+			h.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		if n < 2 {
+			continue
+		}
+		mappedID := binary.BigEndian.Uint16(buf[:2])
+		h.mu.Lock()
+		ent, ok := h.pending[mappedID]
+		if ok {
+			delete(h.pending, mappedID)
+		}
+		h.mu.Unlock()
+		if !ok {
+			continue
+		}
+		binary.BigEndian.PutUint16(buf[:2], ent.origID)
+		_ = ent.reply(buf[:n], ent.flow.Destination)
+	}
+}
+
+// handleUDP forwards one datagram; the reply comes back through reply with
+// the queried resolver as its source. Standard DNS queries are multiplexed
+// over one shared UDP socket using TXID remapping so entries clear immediately
+// on reply without lingering goroutines or per-query FDs.
+func (h *dnsHijack) handleUDP(flow Flow, payload []byte, reply replyFunc) {
+	if isStandardDNSQuery(payload) {
+		h.handleUDPMux(flow, payload, reply)
+		return
+	}
+	h.handleUDPLegacy(flow, payload, reply)
+}
+
+func (h *dnsHijack) handleUDPMux(flow Flow, payload []byte, reply replyFunc) {
+	clamped := clampUDPSize(payload)
+	if len(clamped) < 12 || len(clamped) > dnsMaxMessage {
+		h.handleUDPLegacy(flow, payload, reply)
+		return
+	}
+	origID := binary.BigEndian.Uint16(clamped[:2])
+	now := time.Now().UnixNano()
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	if h.muxConn == nil {
+		up, err := stdnet.Dial("udp", h.target)
+		if err != nil {
+			h.mu.Unlock()
+			errors.LogWarning(context.Background(), "tun-mips: dns ", flow.Destination, " -> ", h.target, ": ", err)
+			return
+		}
+		h.muxConn = up
+		go h.readMuxReplies(up)
+	}
+	if len(h.pending) >= dnsMaxSessions {
+		for id, ent := range h.pending {
+			if now >= ent.deadline {
+				delete(h.pending, id)
+			}
+		}
+		if len(h.pending) >= dnsMaxSessions {
+			h.mu.Unlock()
+			errors.LogDebug(context.Background(), "tun-mips: dns session limit reached, dropping query from ", flow.Source)
+			return
+		}
+	}
+	var mappedID uint16
+	allocated := false
+	for tries := 0; tries < 65536; tries++ {
+		h.nextID++
+		if _, exists := h.pending[h.nextID]; !exists {
+			mappedID = h.nextID
+			allocated = true
+			break
+		}
+	}
+	if !allocated {
+		h.mu.Unlock()
+		return
+	}
+	h.pending[mappedID] = dnsPendingQuery{
+		flow:     flow,
+		reply:    reply,
+		origID:   origID,
+		deadline: now + int64(dnsTimeout),
+	}
+	h.armExpireLocked(dnsTimeout)
+	conn := h.muxConn
+	h.mu.Unlock()
+
+	bp := dnsRelayBufPool.Get().(*[]byte)
+	buf := (*bp)[:len(clamped)]
+	copy(buf, clamped)
+	binary.BigEndian.PutUint16(buf[:2], mappedID)
+	_, err := conn.Write(buf)
+	dnsRelayBufPool.Put(bp)
+	if err != nil {
+		h.mu.Lock()
+		delete(h.pending, mappedID)
+		h.mu.Unlock()
+		errors.LogDebug(context.Background(), "tun-mips: dns write to ", h.target, ": ", err)
+	}
+}
+
+func (h *dnsHijack) handleUDPLegacy(flow Flow, payload []byte, reply replyFunc) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
 	s, ok := h.sessions[flow]
 	if !ok {
 		if len(h.sessions) >= dnsMaxSessions {
@@ -249,6 +430,16 @@ func (h *dnsHijack) readReplies(s *dnsUDPSession) {
 func (h *dnsHijack) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.closed = true
+	if h.expireTimer != nil {
+		h.expireTimer.Stop()
+		h.expireTimer = nil
+	}
+	if h.muxConn != nil {
+		_ = h.muxConn.Close()
+		h.muxConn = nil
+	}
+	clear(h.pending)
 	for flow, s := range h.sessions {
 		s.conn.Close()
 		delete(h.sessions, flow)

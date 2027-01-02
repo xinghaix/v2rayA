@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	anytls_padding "anytls/proxy/padding"
@@ -35,10 +36,11 @@ import (
 type Client struct {
 	config           *ClientConfig
 	mu               sync.Mutex
-	closed           bool
+	closed           atomic.Bool
 	sessionCtx       context.Context
 	sessionCancel    context.CancelFunc
 	sessionClient    *session.Client
+	sessionClientPtr atomic.Pointer[session.Client]
 	newSessionClient func(context.Context, internet.Dialer) *session.Client
 }
 
@@ -61,7 +63,8 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	tlsCfg := &tls.Config{
-		ServerName: sni,
+		ServerName:         sni,
+		ClientSessionCache: tls.NewLRUClientSessionCache(16),
 	}
 	if config.PinnedPeerCertificateChainSha256 != "" {
 		hash, err := tlsutil.ParsePinnedChain(config.PinnedPeerCertificateChainSha256)
@@ -74,9 +77,12 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 		tlsCfg.InsecureSkipVerify = true // #nosec G402 -- guarded by pinning
 	}
 
+	// Keep 1 warm standby TLS session by default when MinIdleSessions is unset so
+	// active nodes still get 0-RTT stream reuse without multiplying 5 idle sockets
+	// across every probed standby member of a balancer group.
 	minIdle := int(config.MinIdleSessions)
 	if minIdle <= 0 {
-		minIdle = 5
+		minIdle = 1
 	}
 
 	serverDest := xray_net.TCPDestination(xray_net.ParseAddress(config.Address), xray_net.Port(config.Port))
@@ -89,8 +95,12 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 			}
 
 			tlsConn := tls.Client(rawConn, tlsCfg)
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = tlsConn.Close()
+				return nil, fmt.Errorf("anytls: tls handshake failed: %w", err)
+			}
 
-			// Write password SHA256 + padding (protocol handshake)
+			// Write password SHA256 + padding (protocol handshake) bounded by ctx deadline.
 			b := buf.NewPacket()
 			defer b.Release()
 
@@ -103,8 +113,12 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 			if paddingLen > 0 {
 				b.WriteZeroN(paddingLen)
 			}
+			if dl, ok := ctx.Deadline(); ok {
+				_ = tlsConn.SetWriteDeadline(dl)
+				defer tlsConn.SetWriteDeadline(time.Time{})
+			}
 			if _, err = b.WriteTo(tlsConn); err != nil {
-				tlsConn.Close()
+				_ = tlsConn.Close()
 				return nil, fmt.Errorf("anytls: failed to write handshake: %w", err)
 			}
 
@@ -131,13 +145,20 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 }
 
 func (c *Client) getOrCreateSessionClient(dialer internet.Dialer) (*session.Client, error) {
+	if c.closed.Load() {
+		return nil, io.ErrClosedPipe
+	}
+	if sc := c.sessionClientPtr.Load(); sc != nil {
+		return sc, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed.Load() {
 		return nil, io.ErrClosedPipe
 	}
 	if c.sessionClient == nil {
 		c.sessionClient = c.newSessionClient(c.sessionCtx, dialer)
+		c.sessionClientPtr.Store(c.sessionClient)
 	}
 	return c.sessionClient, nil
 }
@@ -146,14 +167,15 @@ func (c *Client) getOrCreateSessionClient(dialer internet.Dialer) (*session.Clie
 // idleCleanup goroutine and pooled TLS sessions cleanly.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed.Load() {
 		c.mu.Unlock()
 		return nil
 	}
-	c.closed = true
+	c.closed.Store(true)
 	cancel := c.sessionCancel
 	sc := c.sessionClient
 	c.sessionClient = nil
+	c.sessionClientPtr.Store(nil)
 	c.mu.Unlock()
 
 	if cancel != nil {

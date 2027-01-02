@@ -56,4 +56,50 @@ describe("the log stream", () => {
     expect(detectSource("[A] [index.go:224] listening")).toBe("index.go");
     expect(detectSource("[LoggerService] up")).toBe("LoggerService");
   });
+
+  test("pauses polling when document is hidden and fetches immediately on return", async () => {
+    vi.useFakeTimers();
+    const api = await import("@/api");
+    vi.mocked(api.getLogger).mockReset().mockResolvedValue("");
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, "hidden", {
+        value: hidden,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    setHidden(false);
+    const s = useLogStream(2);
+    try {
+      s.start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(api.getLogger).toHaveBeenCalledTimes(1);
+
+      setHidden(true);
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(api.getLogger).toHaveBeenCalledTimes(1);
+
+      setHidden(false);
+      await nextTick();
+      expect(api.getLogger).toHaveBeenCalledTimes(2);
+    } finally {
+      s.stop();
+      setHidden(false);
+      vi.useRealTimers();
+    }
+  });
+
+  test("keeps bumping version after hitting the 20,000-line cap", () => {
+    const s = useLogStream();
+    const bulk = Array.from({ length: 20000 }, (_, i) => `line ${i}`).join("\n") + "\n";
+    s.append(bulk);
+    expect(s.lines.value.length).toBe(20000);
+    const vAtCap = s.version.value;
+
+    s.append("line 20000\n");
+    expect(s.lines.value.length).toBe(20000);
+    expect(s.lines.value.at(-1)?.text).toBe("line 20000");
+    expect(s.version.value).toBeGreaterThan(vAtCap);
+  });
 });

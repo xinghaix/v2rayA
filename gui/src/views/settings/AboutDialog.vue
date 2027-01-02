@@ -1,8 +1,12 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDialog } from "@/composables/useDialog";
-import OnboardingDialog from "@/dialogs/Onboarding.vue";
 import AboutView from "../AboutView.vue";
+
+const OnboardingDialog = defineAsyncComponent(
+  () => import("@/dialogs/Onboarding.vue"),
+);
 
 defineOptions({ name: "AboutDialog" });
 const emit = defineEmits<{ close: [result?: boolean] }>();

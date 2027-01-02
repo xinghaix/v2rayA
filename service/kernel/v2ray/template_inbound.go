@@ -308,7 +308,7 @@ func (t *Template) setInbound(setting *configure.Setting) error {
 
 	// Set up domain sniffing
 	if setting.InboundSniffing != configure.InboundSniffingDisable && setting.InboundSniffing != "" {
-		enableSniffingRouteOnly := configure.GetSettingNotNil().RouteOnly
+		enableSniffingRouteOnly := setting.RouteOnly
 		domainsExcluded := splitNonEmptyLines(configure.GetDomainsExcluded())
 		for i := len(t.Inbounds) - 1; i >= 0; i-- {
 			if setting.InboundSniffing == configure.InboundSniffingHttpTLS {

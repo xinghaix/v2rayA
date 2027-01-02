@@ -208,6 +208,17 @@ func probeSubscriptionServerWithContext(parent context.Context, server serverObj
 	readyCtx, readyCancel := context.WithTimeout(ctx, startupTimeout)
 	defer readyCancel()
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	tryReady := func() bool {
+		conn, e := net.DialTimeout("tcp", address, 100*time.Millisecond)
+		if e == nil {
+			conn.Close()
+			return true
+		}
+		return false
+	}
+	if tryReady() {
+		return probeHTTP(ctx, address, probeURL, timeout)
+	}
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -217,9 +228,7 @@ func probeSubscriptionServerWithContext(parent context.Context, server serverObj
 		case <-readyCtx.Done():
 			return 0, fmt.Errorf("probe core startup timeout")
 		case <-ticker.C:
-			conn, e := net.DialTimeout("tcp", address, 100*time.Millisecond)
-			if e == nil {
-				conn.Close()
+			if tryReady() {
 				return probeHTTP(ctx, address, probeURL, timeout)
 			}
 		}

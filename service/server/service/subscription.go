@@ -899,7 +899,8 @@ func fallbackMatchSubscriptionNode(old serverObj.ServerObj, nodes []serverObj.Se
 }
 
 func ModifySubscriptionRemark(subscription touch.Subscription) error {
-	raw := configure.GetSubscription(subscription.ID - 1)
+	index := subscription.ID - 1
+	raw := configure.GetSubscriptionMeta(index)
 	if raw == nil {
 		return common.Coded("SUBSCRIPTION_NOT_FOUND", fmt.Errorf("subscription #%d does not exist", subscription.ID), map[string]interface{}{"id": subscription.ID})
 	}
@@ -970,7 +971,6 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 		raw.AllowDirectRecovery = *subscription.AllowDirectRecovery
 	}
 
-	index := subscription.ID - 1
 	disabling := !previous.Disabled && raw.Disabled
 	enabling := previous.Disabled && !raw.Disabled
 
@@ -980,10 +980,18 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 		updatedConnects := configure.NewNodeRefs(nil)
 		removedLinksByOutbound := map[string]map[string]struct{}{}
 		removedAny := false
+		var prevServers []configure.ServerRaw
+		loadedServers := false
 		for _, ref := range previousConnects.Get() {
 			if ref.TYPE == configure.SubscriptionServerType && ref.Sub == index {
 				removedAny = true
-				if ref.ID > 0 && ref.ID <= len(previous.Servers) && previous.Servers[ref.ID-1].ServerObj != nil {
+				if !loadedServers {
+					loadedServers = true
+					if full := configure.GetSubscription(index); full != nil {
+						prevServers = full.Servers
+					}
+				}
+				if ref.ID > 0 && ref.ID <= len(prevServers) && prevServers[ref.ID-1].ServerObj != nil {
 					out := ref.Outbound
 					if out == "" {
 						out = configure.DefaultOutboundName
@@ -991,7 +999,7 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 					if removedLinksByOutbound[out] == nil {
 						removedLinksByOutbound[out] = map[string]struct{}{}
 					}
-					removedLinksByOutbound[out][previous.Servers[ref.ID-1].ServerObj.ExportToURL()] = struct{}{}
+					removedLinksByOutbound[out][prevServers[ref.ID-1].ServerObj.ExportToURL()] = struct{}{}
 				}
 				continue
 			}
@@ -1041,13 +1049,13 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 				}
 			}
 		}
-		if err := configure.SetSubscriptionAndConnects(index, raw, updatedConnects); err != nil {
+		if err := configure.SetSubscriptionMetaAndConnects(index, raw, updatedConnects); err != nil {
 			restoreSettingsAndSticky()
 			return err
 		}
 		if removedAny && v2ray.ProcessManager.Running() {
 			if err := v2ray.UpdateV2RayConfig(); err != nil {
-				_ = configure.SetSubscriptionAndConnects(index, &previous, previousConnects)
+				_ = configure.SetSubscriptionMetaAndConnects(index, &previous, previousConnects)
 				restoreSettingsAndSticky()
 				_ = v2ray.UpdateV2RayConfig()
 				return subscriptionCoreApplyError(err)
@@ -1057,23 +1065,25 @@ func ModifySubscriptionRemark(subscription touch.Subscription) error {
 	}
 
 	if enabling {
-		if err := configure.SetSubscription(index, raw); err != nil {
+		if err := configure.SetSubscriptionMeta(index, raw); err != nil {
 			return err
 		}
 		if raw.AutoSelect {
-			if err := autoSelectSubscriptionMembers(index, raw); err != nil {
-				log.Warn("[Subscriptions] enabled subscription %d, but autoSelect failed: %v", subscription.ID, err)
+			if full := configure.GetSubscription(index); full != nil {
+				if err := autoSelectSubscriptionMembers(index, full); err != nil {
+					log.Warn("[Subscriptions] enabled subscription %d, but autoSelect failed: %v", subscription.ID, err)
+				}
 			}
 		}
 		return nil
 	}
 
 	if raw.Disabled || (raw.NodeDns == previous.NodeDns && raw.AutoPinCert == previous.AutoPinCert) {
-		return configure.SetSubscription(index, raw)
+		return configure.SetSubscriptionMeta(index, raw)
 	}
 	return ApplyCoreConfig(func() func() error {
-		return func() error { return configure.SetSubscription(index, &previous) }
-	}, func() error { return configure.SetSubscription(index, raw) })
+		return func() error { return configure.SetSubscriptionMeta(index, &previous) }
+	}, func() error { return configure.SetSubscriptionMeta(index, raw) })
 }
 
 func autoSelectSubscriptionMembers(index int, sub *configure.SubscriptionRaw) error {

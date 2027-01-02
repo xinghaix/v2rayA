@@ -33,7 +33,7 @@ func ReqCache(ctx *gin.Context) {
 		return
 	}
 	glen.reqMu.Lock()
-	if resp, ok := common.RespCache.Get(reqId); ok {
+	if resp, ok := common.GetRespCache(reqId); ok {
 		glen.reqMu.Unlock()
 		ctx.AbortWithStatusJSON(resp.Status, resp.Body)
 		return
@@ -55,7 +55,7 @@ func ReqCache(ctx *gin.Context) {
 		}
 		glen.reqMu.Unlock()
 	}()
-	if resp, ok := common.RespCache.Get(reqId); ok {
+	if resp, ok := common.GetRespCache(reqId); ok {
 		ctx.AbortWithStatusJSON(resp.Status, resp.Body)
 		return
 	}

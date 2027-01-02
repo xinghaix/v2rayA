@@ -38,11 +38,14 @@ vi.mock("@/api", async (original) => ({
 vi.mock("@/api/connect", () => ({
   watchConnected: vi.fn((request: Promise<TouchResponse>) => request),
 }));
+const setTopicsSpy = vi.fn();
+
 vi.mock("@/composables/useWebSocket", async (original) => ({
   ...(await original<typeof import("@/composables/useWebSocket")>()),
   createMessageSocket: vi.fn(() => ({
     start: vi.fn(),
     stop: vi.fn(),
+    setTopics: setTopicsSpy,
   })),
 }));
 vi.mock("@/views/DashboardView.vue", () => ({
@@ -217,5 +220,69 @@ describe("AppShell stop-core confirmation (desktop & mobile)", () => {
     expect(dialogState.stack).toHaveLength(0);
     expect(postV2ray).toHaveBeenCalledOnce();
     expect(store.running).toBe("running");
+  });
+
+  test("scopes WebSocket topics by active view and drops high-frequency streams while hidden", async () => {
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, "hidden", {
+        value: hidden,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    setHidden(false);
+    try {
+      wrapper = mountWithApp(AppShell);
+      await flushPromises();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+        "traffic",
+        "observatory",
+      ]);
+
+      const store = useAppStore();
+      store.view = "proxies";
+      await nextTick();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+        "observatory",
+      ]);
+
+      store.view = "settings";
+      await nextTick();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+      ]);
+
+      store.view = "dashboard";
+      await nextTick();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+        "traffic",
+        "observatory",
+      ]);
+
+      setHidden(true);
+      await nextTick();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+      ]);
+
+      setHidden(false);
+      await nextTick();
+      expect(setTopicsSpy).toHaveBeenLastCalledWith([
+        "running_state",
+        "catalog_changed",
+        "traffic",
+        "observatory",
+      ]);
+    } finally {
+      setHidden(false);
+    }
   });
 });

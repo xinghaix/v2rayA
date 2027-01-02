@@ -38,7 +38,6 @@ import {
   useSubscriptionBypass,
   useSubscriptionUpdate,
 } from "@/composables";
-import GroupMembersDialog from "./GroupMembers.vue";
 import { useAppStore } from "@/stores/app";
 import { locate, runningOf, sameWhich, whichKey } from "@/views/nodes/model";
 import { parseQuota } from "@/lib/quota";
@@ -49,6 +48,9 @@ import {
   useSubscriptions,
 } from "@/views/subscriptions/model";
 
+const GroupMembersDialog = defineAsyncComponent(
+  () => import("./GroupMembers.vue"),
+);
 const ImportDialog = defineAsyncComponent(() => import("@/dialogs/Import.vue"));
 const SharingDialog = defineAsyncComponent(
   () => import("@/dialogs/Sharing.vue"),
@@ -68,6 +70,17 @@ const PortsDialog = defineAsyncComponent(
 const RoutingADialog = defineAsyncComponent(
   () => import("@/dialogs/settings/RoutingA.vue"),
 );
+
+interface AutoProbeCacheEntry {
+  at: number;
+  results: Array<[string, string]>;
+}
+const AUTO_PROBE_COOLDOWN_MS = 60_000;
+const autoProbeCache = new Map<string, AutoProbeCacheEntry>();
+
+export function resetDashboardAutoProbeCache() {
+  autoProbeCache.clear();
+}
 
 export interface DashboardMember {
   key: string;
@@ -366,6 +379,7 @@ export function useDashboard() {
     try {
       apply(await putOutboundConnections({ outbound, touches }));
       measured.value.clear();
+      autoProbeCache.clear();
       void testMembers();
     } catch (err) {
       notify.warning(errorText(err));
@@ -396,11 +410,38 @@ export function useDashboard() {
     await syncInFlight;
   }
 
+  function autoProbeSignature(): string {
+    return `${store.outboundName}|${members.value.map((m) => m.key).join(",")}`;
+  }
+
+  function autoTestMembersOnMount() {
+    const list = members.value;
+    if (!list.length) return;
+    // Skip redundant active TCP/HTTP probes when live observatory already covers every healthy member.
+    const probeable = list.filter((m) => !m.isolatedReason);
+    if (
+      store.running === "running" &&
+      probeable.length > 0 &&
+      probeable.every((m) => m.delay !== undefined || m.observatoryDead)
+    ) {
+      return;
+    }
+    const sig = autoProbeSignature();
+    const cached = autoProbeCache.get(sig);
+    if (cached && Date.now() - cached.at < AUTO_PROBE_COOLDOWN_MS) {
+      for (const [k, v] of cached.results) {
+        measured.value.set(k, v);
+      }
+      return;
+    }
+    void testMembers();
+  }
+
   onMounted(async () => {
     await Promise.all([sync(), loadQuick()]);
     loading.value = false;
-    // the members' latency once on arrival, so the tile reads at a glance
-    void testMembers();
+    // Probe members once on arrival unless observatory or a recent probe already populated them.
+    autoTestMembersOnMount();
   });
 
   async function setQuick<K extends keyof SettingForm>(
@@ -456,17 +497,26 @@ export function useDashboard() {
   /** testMembers pings every member of the group; the latency tile ranks the results. */
   async function testMembers() {
     if (!members.value.length || testing.value) return;
+    const sig = autoProbeSignature();
     testing.value = "all";
     try {
       const result = await getNodeLatency(
         members.value.map((m) => m.which),
         probes.signal,
       );
+      const entries: Array<[string, string]> = [];
       for (const which of result.whiches) {
         const member = members.value.find((m) => sameWhich(m.which, which));
-        if (member && which.pingLatency)
+        if (member && which.pingLatency) {
           measured.value.set(member.key, which.pingLatency);
+          entries.push([member.key, which.pingLatency]);
+        }
       }
+      if (autoProbeCache.size >= 16) {
+        const oldest = autoProbeCache.keys().next().value;
+        if (oldest !== undefined) autoProbeCache.delete(oldest);
+      }
+      autoProbeCache.set(sig, { at: Date.now(), results: entries });
     } catch (err) {
       if (!probes.signal.aborted) notify.warning(errorText(err));
     } finally {
@@ -496,6 +546,7 @@ export function useDashboard() {
       }
       apply(res);
       measured.value.clear();
+      autoProbeCache.clear();
       if (
         !silentError &&
         (res.fetchMeta?.fallbackUsed ||
@@ -572,6 +623,7 @@ export function useDashboard() {
     });
     apply(res);
     measured.value.clear();
+    autoProbeCache.clear();
     notify.success(
       t(
         nextDisabled

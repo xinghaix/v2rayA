@@ -2,7 +2,14 @@
 // The log page: a toolbar of filters (level chips, source, refresh
 // period, follow), the lines in a virtual scroller with the accesslog
 // highlighting, and export of what is shown.
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  ref,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import { mdiMagnify, mdiTrayArrowDown } from "@mdi/js";
@@ -17,7 +24,7 @@ const { t } = useI18n();
 const { width } = useDisplay();
 const compact = computed(() => width.value < 600);
 const stream = useLogStream(5);
-const { lines, sources, interval } = stream;
+const { lines, version, sources, interval } = stream;
 
 const levels = [
   "all",
@@ -31,6 +38,30 @@ const levels = [
 const level = ref<string>("all");
 const source = ref("all");
 const query = ref("");
+const appliedQuery = ref("");
+let queryTimer: ReturnType<typeof setTimeout> | undefined;
+onScopeDispose(() => {
+  if (queryTimer !== undefined) clearTimeout(queryTimer);
+});
+watch(
+  query,
+  (next) => {
+    const val = next ?? "";
+    if (queryTimer !== undefined) {
+      clearTimeout(queryTimer);
+      queryTimer = undefined;
+    }
+    if (!val.trim() || lines.value.length <= 500) {
+      appliedQuery.value = val;
+      return;
+    }
+    queryTimer = setTimeout(() => {
+      queryTimer = undefined;
+      appliedQuery.value = val;
+    }, 100);
+  },
+  { flush: "sync" },
+);
 const follow = ref(localStorage.getItem("log.follow") !== "false");
 const intervals = [2, 5, 10, 15];
 const scroller = ref<{
@@ -42,23 +73,25 @@ const shown = computed(() => {
   const list = lines.value;
   const wantLevel = level.value !== "all" ? level.value : "";
   const wantSource = source.value !== "all" ? source.value : "";
-  const search = query.value.trim().toLowerCase();
+  const search = appliedQuery.value.trim().toLowerCase();
   if (!wantLevel && !wantSource && !search) return list;
   return list.filter(
     (l) =>
       (!wantLevel || l.level === wantLevel) &&
       (!wantSource || l.source === wantSource) &&
-      (!search || l.lower.includes(search)),
+      (!search || l.text.toLowerCase().includes(search)),
   );
 });
 const sourceItems = computed(() => [
   { value: "all", title: t("log.sources.all") },
   ...sources.value.map((s) => ({ value: s, title: s })),
 ]);
-const intervalItems = intervals.map((n) => ({
-  value: n,
-  title: `${n} ${t("log.seconds")}`,
-}));
+const intervalItems = computed(() =>
+  intervals.map((n) => ({
+    value: n,
+    title: `${n} ${t("log.seconds")}`,
+  })),
+);
 
 const highlightCache = new WeakMap<LogLine, { text: string; html: string }>();
 function highlightLine(item: LogLine): string {
@@ -73,14 +106,13 @@ function highlightLine(item: LogLine): string {
 }
 
 watch(follow, (v) => localStorage.setItem("log.follow", String(v)));
-watch(
-  () => shown.value.length,
-  async () => {
-    if (!follow.value) return;
-    await nextTick();
-    scroller.value?.scrollToIndex(shown.value.length - 1);
-  },
-);
+// Watch stream version as well as shown.length so auto-follow keeps scrolling
+// after the ring buffer reaches its 20,000-line cap.
+watch([version, () => shown.value.length], async () => {
+  if (!follow.value || !shown.value.length) return;
+  await nextTick();
+  scroller.value?.scrollToIndex(shown.value.length - 1);
+});
 
 function exportShown() {
   const text = shown.value.map((l) => l.text).join("\n") + "\n";
@@ -213,7 +245,11 @@ defineExpose({ sync: () => stream.fetch() });
         class="logs__scroll"
       >
         <template #default="{ item, index }">
-          <div class="logs__row" :class="{ 'logs__row--wrap': compact }">
+          <div
+            :key="item.id"
+            class="logs__row"
+            :class="{ 'logs__row--wrap': compact }"
+          >
             <span class="logs__number">{{ index + 1 }}</span>
             <!-- eslint-disable vue/no-v-html -- highlight.js escapes the line before marking it up -->
             <span

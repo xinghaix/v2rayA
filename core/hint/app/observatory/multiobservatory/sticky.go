@@ -2,8 +2,8 @@ package multiobservatory
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -564,12 +564,15 @@ func (e *stickyEngine) Observation() []*xray_obs.OutboundStatus {
 // configured with stickyleastping or stickyfailover. It performs synchronized
 // round-based HTTP probes over tagged.Dialer and applies the sticky engine's
 // chosen target to the router's balancer override without restarting the core.
+type probeTagCtxKey struct{}
+
 type stickyObserver struct {
 	ctx             context.Context
 	tag             string
 	probeURL        string
 	probeInterval   time.Duration
 	probeTimeout    time.Duration
+	startDelay      time.Duration
 	subjectSelector []string
 
 	ohm        outbound.Manager
@@ -578,16 +581,16 @@ type stickyObserver struct {
 	routerMu sync.RWMutex
 	router   routing.Router
 
-	mu        sync.Mutex
-	engine    *stickyEngine
-	nowFn     func() time.Time
-	cancel    context.CancelFunc
-	loopDone  chan struct{}
-	started   bool
+	mu       sync.Mutex
+	engine   *stickyEngine
+	nowFn    func() time.Time
+	cancel   context.CancelFunc
+	loopDone chan struct{}
+	started  bool
 
-	clientMu sync.Mutex
-	clients  map[string]*http.Client
-	dialFn   func(ctx context.Context, dest net.Destination, tag string) (net.Conn, error)
+	clientMu    sync.Mutex
+	probeClient *http.Client
+	dialFn      func(ctx context.Context, dest net.Destination, tag string) (net.Conn, error)
 }
 
 func newStickyObserver(ctx context.Context, obs *ObserverConfig, policy StickyPolicy) (*stickyObserver, error) {
@@ -622,7 +625,6 @@ func newStickyObserver(ctx context.Context, obs *ObserverConfig, policy StickyPo
 		dispatcher:      dispatcher,
 		engine:          newStickyEngine(obs.GetTag(), policy),
 		nowFn:           time.Now,
-		clients:         make(map[string]*http.Client),
 	}
 	_ = core.OptionalFeatures(ctx, func(r routing.Router) {
 		so.routerMu.Lock()
@@ -647,19 +649,32 @@ func (o *stickyObserver) Start() error {
 	o.cancel = cancel
 	o.loopDone = done
 	o.started = true
+	delay := o.startDelay
 	o.mu.Unlock()
 
 	go func() {
 		defer close(done)
+		if delay > 0 {
+			stagger := time.NewTimer(delay)
+			select {
+			case <-runCtx.Done():
+				stagger.Stop()
+				return
+			case <-stagger.C:
+			}
+		}
 		o.runRound(runCtx, nil)
-		ticker := time.NewTicker(o.probeInterval)
-		defer ticker.Stop()
+		// Post-round timer guarantees a minimum probeInterval rest between rounds so
+		// slow/dead nodes cannot collapse probing into 100%-duty continuous loops.
+		timer := time.NewTimer(o.probeInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				o.runRound(runCtx, nil)
+				timer.Reset(o.probeInterval)
 			}
 		}
 	}()
@@ -685,54 +700,33 @@ func (o *stickyObserver) Close() error {
 
 func (o *stickyObserver) clearProbeClients() {
 	o.clientMu.Lock()
-	clients := o.clients
-	o.clients = nil
+	c := o.probeClient
+	o.probeClient = nil
 	o.clientMu.Unlock()
-	for _, c := range clients {
+	if c != nil {
 		if tr, ok := c.Transport.(*http.Transport); ok {
 			tr.CloseIdleConnections()
 		}
 	}
 }
 
-func (o *stickyObserver) pruneProbeClients(activeTags []string) {
-	o.clientMu.Lock()
-	if len(o.clients) == 0 {
-		o.clientMu.Unlock()
-		return
-	}
-	keep := make(map[string]struct{}, len(activeTags))
-	for _, tag := range activeTags {
-		keep[tag] = struct{}{}
-	}
-	var removed []*http.Transport
-	for tag, c := range o.clients {
-		if _, ok := keep[tag]; !ok {
-			if tr, ok := c.Transport.(*http.Transport); ok {
-				removed = append(removed, tr)
-			}
-			delete(o.clients, tag)
-		}
-	}
-	o.clientMu.Unlock()
-	for _, tr := range removed {
-		tr.CloseIdleConnections()
-	}
-}
-
-func (o *stickyObserver) getProbeClient(tag string) *http.Client {
+func (o *stickyObserver) getProbeClient() *http.Client {
 	o.clientMu.Lock()
 	defer o.clientMu.Unlock()
-	if o.clients == nil {
-		o.clients = make(map[string]*http.Client)
-	}
-	if client, ok := o.clients[tag]; ok {
-		return client
+	if o.probeClient != nil {
+		return o.probeClient
 	}
 	tr := &http.Transport{
-		// Keep probes cold so every round measures a fresh handshake/RTT and leaves no idle sockets.
-		DisableKeepAlives: true,
+		// Keep probes cold so every round measures a fresh handshake/RTT and leaves no idle sockets,
+		// while sharing one transport + TLS session cache across all tags to avoid N transports and
+		// repeated X.509 certificate verification CPU on ARM routers.
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		TLSClientConfig: &tls.Config{
+			ClientSessionCache: tls.NewLRUClientSessionCache(64),
+		},
 		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			tag, _ := dialCtx.Value(probeTagCtxKey{}).(string)
 			dest, err := net.ParseDestination(network + ":" + addr)
 			if err != nil {
 				return nil, err
@@ -745,12 +739,11 @@ func (o *stickyObserver) getProbeClient(tag string) *http.Client {
 	}
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   o.probeTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	o.clients[tag] = client
+	o.probeClient = client
 	return client
 }
 
@@ -779,6 +772,38 @@ func (o *stickyObserver) selectTags() []string {
 	return hs.Select(o.subjectSelector)
 }
 
+func prioritizeProbeTags(tags []string, current, preferred string) []string {
+	if len(tags) <= 1 || (current == "" && preferred == "") {
+		return tags
+	}
+	ordered := make([]string, 0, len(tags))
+	added := func(t string) bool {
+		for _, x := range ordered {
+			if x == t {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{current, preferred} {
+		if want == "" {
+			continue
+		}
+		for _, t := range tags {
+			if t == want && !added(t) {
+				ordered = append(ordered, t)
+				break
+			}
+		}
+	}
+	for _, t := range tags {
+		if !added(t) {
+			ordered = append(ordered, t)
+		}
+	}
+	return ordered
+}
+
 func (o *stickyObserver) runRound(ctx context.Context, explicitTags []string) {
 	tags := explicitTags
 	if len(tags) == 0 {
@@ -788,12 +813,81 @@ func (o *stickyObserver) runRound(ctx context.Context, explicitTags []string) {
 		return
 	}
 
+	// Snapshot active/preferred state so we probe critical nodes first and can apply an
+	// early provisional override on cold start or emergency failure without waiting on
+	// dead sibling nodes hitting 5s timeouts.
+	o.mu.Lock()
+	curTag := ""
+	prefTag := ""
+	curAtFailThreshold := false
+	if o.engine != nil {
+		curTag = o.engine.current
+		prefTag = o.engine.policy.preferredTag
+		if curTag != "" {
+			if ns := o.engine.nodes[curTag]; ns != nil {
+				threshold := o.engine.policy.failThreshold
+				if threshold < 1 {
+					threshold = defaultStickyLeastPingFails
+				}
+				curAtFailThreshold = ns.consecutiveFailures+1 >= threshold
+			}
+		}
+	}
+	o.mu.Unlock()
+
+	probeOrder := prioritizeProbeTags(tags, curTag, prefTag)
+	// Map probeOrder index back to original tags index so engine.Evaluate sees deterministic input order.
+	tagIndex := make(map[string]int, len(tags))
+	for i, t := range tags {
+		tagIndex[t] = i
+	}
+
 	samples := make([]ProbeSample, len(tags))
-	workers := len(tags)
+	workers := len(probeOrder)
 	if workers > maxConcurrentStickyProbes {
 		workers = maxConcurrentStickyProbes
 	}
-	var nextIdx atomic.Int64
+	var (
+		nextIdx           atomic.Int64
+		provisionalMu     sync.Mutex
+		currentFailed     bool
+		firstHealthyTag   string
+		provisionalTarget string
+	)
+	maybeApplyProvisional := func(tag string, ok bool) {
+		if o.engine == nil {
+			return
+		}
+		provisionalMu.Lock()
+		var target, reason string
+		if curTag == "" {
+			if ok && provisionalTarget == "" {
+				provisionalTarget = tag
+				target, reason = tag, "provisional cold-start healthy node"
+			}
+		} else if curAtFailThreshold && provisionalTarget == "" {
+			if tag == curTag && !ok {
+				currentFailed = true
+				if firstHealthyTag != "" {
+					provisionalTarget = firstHealthyTag
+					target, reason = firstHealthyTag, "provisional early failover"
+				}
+			} else if tag != curTag && ok {
+				if firstHealthyTag == "" {
+					firstHealthyTag = tag
+				}
+				if currentFailed {
+					provisionalTarget = tag
+					target, reason = tag, "provisional early failover"
+				}
+			}
+		}
+		provisionalMu.Unlock()
+		if target != "" {
+			o.applyOverride(target, reason)
+		}
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for range workers {
@@ -804,16 +898,17 @@ func (o *stickyObserver) runRound(ctx context.Context, explicitTags []string) {
 					return
 				}
 				idx := int(nextIdx.Add(1) - 1)
-				if idx >= len(tags) {
+				if idx >= len(probeOrder) {
 					return
 				}
-				outboundTag := tags[idx]
+				outboundTag := probeOrder[idx]
 				delayMs, ok := o.probeTag(ctx, outboundTag)
-				samples[idx] = ProbeSample{
+				samples[tagIndex[outboundTag]] = ProbeSample{
 					Tag:     outboundTag,
 					OK:      ok,
 					DelayMs: delayMs,
 				}
+				maybeApplyProvisional(outboundTag, ok)
 			}
 		}()
 	}
@@ -821,16 +916,13 @@ func (o *stickyObserver) runRound(ctx context.Context, explicitTags []string) {
 	if ctx.Err() != nil {
 		return
 	}
-	if len(explicitTags) == 0 {
-		o.pruneProbeClients(tags)
-	}
 
 	o.mu.Lock()
 	now := o.nowFn()
 	selected, changed, reason := o.engine.Evaluate(samples, now)
 	o.mu.Unlock()
 
-	if changed {
+	if changed || (provisionalTarget != "" && selected != "" && selected != provisionalTarget) {
 		o.applyOverride(selected, reason)
 	}
 }
@@ -856,8 +948,9 @@ func (o *stickyObserver) applyOverride(target, reason string) {
 func (o *stickyObserver) probeTag(ctx context.Context, tag string) (int64, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, o.probeTimeout)
 	defer cancel()
+	probeCtx = context.WithValue(probeCtx, probeTagCtxKey{}, tag)
 
-	client := o.getProbeClient(tag)
+	client := o.getProbeClient()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, o.probeURL, nil)
 	if err != nil {
 		return 0, false
@@ -869,7 +962,6 @@ func (o *stickyObserver) probeTag(ctx context.Context, tag string) (int64, bool)
 	if err != nil {
 		return 0, false
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 	delay := time.Since(start).Milliseconds()
 	if delay < 1 {

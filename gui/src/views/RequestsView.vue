@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import {
@@ -27,6 +27,7 @@ import {
   formatMs,
   formatTime,
   protocolBadge,
+  requestSearchText,
   statusOutcomeColor,
   statusOutcomeText,
   targetAddress,
@@ -65,6 +66,30 @@ const viewMode = computed<"list" | "cards">({
 });
 
 const query = ref("");
+const appliedQuery = ref("");
+let queryTimer: ReturnType<typeof setTimeout> | undefined;
+onScopeDispose(() => {
+  if (queryTimer !== undefined) clearTimeout(queryTimer);
+});
+watch(
+  query,
+  (next) => {
+    const val = next ?? "";
+    if (queryTimer !== undefined) {
+      clearTimeout(queryTimer);
+      queryTimer = undefined;
+    }
+    if (!val.trim() || records.value.length <= 200) {
+      appliedQuery.value = val;
+      return;
+    }
+    queryTimer = setTimeout(() => {
+      queryTimer = undefined;
+      appliedQuery.value = val;
+    }, 100);
+  },
+  { flush: "sync" },
+);
 const statusFilter = ref("all");
 const kindFilter = ref("all");
 const groupFilter = ref("all");
@@ -78,7 +103,7 @@ const detailOpen = ref(false);
 
 const CARD_PAGE = 60;
 const cardLimit = ref(CARD_PAGE);
-watch([query, statusFilter, kindFilter, groupFilter, sortBy, viewMode], () => {
+watch([appliedQuery, statusFilter, kindFilter, groupFilter, sortBy, viewMode], () => {
   cardLimit.value = CARD_PAGE;
 });
 watch(isNarrow, (narrow) => {
@@ -124,26 +149,23 @@ const sortItems = computed(() => [
 ]);
 
 const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase();
+  const q = appliedQuery.value.trim().toLowerCase();
   const st = statusFilter.value;
   const k = kindFilter.value;
   const grp = groupFilter.value;
-  let list = records.value.filter((r) => {
-    if (st !== "all" && r.status !== st) return false;
-    if (k !== "all" && r.kind !== k) return false;
-    if (grp !== "all" && r.group !== grp) return false;
-    if (!q) return true;
-    return (
-      r.host.toLowerCase().includes(q) ||
-      (r.path ?? "").toLowerCase().includes(q) ||
-      (r.ruleDesc ?? "").toLowerCase().includes(q) ||
-      (r.group ?? "").toLowerCase().includes(q) ||
-      (r.effectiveNode ?? "").toLowerCase().includes(q) ||
-      (r.inboundTag ?? "").toLowerCase().includes(q) ||
-      (r.sourceAddr ?? "").toLowerCase().includes(q) ||
-      (r.error ?? "").toLowerCase().includes(q)
-    );
-  });
+  const src = records.value;
+  let list: RequestRecord[];
+  if (!q && st === "all" && k === "all" && grp === "all") {
+    list = src;
+  } else {
+    list = src.filter((r) => {
+      if (st !== "all" && r.status !== st) return false;
+      if (k !== "all" && r.kind !== k) return false;
+      if (grp !== "all" && r.group !== grp) return false;
+      if (!q) return true;
+      return requestSearchText(r).includes(q);
+    });
+  }
   if (sortBy.value === "latency") {
     list = list
       .slice()
@@ -238,9 +260,14 @@ async function onDisconnect(id: number) {
 }
 
 function relayHopCount(rec: RequestRecord): number {
-  return (rec.chain ?? []).filter(
-    (h) => h.role === "dialerProxy" || h.role === "proxySettings",
-  ).length;
+  const chain = rec.chain;
+  if (!chain || !chain.length) return 0;
+  let count = 0;
+  for (let i = 0; i < chain.length; i++) {
+    const role = chain[i].role;
+    if (role === "dialerProxy" || role === "proxySettings") count++;
+  }
+  return count;
 }
 
 useHotkeys((event) => {
@@ -603,6 +630,7 @@ onMounted(() => {
           >
             <template #default="{ item }">
               <div
+                :key="item.id"
                 class="req-table__row"
                 role="button"
                 tabindex="0"

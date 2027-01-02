@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mohae/deepcopy"
 	"github.com/v2rayA/RoutingA"
 	"github.com/v2rayA/v2rayA/db/configure"
 	"github.com/v2rayA/v2rayA/kernel/coreObj"
@@ -124,7 +123,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 		Type:        "field",
 		RuleTag:     "builtin:apple-push",
 		OutboundTag: "direct",
-		InboundTag:  deepcopy.Copy(inbounds).([]string),
+		InboundTag:  slices.Clone(inbounds),
 		Domain:      []string{"domain:push-apple.com.akadns.net", "domain:push.apple.com"},
 	})
 	useSeparateLoyalsoldier := asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") && !asset.SameRuntimeAsset("LoyalsoldierSite.dat", "geosite.dat")
@@ -137,7 +136,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					Type:        "field",
 					RuleTag:     "whitelist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:geolocation-!cn"},
 				})
 		} else {
@@ -146,7 +145,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					Type:        "field",
 					RuleTag:     "whitelist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"geosite:geolocation-!cn"},
 				})
 		}
@@ -155,7 +154,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 				Type:        "field",
 				RuleTag:     "whitelist:google",
 				OutboundTag: firstOutboundTag,
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 				// https://github.com/v2rayA/v2rayA/issues/285
 				Domain: []string{"geosite:google"},
 			},
@@ -163,21 +162,21 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 				Type:        "field",
 				RuleTag:     "whitelist:cn-domain",
 				OutboundTag: "direct",
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 				Domain:      []string{"geosite:cn"},
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
 				RuleTag:     "whitelist:hk-mo-ip",
 				OutboundTag: firstOutboundTag,
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 				IP:          []string{"geoip:hk", "geoip:mo"},
 			},
 			coreObj.RoutingRule{
 				Type:        "field",
 				RuleTag:     "whitelist:private-cn-ip",
 				OutboundTag: "direct",
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 				IP:          []string{"geoip:private", "geoip:cn"},
 			},
 		)
@@ -188,14 +187,14 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					Type:        "field",
 					RuleTag:     "gfwlist:gfw",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:gfw"},
 				},
 				coreObj.RoutingRule{
 					Type:        "field",
 					RuleTag:     "gfwlist:greatfire",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"ext:LoyalsoldierSite.dat:greatfire"},
 				})
 		} else if asset.DoesV2rayAssetExist("LoyalsoldierSite.dat") {
@@ -204,14 +203,14 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					Type:        "field",
 					RuleTag:     "gfwlist:gfw",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"geosite:gfw"},
 				},
 				coreObj.RoutingRule{
 					Type:        "field",
 					RuleTag:     "gfwlist:greatfire",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"geosite:greatfire"},
 				})
 		} else {
@@ -220,7 +219,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 					Type:        "field",
 					RuleTag:     "gfwlist:geolocation-!cn",
 					OutboundTag: firstOutboundTag,
-					InboundTag:  deepcopy.Copy(inbounds).([]string),
+					InboundTag:  slices.Clone(inbounds),
 					Domain:      []string{"geosite:geolocation-!cn"},
 				})
 		}
@@ -230,7 +229,7 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 				Type:        "field",
 				RuleTag:     "gfwlist:telegram-ip",
 				OutboundTag: firstOutboundTag,
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 				// From: https://github.com/Loyalsoldier/geoip/blob/release/text/telegram.txt
 				IP: []string{"91.105.192.0/23", "91.108.4.0/22", "91.108.8.0/21", "91.108.16.0/21", "91.108.56.0/22",
 					"95.161.64.0/20", "149.154.160.0/20", "185.76.151.0/24", "2001:67c:4e8::/48", "2001:b28:f23c::/47",
@@ -240,11 +239,11 @@ func (t *Template) AppendRoutingRuleByMode(mode configure.RulePortMode, inbounds
 				Type:        "field",
 				RuleTag:     "gfwlist:default-direct",
 				OutboundTag: "direct",
-				InboundTag:  deepcopy.Copy(inbounds).([]string),
+				InboundTag:  slices.Clone(inbounds),
 			},
 		)
 	case configure.RoutingAMode:
-		if err := parseRoutingA(t, deepcopy.Copy(inbounds).([]string)); err != nil {
+		if err := parseRoutingA(t, slices.Clone(inbounds)); err != nil {
 			return err
 		}
 	}
@@ -449,12 +448,12 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 			}
 		case RoutingA.Routing:
 			routingAIdx++
-			rr := deepcopy.Copy(coreObj.RoutingRule{
+			rr := coreObj.RoutingRule{
 				Type:        "field",
 				RuleTag:     "routingA:" + strconv.Itoa(routingAIdx),
 				OutboundTag: resolveTarget(rule.Out),
-				InboundTag:  routingInboundTags,
-			}).(coreObj.RoutingRule)
+				InboundTag:  slices.Clone(routingInboundTags),
+			}
 			for _, f := range rule.And {
 				switch f.Name {
 				case "domain", "domains":
@@ -532,9 +531,11 @@ func parseRoutingA(t *Template, routingInboundTags []string) error {
 // It does NOT create any inbounds or outbounds - only routing rules.
 func parseRoutingARules(rulesText string, inboundTag string) (rules []coreObj.RoutingRule, err error) {
 	lines := strings.Split(rulesText, "\n")
-	hardcodeReplacement := regexp.MustCompile(`\$\$.+?\$\$`)
 	for i := range lines {
-		hardcodes := hardcodeReplacement.FindAllString(lines[i], -1)
+		if !strings.Contains(lines[i], "$$") {
+			continue
+		}
+		hardcodes := routingAHardcodeRegexp.FindAllString(lines[i], -1)
 		for _, hardcode := range hardcodes {
 			env := strings.TrimSuffix(strings.TrimPrefix(hardcode, "$$"), "$$")
 			val, ok := os.LookupEnv(env)
@@ -555,12 +556,12 @@ func parseRoutingARules(rulesText string, inboundTag string) (rules []coreObj.Ro
 		switch rule := rule.(type) {
 		case RoutingA.Routing:
 			customRuleIdx++
-			rr := deepcopy.Copy(coreObj.RoutingRule{
+			rr := coreObj.RoutingRule{
 				Type:        "field",
 				RuleTag:     "custom:" + inboundTag + ":routingA:" + strconv.Itoa(customRuleIdx),
 				OutboundTag: rule.Out,
 				InboundTag:  []string{inboundTag},
-			}).(coreObj.RoutingRule)
+			}
 			for _, f := range rule.And {
 				switch f.Name {
 				case "domain", "domains":

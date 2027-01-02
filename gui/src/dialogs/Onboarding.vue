@@ -3,7 +3,7 @@ export { shouldShowOnboarding } from "./onboardingState";
 </script>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from "vue";
+import { defineAsyncComponent, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   mdiBookOpenPageVariantOutline,
@@ -14,10 +14,15 @@ import {
   mdiTrayArrowDown,
 } from "@mdi/js";
 import { useDialog } from "@/composables/useDialog";
-import ImportDialog from "@/dialogs/Import.vue";
-import ServerDialog from "@/dialogs/Server/index.vue";
-import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
 import { useAppStore } from "@/stores/app";
+
+const ImportDialog = defineAsyncComponent(() => import("@/dialogs/Import.vue"));
+const ServerDialog = defineAsyncComponent(
+  () => import("@/dialogs/Server/index.vue"),
+);
+const RoutingADialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/RoutingA.vue"),
+);
 
 defineOptions({ name: "OnboardingDialog" });
 const emit = defineEmits<{ close: [finished?: boolean] }>();

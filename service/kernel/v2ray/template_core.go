@@ -56,6 +56,7 @@ type Template struct {
 	hasAutoPinCandidates  bool                               `json:"-"`
 	autoPinOutbounds      map[string]struct{}                `json:"-"`
 	transparentModeMerged bool                               `json:"-"`
+	hasDnsModule          bool                               `json:"-"`
 }
 
 func (t *Template) Close() error {
@@ -64,7 +65,29 @@ func (t *Template) Close() error {
 	for _, f := range closes {
 		f()
 	}
+	if t.ApiPort > 0 {
+		defaultCoreAPIPool.closePort(t.ApiPort)
+	}
 	return nil
+}
+
+// TrimAfterSerialize releases large config AST structures that are only needed
+// while building and writing config.json, keeping the runtime metadata fields
+// queried while the core is running (Inbounds, EffectiveOutbound, Generation,
+// GroupStrategies, OutboundTags/Refs, Tag2Link, ReqMeta, MultiObservatory, Setting, certPins).
+func (t *Template) TrimAfterSerialize() {
+	if t == nil {
+		return
+	}
+	if t.DnsModuleConfig != nil {
+		t.hasDnsModule = true
+	}
+	t.Outbounds = nil
+	t.Routing.Rules = nil
+	t.Routing.Balancers = nil
+	t.DNS = nil
+	t.DnsModuleConfig = nil
+	t.serverInfoMap = nil
 }
 
 func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Template, err error) {
@@ -120,7 +143,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 		t.Log = nil
 	}
 	// Validate and isolate unsupported/invalid nodes without breaking healthy groups/subscriptions.
-	validInfos, origIndices, deadGroups, isolatedByLink, err := t.filterValidServerInfos(serverInfos, setting)
+	validInfos, origIndices, deadGroups, isolatedByLink, cachedConfigs, err := t.filterValidServerInfos(serverInfos, setting)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +156,7 @@ func NewTemplate(serverInfos []serverInfo, setting *configure.Setting) (t *Templ
 	}
 	serverData := NewServerData(validInfos)
 	// resolve Outbounds
-	_, validTags, err := t.resolveOutbounds(serverData)
+	_, validTags, err := t.resolveOutboundsWithCache(serverData, cachedConfigs)
 	if err != nil {
 		return nil, err
 	}

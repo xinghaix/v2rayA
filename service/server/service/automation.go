@@ -106,13 +106,15 @@ func fetchSubscriptionForAutomationWithUA(ctx context.Context, address, userAgen
 }
 
 func findSubscriptionByDatabaseID(id int64) (int, *configure.SubscriptionRaw) {
-	subscriptions := configure.GetSubscriptions()
-	for index := range subscriptions {
-		if subscriptions[index].DatabaseID == id {
-			return index, &subscriptions[index]
-		}
+	index := configure.GetSubscriptionIndexByDatabaseID(id)
+	if index < 0 {
+		return -1, nil
 	}
-	return -1, nil
+	sub := configure.GetSubscription(index)
+	if sub == nil || sub.DatabaseID != id {
+		return -1, nil
+	}
+	return index, sub
 }
 
 func (a *automation) applyUpdate(ctx context.Context, observed *configure.SubscriptionRaw, nodes []serverObj.ServerObj, meta subscriptionMetadata) (*configure.SubscriptionRaw, error) {
@@ -178,7 +180,7 @@ func prioritizeSubscriptionProbeNodes(sub *configure.SubscriptionRaw, nodes []se
 	if len(nodes) <= 1 || sub == nil {
 		return nodes
 	}
-	subIndex, _ := findSubscriptionByDatabaseID(sub.DatabaseID)
+	subIndex := configure.GetSubscriptionIndexByDatabaseID(sub.DatabaseID)
 	if subIndex < 0 {
 		return nodes
 	}
@@ -214,6 +216,15 @@ func prioritizeSubscriptionProbeNodes(sub *configure.SubscriptionRaw, nodes []se
 }
 
 func (a *automation) subscriptionUnavailable(ctx context.Context, sub *configure.SubscriptionRaw, probeURL string, state *subscriptionSchedule) (bool, error) {
+	if sub != nil && sub.Servers == nil {
+		// step() loads metadata only; load server rows lazily only when actually probing.
+		ConfigurationMu.Lock()
+		_, full := findSubscriptionByDatabaseID(sub.DatabaseID)
+		ConfigurationMu.Unlock()
+		if full != nil {
+			sub = full
+		}
+	}
 	nodes := cloneProbeNodes(subscriptionNodes(sub))
 	for _, node := range nodes {
 		if node == nil {
@@ -405,7 +416,7 @@ func (a *automation) step(parent context.Context) time.Time {
 	}()
 
 	ConfigurationMu.Lock()
-	subs := configure.GetSubscriptions()
+	subs := configure.GetSubscriptionMetas()
 	probeURL := configure.GetOutboundSetting(configure.DefaultOutboundName).ProbeURL
 	ConfigurationMu.Unlock()
 	if probeURL == "" {

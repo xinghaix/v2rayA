@@ -28,7 +28,8 @@ func platformOwnerOf(proto string, src netip.AddrPort) ([]owner, error) {
 	return []owner{{pid: pid, name: processName(pid)}}, nil
 }
 
-func platformExcluded(proto string, src netip.AddrPort, selfPids map[uint32]struct{}, names map[string]struct{}) bool {
+func platformExcluded(proto string, flow Flow, selfPids map[uint32]struct{}, names map[string]struct{}) bool {
+	src := flow.Source
 	pid, ok, err := platformOwnerPid(proto, src)
 	if err != nil {
 		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: ", err)

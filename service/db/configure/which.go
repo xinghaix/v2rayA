@@ -7,6 +7,7 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -281,6 +282,33 @@ func (w *Which) Ping(loc *Locator, timeout time.Duration) (err error) {
 // leave the host. The dashboard uses this to keep transparent interception
 // installed while its own probe sockets bypass it.
 func (w *Which) PingWithDialer(loc *Locator, timeout time.Duration, dialer *net.Dialer) (err error) {
+	return w.PingWithDialerAndLookup(loc, timeout, dialer, nil)
+}
+
+func supportsUDPQuicProbe(obj interface {
+	GetProtocol() string
+	ProtoToShow() string
+}) bool {
+	if obj == nil {
+		return true
+	}
+	proto := strings.ToLower(strings.TrimSpace(obj.GetProtocol()))
+	switch proto {
+	case "", "hysteria", "hy1", "hysteria2", "hy2", "tuic", "juicity", "wireguard", "plugin":
+		return true
+	}
+	show := strings.ToLower(obj.ProtoToShow())
+	return strings.Contains(show, "quic") || strings.Contains(show, "kcp") || strings.Contains(show, "h3") || strings.Contains(show, "plugin")
+}
+
+// PingWithDialerAndLookup behaves like PingWithDialer, allowing batch callers
+// to inject a shared/cached hostname resolver to avoid duplicate DNS queries.
+func (w *Which) PingWithDialerAndLookup(
+	loc *Locator,
+	timeout time.Duration,
+	dialer *net.Dialer,
+	lookup func(host string) ([]string, error),
+) (err error) {
 	if w.TYPE == SubscriptionType {
 		return fmt.Errorf("you cannot ping a subscription")
 	}
@@ -292,7 +320,11 @@ func (w *Which) PingWithDialer(loc *Locator, timeout time.Duration, dialer *net.
 	host := tsr.ServerObj.GetHostname()
 	if net.ParseIP(host) == nil {
 		var hosts []string
-		hosts, err = resolv.LookupHostWithDialer(host, dialer)
+		if lookup != nil {
+			hosts, err = lookup(host)
+		} else {
+			hosts, err = resolv.LookupHostWithDialer(host, dialer)
+		}
 		if err != nil || len(hosts) <= 0 {
 			if err != nil {
 				w.Latency = err.Error()
@@ -311,13 +343,15 @@ func (w *Which) PingWithDialer(loc *Locator, timeout time.Duration, dialer *net.
 		w.Latency = fmt.Sprintf("%.0fms", time.Since(t).Seconds()*1000)
 		return
 	}
-	// A node whose server speaks QUIC listens on UDP only, and the refused TCP
-	// dial says nothing about it: ask its UDP port before calling it unreachable.
-	roundTrip, probeErr := pingUDP(dialer, host, tsr.ServerObj.GetPort(), timeout)
-	if probeErr == nil {
-		log.Debug("Ping: TCP to %v failed (%v), QUIC round trip %v", addr, e, roundTrip)
-		w.Latency = fmt.Sprintf("%.0fms", roundTrip.Seconds()*1000)
-		return
+	// Only probe UDP/QUIC for protocols that can actually listen on UDP/QUIC;
+	// dead TCP-only nodes would otherwise stall an extra round-trip timeout.
+	if supportsUDPQuicProbe(tsr.ServerObj) {
+		roundTrip, probeErr := pingUDP(dialer, host, tsr.ServerObj.GetPort(), timeout)
+		if probeErr == nil {
+			log.Debug("Ping: TCP to %v failed (%v), QUIC round trip %v", addr, e, roundTrip)
+			w.Latency = fmt.Sprintf("%.0fms", roundTrip.Seconds()*1000)
+			return
+		}
 	}
 	log.Debug("Ping: %v", e)
 	w.Latency = "TIMEOUT"

@@ -15,9 +15,10 @@ func TestCacheHitDecreasesRecordTTLs(t *testing.T) {
 	response := newTestDNSResponse("example.com", TypeA, dns.RcodeSuccess, 150)
 	cache.Set(key, response, 150)
 
-	entry := cache.entries[key].Value.(*CacheEntry)
-	entry.StoredAt = time.Now().Add(-75 * time.Second)
-	entry.ExpiresAt = time.Now().Add(time.Minute)
+	entry := cache.entries[key]
+	now := cacheNowMono()
+	entry.storedMono = now - int64(75*time.Second)
+	entry.expiresMono = now + int64(time.Minute)
 
 	cached, ok := cache.Get(key)
 	if !ok {

@@ -4,14 +4,18 @@
 // app bar at this width: the page titles itself and carries the theme,
 // language and account menus; the core's state lives on the dashboard.
 // The menu button by the version folds it to the rail.
+import { defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { mdiBackburger, mdiForwardburger } from "@mdi/js";
 import { useRtl } from "vuetify";
 import { destinations } from "./destinations";
 import { useDialog } from "@/composables";
-import AboutDialog from "@/views/settings/AboutDialog.vue";
 import { useAppStore } from "@/stores/app";
 import BrandShape from "./BrandShape.vue";
+
+const AboutDialog = defineAsyncComponent(
+  () => import("@/views/settings/AboutDialog.vue"),
+);
 
 const emit = defineEmits<{ fold: [] }>();
 const { t } = useI18n();

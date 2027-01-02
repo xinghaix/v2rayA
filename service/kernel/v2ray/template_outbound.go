@@ -325,6 +325,12 @@ func (t *Template) HasObservedGroup(outbound string) bool {
 	return false
 }
 
+type outboundConfigCacheKey struct {
+	obj            serverObj.ServerObj
+	pluginPort     int
+	autoPinEnabled bool
+}
+
 // filterValidServerInfos validates each connected node's outbound configuration
 // up front so unsupported or malformed nodes never block healthy nodes in the
 // same subscription/group or in other subscriptions/groups.
@@ -332,9 +338,9 @@ func (t *Template) HasObservedGroup(outbound string) bool {
 // an error; any secondary group whose members all failed is reported in
 // deadGroups so callers can isolate it fail-closed via blackhole without
 // crashing healthy groups.
-func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, map[string]string, error) {
+func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *configure.Setting) ([]serverInfo, []int, []string, map[string]string, map[outboundConfigCacheKey]serverObj.Configuration, error) {
 	if len(serverInfos) == 0 {
-		return serverInfos, nil, nil, nil, nil
+		return serverInfos, nil, nil, nil, nil, nil
 	}
 	if setting == nil {
 		setting = t.Setting
@@ -344,6 +350,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 	}
 	valid := make([]serverInfo, 0, len(serverInfos))
 	origIndices := make([]int, 0, len(serverInfos))
+	cachedConfigs := make(map[outboundConfigCacheKey]serverObj.Configuration, len(serverInfos))
 	var groupOrder []string
 	groupSeen := make(map[string]bool)
 	groupValid := make(map[string]int)
@@ -368,26 +375,40 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			log.Warn("[v2ray] skipping invalid node in outbound group %q: %v", group, err)
 			continue
 		}
-		autoPinnedCert, _ := t.lookupAutoPinnedCert(info.Info, info.AutoPinEnabled)
-		if _, err := info.Info.Configuration(serverObj.PriorInfo{
-			Variant:              t.Variant,
-			CoreVersion:          t.CoreVersion,
-			Tag:                  "probe",
-			PluginPort:           info.PluginPort,
-			Backend:              resolveEffectiveBackend(info.Info, setting),
-			AutoPinnedCertSha256: autoPinnedCert,
-		}); err != nil {
-			if firstErr == nil {
-				firstErr = err
+		key := outboundConfigCacheKey{
+			obj:            info.Info,
+			pluginPort:     info.PluginPort,
+			autoPinEnabled: info.AutoPinEnabled,
+		}
+		if _, alreadyValid := cachedConfigs[key]; !alreadyValid {
+			autoPinnedCert, _ := t.lookupAutoPinnedCert(info.Info, info.AutoPinEnabled)
+			cfg, err := info.Info.Configuration(serverObj.PriorInfo{
+				Variant:              t.Variant,
+				CoreVersion:          t.CoreVersion,
+				Tag:                  "probe",
+				PluginPort:           info.PluginPort,
+				Backend:              resolveEffectiveBackend(info.Info, setting),
+				AutoPinnedCertSha256: autoPinnedCert,
+			})
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				if groupFirstErr[group] == nil {
+					groupFirstErr[group] = err
+				}
+				if link := info.Info.ExportToURL(); link != "" {
+					isolatedByLink[link] = err.Error()
+				}
+				log.Warn("[v2ray] skipping unsupported/invalid node %q in outbound group %q: %v", info.Info.GetName(), group, err)
+				continue
 			}
-			if groupFirstErr[group] == nil {
-				groupFirstErr[group] = err
+			// Only cache single-outbound configurations; multi-outbound chains
+			// derive child dialer tags from PriorInfo.Tag and must be rebuilt with
+			// the real outbound tag.
+			if len(cfg.ExtraOutbounds) == 0 {
+				cachedConfigs[key] = cfg
 			}
-			if link := info.Info.ExportToURL(); link != "" {
-				isolatedByLink[link] = err.Error()
-			}
-			log.Warn("[v2ray] skipping unsupported/invalid node %q in outbound group %q: %v", info.Info.GetName(), group, err)
-			continue
 		}
 		valid = append(valid, info)
 		origIndices = append(origIndices, i)
@@ -395,7 +416,7 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 	}
 
 	if len(valid) == 0 {
-		return nil, nil, nil, nil, firstErr
+		return nil, nil, nil, nil, nil, firstErr
 	}
 
 	var deadGroups []string
@@ -405,11 +426,16 @@ func (t *Template) filterValidServerInfos(serverInfos []serverInfo, setting *con
 			deadGroups = append(deadGroups, group)
 		}
 	}
-	return valid, origIndices, deadGroups, isolatedByLink, nil
+	return valid, origIndices, deadGroups, isolatedByLink, cachedConfigs, nil
 }
 
-func (t *Template) resolveOutbounds(
+func (t *Template) resolveOutbounds(serverData *ServerData) (supportUDP map[string]bool, outboundTags []string, err error) {
+	return t.resolveOutboundsWithCache(serverData, nil)
+}
+
+func (t *Template) resolveOutboundsWithCache(
 	serverData *ServerData,
+	cachedConfigs map[outboundConfigCacheKey]serverObj.Configuration,
 ) (supportUDP map[string]bool, outboundTags []string, err error) {
 
 	supportUDP = make(map[string]bool)
@@ -456,16 +482,25 @@ func (t *Template) resolveOutbounds(
 			} else {
 				// pure outbound
 				outboundTag := sInfo.OutboundName
-				c, err := obj.Configuration(serverObj.PriorInfo{
-					Variant:              t.Variant,
-					CoreVersion:          t.CoreVersion,
-					Tag:                  outboundTag,
-					PluginPort:           sInfo.PluginPort,
-					Backend:              resolveEffectiveBackend(obj, setting),
-					AutoPinnedCertSha256: t.resolveAutoPinnedCertForOutbounds(obj, sInfo.AutoPinEnabled, outboundTag),
-				})
-				if err != nil {
-					return nil, nil, err
+				autoPin := t.resolveAutoPinnedCertForOutbounds(obj, sInfo.AutoPinEnabled, outboundTag)
+				var c serverObj.Configuration
+				cacheKey := outboundConfigCacheKey{obj: obj, pluginPort: sInfo.PluginPort, autoPinEnabled: sInfo.AutoPinEnabled}
+				if cached, ok := cachedConfigs[cacheKey]; ok {
+					delete(cachedConfigs, cacheKey)
+					c = cached
+					c.CoreOutbound.Tag = outboundTag
+				} else {
+					c, err = obj.Configuration(serverObj.PriorInfo{
+						Variant:              t.Variant,
+						CoreVersion:          t.CoreVersion,
+						Tag:                  outboundTag,
+						PluginPort:           sInfo.PluginPort,
+						Backend:              resolveEffectiveBackend(obj, setting),
+						AutoPinnedCertSha256: autoPin,
+					})
+					if err != nil {
+						return nil, nil, err
+					}
 				}
 				// Store server info for this outbound
 				t.serverInfoMap[outboundTag] = sInfo
@@ -488,16 +523,26 @@ func (t *Template) resolveOutbounds(
 					autoPinOutbounds = append(autoPinOutbounds, v.name)
 				}
 			}
-			c, err := obj.Configuration(serverObj.PriorInfo{
-				Variant:              t.Variant,
-				CoreVersion:          t.CoreVersion,
-				Tag:                  outboundTag,
-				PluginPort:           0,
-				Backend:              resolveEffectiveBackend(obj, setting),
-				AutoPinnedCertSha256: t.resolveAutoPinnedCertForOutbounds(obj, len(autoPinOutbounds) > 0, autoPinOutbounds...),
-			})
-			if err != nil {
-				return nil, nil, err
+			autoPinEnabled := len(autoPinOutbounds) > 0
+			autoPin := t.resolveAutoPinnedCertForOutbounds(obj, autoPinEnabled, autoPinOutbounds...)
+			var c serverObj.Configuration
+			cacheKey := outboundConfigCacheKey{obj: obj, pluginPort: 0, autoPinEnabled: autoPinEnabled}
+			if cached, ok := cachedConfigs[cacheKey]; ok {
+				delete(cachedConfigs, cacheKey)
+				c = cached
+				c.CoreOutbound.Tag = outboundTag
+			} else {
+				c, err = obj.Configuration(serverObj.PriorInfo{
+					Variant:              t.Variant,
+					CoreVersion:          t.CoreVersion,
+					Tag:                  outboundTag,
+					PluginPort:           0,
+					Backend:              resolveEffectiveBackend(obj, setting),
+					AutoPinnedCertSha256: autoPin,
+				})
+				if err != nil {
+					return nil, nil, err
+				}
 			}
 			t.serverInfoMap[outboundTag] = balancers[0].serverInfo
 			extraOutbounds = append(extraOutbounds, c.ExtraOutbounds...)

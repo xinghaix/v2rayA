@@ -23,25 +23,29 @@ const max = computed(() => {
   return m;
 });
 
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 /** curve joins the samples with quadratic curves through their midpoints without intermediate tuple arrays */
 function curve(series: number[], scaleMax: number): string {
   const n = series.length;
   if (n < 2) return "";
   const step = width / (n - 1);
-  const yAt = (i: number) => height - (series[i] / scaleMax) * plot;
+  const yAt = (i: number) => round2(height - (series[i] / scaleMax) * plot);
   let d = `M0,${yAt(0)}`;
   let cx = step;
   let cy = yAt(1);
   for (let i = 1; i < n - 1; i++) {
     const nx = (i + 1) * step;
     const ny = yAt(i + 1);
-    const mx = (cx + nx) / 2;
-    const my = (cy + ny) / 2;
-    d += ` Q${cx},${cy} ${mx},${my}`;
+    const mx = round2((cx + nx) / 2);
+    const my = round2((cy + ny) / 2);
+    d += ` Q${round2(cx)},${cy} ${mx},${my}`;
     cx = nx;
     cy = ny;
   }
-  return `${d} L${(n - 1) * step},${yAt(n - 1)}`;
+  return `${d} L${round2((n - 1) * step)},${yAt(n - 1)}`;
 }
 const downLine = computed(() => curve(props.down, max.value));
 const downArea = computed(() =>

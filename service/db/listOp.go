@@ -432,6 +432,138 @@ func ServersGetAll() (list [][]byte, err error) {
 	return list, rows.Err()
 }
 
+// SubscriptionUpdateMeta updates only subscription metadata columns without
+// deleting or rewriting any rows in the servers table.
+func SubscriptionUpdateMeta(index int, row SubscriptionRow, beforeSet func(tx *sql.Tx) error) error {
+	nodeDns := row.NodeDns
+	if nodeDns == "" {
+		nodeDns = "auto"
+	}
+	autoSelect := 0
+	if row.AutoSelect {
+		autoSelect = 1
+	}
+	updateMode := row.UpdateMode
+	if updateMode == "" {
+		updateMode = "disabled"
+	}
+	failureMin := row.FailureIntervalMinutes
+	if failureMin < 1 {
+		failureMin = 1
+	}
+	temporary := 0
+	if row.Temporary {
+		temporary = 1
+	}
+	disabled := 0
+	if row.Disabled {
+		disabled = 1
+	}
+	runUpdate := func(q interface {
+		QueryRow(query string, args ...interface{}) *sql.Row
+	}) error {
+		var subID int64
+		err := q.QueryRow(
+			"UPDATE subscriptions SET address = ?, remarks = ?, profile_title = ?, status = ?, info = ?, auto_select = ?, node_dns = ?, update_mode = ?, update_interval_minutes = ?, failure_interval_minutes = ?, allow_direct_recovery = ?, user_agent = ?, temporary = ?, disabled = ?, auto_pin_cert = ?, updated_at = CURRENT_TIMESTAMP WHERE sort = ? RETURNING id",
+			row.Address, row.Remarks, row.ProfileTitle, row.Status, row.Info, autoSelect, nodeDns, updateMode,
+			row.UpdateIntervalMinutes, failureMin, row.AllowDirectRecovery, row.UserAgent, temporary, disabled, row.AutoPinCert, index,
+		).Scan(&subID)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("ListSet: subscription at index %d not found", index)
+		}
+		return err
+	}
+	if beforeSet == nil {
+		return runUpdate(GetDB())
+	}
+	return ReadModifyWrite(func(tx *sql.Tx) error {
+		if err := beforeSet(tx); err != nil {
+			return err
+		}
+		return runUpdate(tx)
+	})
+}
+
+// SubscriptionServerSet updates a single subscription server row in place
+// without deleting and reinserting sibling servers of the subscription.
+func SubscriptionServerSet(subSort int, serverSort int, val interface{}) error {
+	b, err := jsoniter.Marshal(val)
+	if err != nil {
+		return err
+	}
+	result, err := GetDB().Exec(
+		"UPDATE servers SET config_json = ?, updated_at = CURRENT_TIMESTAMP WHERE type = 'subscription_server' AND sub_id = (SELECT id FROM subscriptions WHERE sort = ?) AND sort = ?",
+		string(b), subSort, serverSort,
+	)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SubscriptionSortByDatabaseID returns the 0-based sort index of the
+// subscription with the given database ID without loading any server rows.
+func SubscriptionSortByDatabaseID(id int64) (int, error) {
+	var sortIdx int
+	err := GetDB().QueryRow("SELECT sort FROM subscriptions WHERE id = ?", id).Scan(&sortIdx)
+	if err != nil {
+		return -1, err
+	}
+	return sortIdx, nil
+}
+
+// SubscriptionLoadMeta loads one subscription's metadata columns without
+// querying the servers table.
+func SubscriptionLoadMeta(index int) (*SubscriptionRow, error) {
+	var row SubscriptionRow
+	var autoSelectInt int
+	err := GetDB().QueryRow(
+		"SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, disabled, auto_pin_cert FROM subscriptions WHERE sort = ?", index,
+	).Scan(
+		&row.DatabaseID, &row.Address, &row.Remarks, &row.ProfileTitle, &row.Status, &row.Info,
+		&autoSelectInt, &row.NodeDns, &row.UpdateMode, &row.UpdateIntervalMinutes, &row.FailureIntervalMinutes,
+		&row.AllowDirectRecovery, &row.UserAgent, &row.Temporary, &row.Disabled, &row.AutoPinCert,
+	)
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("ListGet: can't get element from an empty list")
+	}
+	if err != nil {
+		return nil, err
+	}
+	row.AutoSelect = autoSelectInt != 0
+	return &row, nil
+}
+
+// SubscriptionsLoadMeta loads metadata for all subscriptions ordered by sort
+// without querying or decoding any server rows.
+func SubscriptionsLoadMeta() ([]SubscriptionRow, error) {
+	rows, err := GetDB().Query("SELECT id, address, remarks, profile_title, status, info, auto_select, node_dns, update_mode, update_interval_minutes, failure_interval_minutes, allow_direct_recovery, user_agent, temporary, disabled, auto_pin_cert FROM subscriptions ORDER BY sort")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []SubscriptionRow
+	for rows.Next() {
+		var row SubscriptionRow
+		var autoSelectInt int
+		if err := rows.Scan(
+			&row.DatabaseID, &row.Address, &row.Remarks, &row.ProfileTitle, &row.Status, &row.Info,
+			&autoSelectInt, &row.NodeDns, &row.UpdateMode, &row.UpdateIntervalMinutes, &row.FailureIntervalMinutes,
+			&row.AllowDirectRecovery, &row.UserAgent, &row.Temporary, &row.Disabled, &row.AutoPinCert,
+		); err != nil {
+			return nil, err
+		}
+		row.AutoSelect = autoSelectInt != 0
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
 // SubscriptionsLoadAll loads all subscriptions and their server JSON rows in
 // two sequential indexed queries (avoiding nested cursors and N+1 queries).
 func SubscriptionsLoadAll() ([]SubscriptionRow, error) {
@@ -528,7 +660,12 @@ func ListRemove(bucket, key string, indexes []int) error {
 }
 
 func ServersRemove(indexes []int) error {
-	return serversRemove(GetDB(), indexes)
+	if len(indexes) == 0 {
+		return fmt.Errorf("ListRemove: nothing to remove")
+	}
+	return ReadModifyWrite(func(tx *sql.Tx) error {
+		return serversRemove(tx, indexes)
+	})
 }
 
 // execer is what a removal needs from either the pool or one transaction.
@@ -547,18 +684,28 @@ func serversRemove(db execer, indexes []int) error {
 			return err
 		}
 	}
-	// Reorder remaining servers
+	// Compact remaining sort ordinals in O(N log N) instead of a correlated O(N^2) subquery,
+	// updating only rows whose ordinal actually shifted.
 	_, err := db.Exec(`
-		UPDATE servers SET sort = (
-			SELECT COUNT(*) FROM servers s2
-			WHERE s2.type = 'server' AND s2.sort < servers.sort
-		) WHERE type = 'server'
+		UPDATE servers
+		SET sort = ranked.new_sort
+		FROM (
+			SELECT id, ROW_NUMBER() OVER (ORDER BY sort, id) - 1 AS new_sort
+			FROM servers
+			WHERE type = 'server'
+		) AS ranked
+		WHERE servers.id = ranked.id AND servers.sort != ranked.new_sort
 	`)
 	return err
 }
 
 func SubscriptionsRemove(indexes []int) error {
-	return subscriptionsRemove(GetDB(), indexes)
+	if len(indexes) == 0 {
+		return fmt.Errorf("ListRemove: nothing to remove")
+	}
+	return ReadModifyWrite(func(tx *sql.Tx) error {
+		return subscriptionsRemove(tx, indexes)
+	})
 }
 
 func subscriptionsRemove(db execer, indexes []int) error {
@@ -591,12 +738,15 @@ func subscriptionsRemove(db execer, indexes []int) error {
 			return err
 		}
 	}
-	// Reorder remaining subscriptions
+	// Compact remaining subscription ordinals in O(N log N) without rewriting unchanged rows.
 	_, err := db.Exec(`
-		UPDATE subscriptions SET sort = (
-			SELECT COUNT(*) FROM subscriptions s2
-			WHERE s2.sort < subscriptions.sort
-		)
+		UPDATE subscriptions
+		SET sort = ranked.new_sort
+		FROM (
+			SELECT id, ROW_NUMBER() OVER (ORDER BY sort, id) - 1 AS new_sort
+			FROM subscriptions
+		) AS ranked
+		WHERE subscriptions.id = ranked.id AND subscriptions.sort != ranked.new_sort
 	`)
 	return err
 }

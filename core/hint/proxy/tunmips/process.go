@@ -58,19 +58,23 @@ func (e *exclusion) empty() bool {
 // treated as not excluded and the flow takes the normal route: proxying a
 // packet that should have gone direct is the safer mistake.
 func (e *exclusion) excluded(proto string, src netip.AddrPort) bool {
+	return e.excludedFlow(proto, Flow{Source: src})
+}
+
+func (e *exclusion) excludedFlow(proto string, flow Flow) bool {
 	if e == nil || e.empty() {
 		return false
 	}
 	if e.lookup == nil {
-		return platformExcluded(proto, src, e.selfPids, e.names)
+		return platformExcluded(proto, flow, e.selfPids, e.names)
 	}
-	owners, err := e.lookup(proto, src)
+	owners, err := e.lookup(proto, flow.Source)
 	if err != nil {
-		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: ", err)
+		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", flow.Source, " unknown: ", err)
 		return false
 	}
 	if len(owners) == 0 {
-		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: no socket")
+		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", flow.Source, " unknown: no socket")
 		return false
 	}
 	for _, o := range owners {

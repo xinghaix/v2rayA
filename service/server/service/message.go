@@ -1,10 +1,12 @@
 package service
 
 import (
-	"github.com/gorilla/websocket"
-	"github.com/v2rayA/v2rayA/kernel/v2ray"
+	"encoding/json"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/v2rayA/v2rayA/kernel/v2ray"
 )
 
 const (
@@ -13,18 +15,27 @@ const (
 	// telling connected clients that their session token has been revoked.
 	WsCloseSessionRevoked = 4401
 	closeWriteWait        = 200 * time.Millisecond
+	wsControlMaxBytes     = 4096
 )
 
 type MessageHandler struct {
-	conn  *websocket.Conn
-	boxes map[string]*v2ray.Box
-	// one writer goroutine per box; gorilla allows a single concurrent writer
-	writeMu sync.Mutex
+	conn *websocket.Conn
+
+	subMu  sync.Mutex
+	closed bool
+	cancels map[string]func()
+	outCh  chan v2ray.Message
+	doneCh chan struct{}
 }
 type Message struct {
 	ProduceTime int64       `json:"produce_time"`
 	Type        string      `json:"type"`
 	Body        interface{} `json:"body"`
+}
+
+type wsClientControlMsg struct {
+	Type   string   `json:"type"`
+	Topics []string `json:"topics"`
 }
 
 var (
@@ -73,15 +84,59 @@ func CloseAllMessageHandlers() {
 
 func NewMessageHandler(conn *websocket.Conn) *MessageHandler {
 	h := &MessageHandler{
-		conn:  conn,
-		boxes: make(map[string]*v2ray.Box),
+		conn:    conn,
+		cancels: make(map[string]func(), len(v2ray.ApiProducts)),
+		outCh:   make(chan v2ray.Message, v2ray.ApiFeedBoxSize*len(v2ray.ApiProducts)),
+		doneCh:  make(chan struct{}),
 	}
-	for _, product := range v2ray.ApiProducts {
-		box := v2ray.ApiFeed.SubscribeMessage(product)
-		h.boxes[product] = box
-	}
+	// Subscribe to all products by default for backward compatibility with
+	// clients that do not send explicit topic subscription control frames.
+	h.setTopics(v2ray.ApiProducts)
 	registerMessageHandler(h)
 	return h
+}
+
+func isValidApiProduct(topic string) bool {
+	for _, p := range v2ray.ApiProducts {
+		if p == topic {
+			return true
+		}
+	}
+	return false
+}
+
+// setTopics updates the active ApiFeed subscriptions for this WebSocket client.
+// "running_state" and "catalog_changed" always remain subscribed so core state
+// and catalog invalidations are never dropped even on background or non-dashboard tabs.
+func (h *MessageHandler) setTopics(topics []string) {
+	desired := map[string]struct{}{
+		"running_state":   {},
+		"catalog_changed": {},
+	}
+	for _, t := range topics {
+		if isValidApiProduct(t) {
+			desired[t] = struct{}{}
+		}
+	}
+
+	h.subMu.Lock()
+	defer h.subMu.Unlock()
+	if h.closed {
+		return
+	}
+	for prod, cancel := range h.cancels {
+		if _, keep := desired[prod]; !keep {
+			cancel()
+			delete(h.cancels, prod)
+		}
+	}
+	for prod := range desired {
+		if _, exists := h.cancels[prod]; !exists {
+			if cancel := v2ray.ApiFeed.SubscribeInto(prod, h.outCh); cancel != nil {
+				h.cancels[prod] = cancel
+			}
+		}
+	}
 }
 
 // CloseWithCode sends a bounded RFC 6455 close control frame before closing.
@@ -97,47 +152,54 @@ func (h *MessageHandler) CloseWithCode(code int, reason string) {
 // Close unregisters the handler, cancels feed subscriptions, and closes the socket.
 func (h *MessageHandler) Close() {
 	unregisterMessageHandler(h)
-	for product := range h.boxes {
-		h.boxes[product].Cancel()
+	h.subMu.Lock()
+	if !h.closed {
+		h.closed = true
+		for prod, cancel := range h.cancels {
+			cancel()
+			delete(h.cancels, prod)
+		}
+		close(h.doneCh)
 	}
+	h.subMu.Unlock()
 	_ = h.conn.Close()
 }
 
 // Read should be invoked only once
 func (h *MessageHandler) Read() {
 	defer h.Close()
+	h.conn.SetReadLimit(wsControlMaxBytes)
 	for {
-		if _, _, err := h.conn.ReadMessage(); err != nil {
-			//log.Println(err)
+		msgType, payload, err := h.conn.ReadMessage()
+		if err != nil {
 			break
+		}
+		if msgType != websocket.TextMessage || len(payload) == 0 {
+			continue
+		}
+		var ctrl wsClientControlMsg
+		if json.Unmarshal(payload, &ctrl) == nil && ctrl.Type == "subscribe" {
+			h.setTopics(ctrl.Topics)
 		}
 	}
 }
 
 // Write should be invoked only once
 func (h *MessageHandler) Write() {
-	defer func() {
-		h.conn.Close()
-	}()
-	var wg sync.WaitGroup
-	for _, box := range h.boxes {
-		wg.Add(1)
-		go func(box *v2ray.Box) {
-			defer wg.Done()
-			for msg := range box.Messages {
-				h.writeMu.Lock()
-				_ = h.conn.SetWriteDeadline(time.Now().Add(writeWait))
-				err := h.conn.WriteJSON(Message{
-					ProduceTime: msg.ProduceTime,
-					Type:        msg.Product,
-					Body:        msg.Body,
-				})
-				h.writeMu.Unlock()
-				if err != nil {
-					return
-				}
+	defer h.Close()
+	for {
+		select {
+		case <-h.doneCh:
+			return
+		case msg := <-h.outCh:
+			_ = h.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			if err := h.conn.WriteJSON(Message{
+				ProduceTime: msg.ProduceTime,
+				Type:        msg.Product,
+				Body:        msg.Body,
+			}); err != nil {
+				return
 			}
-		}(box)
+		}
 	}
-	wg.Wait()
 }

@@ -94,6 +94,7 @@ type UpstreamInstance struct {
 	poolMu              sync.Mutex
 	poolClosed          bool
 	idleConns           []pooledStreamConn
+	idleReaper          *time.Timer
 	consecutiveFailures int
 	cooldownUntil       time.Time
 }
@@ -170,6 +171,48 @@ func (u *UpstreamInstance) getTLSSessionCache() tls.ClientSessionCache {
 	return u.tlsSessionCache
 }
 
+func (u *UpstreamInstance) scheduleIdleReaperLocked(now time.Time) {
+	if u.poolClosed || len(u.idleConns) == 0 || u.idleReaper != nil {
+		return
+	}
+	// idleConns is kept oldest-first (FIFO at index 0, LIFO pop at tail).
+	delay := upstreamIdleConnMaxAge - now.Sub(u.idleConns[0].idleSince)
+	if delay < 50*time.Millisecond {
+		delay = 50 * time.Millisecond
+	}
+	u.idleReaper = time.AfterFunc(delay, u.reapExpiredIdleConns)
+}
+
+func (u *UpstreamInstance) reapExpiredIdleConns() {
+	u.poolMu.Lock()
+	u.idleReaper = nil
+	if u.poolClosed || len(u.idleConns) == 0 {
+		u.poolMu.Unlock()
+		return
+	}
+	now := time.Now()
+	var expired []net.Conn
+	keep := u.idleConns[:0]
+	for _, item := range u.idleConns {
+		if now.Sub(item.idleSince) >= upstreamIdleConnMaxAge {
+			expired = append(expired, item.conn)
+		} else {
+			keep = append(keep, item)
+		}
+	}
+	for i := len(keep); i < len(u.idleConns); i++ {
+		u.idleConns[i] = pooledStreamConn{}
+	}
+	u.idleConns = keep
+	if len(u.idleConns) > 0 {
+		u.scheduleIdleReaperLocked(now)
+	}
+	u.poolMu.Unlock()
+	for _, c := range expired {
+		_ = c.Close()
+	}
+}
+
 func (u *UpstreamInstance) popIdleConn(target string) net.Conn {
 	u.poolMu.Lock()
 	n := len(u.idleConns)
@@ -192,6 +235,10 @@ func (u *UpstreamInstance) popIdleConn(target string) net.Conn {
 		picked = item.conn
 		break
 	}
+	if len(u.idleConns) == 0 && u.idleReaper != nil {
+		u.idleReaper.Stop()
+		u.idleReaper = nil
+	}
 	u.poolMu.Unlock()
 	for _, c := range stale {
 		_ = c.Close()
@@ -204,35 +251,58 @@ func (u *UpstreamInstance) putIdleConn(target string, conn net.Conn) {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
+	now := time.Now()
 	u.poolMu.Lock()
 	if u.poolClosed {
 		u.poolMu.Unlock()
 		_ = conn.Close()
 		return
 	}
+	// Evict any expired head entries first so LIFO reuse does not starve cleanup.
+	var stale []net.Conn
+	if len(u.idleConns) > 0 && now.Sub(u.idleConns[0].idleSince) >= upstreamIdleConnMaxAge {
+		keep := u.idleConns[:0]
+		for _, item := range u.idleConns {
+			if now.Sub(item.idleSince) >= upstreamIdleConnMaxAge {
+				stale = append(stale, item.conn)
+			} else {
+				keep = append(keep, item)
+			}
+		}
+		for i := len(keep); i < len(u.idleConns); i++ {
+			u.idleConns[i] = pooledStreamConn{}
+		}
+		u.idleConns = keep
+	}
 	if len(u.idleConns) >= maxUpstreamIdleConns {
-		evicted := u.idleConns[0].conn
+		stale = append(stale, u.idleConns[0].conn)
 		copy(u.idleConns, u.idleConns[1:])
 		u.idleConns[len(u.idleConns)-1] = pooledStreamConn{
 			conn:      conn,
 			target:    target,
-			idleSince: time.Now(),
+			idleSince: now,
 		}
-		u.poolMu.Unlock()
-		_ = evicted.Close()
-		return
+	} else {
+		u.idleConns = append(u.idleConns, pooledStreamConn{
+			conn:      conn,
+			target:    target,
+			idleSince: now,
+		})
 	}
-	u.idleConns = append(u.idleConns, pooledStreamConn{
-		conn:      conn,
-		target:    target,
-		idleSince: time.Now(),
-	})
+	u.scheduleIdleReaperLocked(now)
 	u.poolMu.Unlock()
+	for _, c := range stale {
+		_ = c.Close()
+	}
 }
 
 func (u *UpstreamInstance) closeIdleConns() {
 	u.poolMu.Lock()
 	u.poolClosed = true
+	if u.idleReaper != nil {
+		u.idleReaper.Stop()
+		u.idleReaper = nil
+	}
 	conns := u.idleConns
 	u.idleConns = nil
 	u.poolMu.Unlock()

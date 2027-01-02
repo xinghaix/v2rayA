@@ -20,7 +20,7 @@ func buildTouchPayload() gin.H {
 	running := v2ray.ProcessManager.ServiceRunning()
 	networkPaused := v2ray.ProcessManager.NetworkPaused()
 	t := touch.GenerateTouch()
-	status := currentOutboundStatus()
+	status := currentOutboundStatusFromConnected(t.ConnectedServers)
 	return gin.H{
 		"running":           running,
 		"networkPaused":     networkPaused,

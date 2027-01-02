@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { useDisplay } from "vuetify";
+import { mdiDotsVertical } from "@mdi/js";
 import type { Row } from "../nodes/model";
-import type { NodeAction } from "./model";
 import NodeGroups from "./NodeGroups.vue";
 import NodeLatency from "./NodeLatency.vue";
-import NodeMenu from "./NodeMenu.vue";
 defineOptions({ name: "NodeListItem" });
-defineProps<{
+const props = defineProps<{
   row: Row;
   source: string;
+  latency: string;
+  compact: boolean;
   member: boolean;
-  /** every proxy group, and the ones this node is a member of */
-  groups: string[];
+  /** the groups this node is a member of */
   memberGroups: string[];
   activeOutbound: string;
   effectiveOutbound: string;
@@ -22,15 +20,15 @@ defineProps<{
   groupsMaxWidth?: number;
   checked: boolean;
   disabled: boolean;
-  testing: boolean;
 }>();
 const emit = defineEmits<{
-  check: [value: boolean];
-  action: [action: NodeAction, group?: string];
+  check: [row: Row, value: boolean];
+  "open-menu": [row: Row, anchor: HTMLElement];
 }>();
 const { t } = useI18n();
-const { width } = useDisplay();
-const compact = computed(() => width.value < 600);
+function openMenu(event: MouseEvent) {
+  emit("open-menu", props.row, event.currentTarget as HTMLElement);
+}
 </script>
 <template>
   <v-list-item class="node-list-item" :disabled="disabled">
@@ -39,7 +37,7 @@ const compact = computed(() => width.value < 600);
         :model-value="checked"
         :aria-label="row.name"
         @click.stop
-        @update:model-value="emit('check', !!$event)"
+        @update:model-value="emit('check', row, !!$event)"
       />
     </template>
     <v-list-item-title class="md3-title-small" dir="auto">{{
@@ -90,17 +88,22 @@ const compact = computed(() => width.value < 600);
           :available-width="groupsMaxWidth"
         />
         <span class="node-list-item__latency">
-          <NodeLatency :latency="row.pingLatency" />
+          <NodeLatency :latency="latency" />
         </span>
-        <NodeMenu
-          :groups="groups"
-          :member-groups="memberGroups"
-          :local="row._type === 'server'"
-          :skip-cert-verify="!!row.skipCertVerify"
+        <v-btn
+          :icon="mdiDotsVertical"
+          variant="text"
+          size="40"
+          class="node-menu"
+          :title="t('operations.name')"
+          :aria-label="t('operations.name')"
           :disabled="disabled"
-          :testing="testing"
-          @action="(action, group) => emit('action', action, group)"
-        />
+          @click.stop="openMenu"
+          @keydown.enter.stop
+          @keydown.space.stop
+        >
+          <v-icon :icon="mdiDotsVertical" size="18" />
+        </v-btn>
       </div>
     </template>
   </v-list-item>
@@ -120,6 +123,14 @@ const compact = computed(() => width.value < 600);
   justify-content: flex-end;
   min-width: 60px;
   font-variant-numeric: tabular-nums;
+}
+.node-menu {
+  margin: 4px;
+}
+.node-menu::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .node-list-item :deep(.v-list-item__prepend > .v-list-item__spacer) {
   width: 8px;

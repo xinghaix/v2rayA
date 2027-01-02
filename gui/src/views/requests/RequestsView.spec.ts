@@ -298,4 +298,69 @@ describe("RequestsView", () => {
       writable: true,
     });
   });
+
+  it("merges active updates in place, prepends newer records, and pauses polling while hidden", async () => {
+    vi.useFakeTimers();
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, "hidden", {
+        value: hidden,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    setHidden(false);
+    apiMocks.getRequests
+      .mockResolvedValueOnce({
+        running: true,
+        state: makeState({ enabled: true, activeCount: 1, totalCount: 2, latestSeq: 2 }),
+        records: [
+          makeRecord({ id: 2, seq: 2, timestampMs: 2000, status: "active", downBytes: 100 }),
+          makeRecord({ id: 1, seq: 1, timestampMs: 1000, status: "closed", downBytes: 50 }),
+        ],
+        fullSync: true,
+      })
+      .mockResolvedValueOnce({
+        running: true,
+        state: makeState({ enabled: true, activeCount: 1, totalCount: 2, latestSeq: 3 }),
+        records: [
+          makeRecord({ id: 2, seq: 3, timestampMs: 2000, status: "active", downBytes: 900 }),
+        ],
+        fullSync: false,
+      })
+      .mockResolvedValueOnce({
+        running: true,
+        state: makeState({ enabled: true, activeCount: 1, totalCount: 3, latestSeq: 4 }),
+        records: [
+          makeRecord({ id: 3, seq: 4, timestampMs: 3000, status: "closed", host: "new.example.com" }),
+        ],
+        fullSync: false,
+      });
+
+    const wrapper = mountView(1280);
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain("100 B");
+
+      // Poll 1: in-place active record update (same id + timestamp).
+      await vi.advanceTimersByTimeAsync(1500);
+      await flushPromises();
+      expect(wrapper.text()).toContain("900 B");
+      expect(apiMocks.getRequests).toHaveBeenCalledTimes(2);
+
+      // Hide tab: polling pauses completely.
+      setHidden(true);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(apiMocks.getRequests).toHaveBeenCalledTimes(2);
+
+      // Return to foreground: fetches immediately and prepends newer record.
+      setHidden(false);
+      await flushPromises();
+      expect(apiMocks.getRequests).toHaveBeenCalledTimes(3);
+      expect(wrapper.text()).toContain("new.example.com:443");
+    } finally {
+      wrapper.unmount();
+      setHidden(false);
+      vi.useRealTimers();
+    }
+  });
 });

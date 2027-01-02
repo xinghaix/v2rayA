@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import dayjs from "dayjs";
@@ -13,19 +13,7 @@ import {
   useUnsavedGuard,
 } from "@/composables";
 import DocsLink from "@/components/DocsLink.vue";
-import CustomInboundDialog from "@/dialogs/settings/CustomInbound.vue";
-import DnsDialog from "@/dialogs/settings/Dns.vue";
-import DomainsExcludedDialog from "@/dialogs/settings/DomainsExcluded.vue";
-import GeoAssetsDialog from "@/dialogs/settings/GeoAssets.vue";
-import GfwListDialog from "@/dialogs/settings/GfwList.vue";
-import PortsDialog from "@/dialogs/settings/Ports.vue";
-import RoutingADialog from "@/dialogs/settings/RoutingA.vue";
-import TproxyLanClientsDialog from "@/dialogs/settings/TproxyLanClients.vue";
-import TproxyWhiteIpsDialog from "@/dialogs/settings/TproxyWhiteIps.vue";
-import TunProcessesDialog from "@/dialogs/settings/TunProcesses.vue";
-import TunRouteScriptDialog, {
-  type TunRouteScript,
-} from "@/dialogs/settings/TunRouteScript.vue";
+import type { TunRouteScript } from "@/dialogs/settings/TunRouteScript.vue";
 import { useAppStore } from "@/stores/app";
 import { useSettings } from "./settings/model";
 import {
@@ -33,9 +21,45 @@ import {
   transparentModes as transparentModeItems,
   transparentTypes as transparentTypeItems,
 } from "./settings/options";
-import AboutDialog from "./settings/AboutDialog.vue";
 import SettingChoice from "./settings/SettingChoice.vue";
 import SettingRow from "./settings/SettingRow.vue";
+
+const CustomInboundDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/CustomInbound.vue"),
+);
+const DnsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/Dns.vue"),
+);
+const DomainsExcludedDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/DomainsExcluded.vue"),
+);
+const GeoAssetsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/GeoAssets.vue"),
+);
+const GfwListDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/GfwList.vue"),
+);
+const PortsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/Ports.vue"),
+);
+const RoutingADialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/RoutingA.vue"),
+);
+const TproxyLanClientsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/TproxyLanClients.vue"),
+);
+const TproxyWhiteIpsDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/TproxyWhiteIps.vue"),
+);
+const TunProcessesDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/TunProcesses.vue"),
+);
+const TunRouteScriptDialog = defineAsyncComponent(
+  () => import("@/dialogs/settings/TunRouteScript.vue"),
+);
+const AboutDialog = defineAsyncComponent(
+  () => import("./settings/AboutDialog.vue"),
+);
 
 defineOptions({ name: "SettingsView" });
 const { t } = useI18n();

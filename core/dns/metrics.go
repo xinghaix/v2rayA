@@ -212,7 +212,10 @@ func (m *DnsMetrics) RecordQuery(query *DnsQuery, upstream string) {
 	if upstream != "" {
 		um := m.getOrCreateUpstreamMetrics(upstream)
 		um.queries.Add(1)
-		um.lastQueryNano.Store(time.Now().UnixNano())
+		now := time.Now().UnixNano()
+		if prev := um.lastQueryNano.Load(); now-prev >= int64(time.Second) {
+			um.lastQueryNano.Store(now)
+		}
 	}
 }
 

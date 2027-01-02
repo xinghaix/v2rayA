@@ -83,20 +83,32 @@ var (
 )
 
 func FillProcesses(sockets []*Socket) error {
+	if len(sockets) == 0 {
+		return nil
+	}
+	mapInodeSocket := make(map[string]*Socket, len(sockets))
+	iNodes := make(map[string]struct{}, len(sockets))
+	for i, s := range sockets {
+		s.processMutex.Lock()
+		defer s.processMutex.Unlock()
+		if s.Proc != nil {
+			continue
+		}
+		mapInodeSocket[s.inode] = sockets[i]
+		iNodes[s.inode] = struct{}{}
+	}
+	if len(iNodes) == 0 {
+		return nil
+	}
 	f, err := os.ReadDir(pathProc)
 	if err != nil {
 		return ProcOpenFailedErr
 	}
-	mapInodeSocket := make(map[string]*Socket)
-	iNodes := make(map[string]struct{})
-	for i, s := range sockets {
-		s.processMutex.Lock()
-		defer s.processMutex.Unlock()
-		mapInodeSocket[s.inode] = sockets[i]
-		iNodes[s.inode] = struct{}{}
-	}
 loop1:
 	for _, fi := range f {
+		if len(iNodes) == 0 {
+			break
+		}
 		fn := fi.Name()
 		if !fi.IsDir() {
 			continue
@@ -106,19 +118,17 @@ loop1:
 				continue loop1
 			}
 		}
-		for _, s := range sockets {
-			if s.Proc != nil {
-				continue
-			}
-		}
-		if inode := isProcessSocket(fn, iNodes); inode != "" {
+		if matched := matchProcessSockets(fn, iNodes); len(matched) > 0 {
 			pn, ppid := getProcessInfo(fn)
-			mapInodeSocket[inode].Proc = &Process{
+			proc := &Process{
 				PID:  fn,
 				PPID: ppid,
 				Name: pn,
 			}
-			delete(iNodes, inode)
+			for _, inode := range matched {
+				mapInodeSocket[inode].Proc = proc
+				delete(iNodes, inode)
+			}
 		}
 	}
 	return nil
@@ -137,6 +147,7 @@ func (s *Socket) Process() (*Process, error) {
 	if err != nil {
 		return nil, nil
 	}
+	targetInodes := map[string]struct{}{s.inode: {}}
 loop1:
 	for _, fi := range f {
 		fn := fi.Name()
@@ -148,7 +159,7 @@ loop1:
 				continue loop1
 			}
 		}
-		if isProcessSocket(fn, map[string]struct{}{s.inode: {}}) != "" {
+		if isProcessSocket(fn, targetInodes) != "" {
 			pn, ppid := getProcessInfo(fn)
 			s.Proc = &Process{
 				PID:  fn,
@@ -214,14 +225,59 @@ func getProcessInfo(pid string) (pn string, ppid string) {
 		return
 	}
 	sp := bytes.Fields(b)
+	if len(sp) < 4 {
+		return "", ""
+	}
 	pn = string(sp[1])
 	return getProcName(pn), string(sp[3])
+}
+
+func parseSocketInodeLink(lk string) (string, bool) {
+	if !strings.HasPrefix(lk, "socket:[") || !strings.HasSuffix(lk, "]") {
+		return "", false
+	}
+	return lk[len("socket:[") : len(lk)-1], true
+}
+
+func matchProcessSockets(pid string, socketInode map[string]struct{}) []string {
+	// link name is of the form socket:[5860846]
+	p := filepath.Join(pathProc, pid, "fd")
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	fns, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		return nil
+	}
+	var matched []string
+	for _, fn := range fns {
+		lk, err := os.Readlink(filepath.Join(p, fn))
+		if err != nil {
+			continue
+		}
+		inode, ok := parseSocketInodeLink(lk)
+		if !ok {
+			continue
+		}
+		if _, want := socketInode[inode]; want {
+			matched = append(matched, inode)
+			if len(matched) == len(socketInode) {
+				break
+			}
+		}
+	}
+	return matched
 }
 
 func isProcessSocket(pid string, socketInode map[string]struct{}) string {
 	// link name is of the form socket:[5860846]
 	p := filepath.Join(pathProc, pid, "fd")
 	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
 	fns, err := f.Readdirnames(-1)
 	f.Close()
 	if err != nil {
@@ -232,9 +288,8 @@ func isProcessSocket(pid string, socketInode map[string]struct{}) string {
 		if err != nil {
 			continue
 		}
-		for inode := range socketInode {
-			target := "socket:[" + inode + "]"
-			if lk == target {
+		if inode, ok := parseSocketInodeLink(lk); ok {
+			if _, want := socketInode[inode]; want {
 				return inode
 			}
 		}
@@ -246,6 +301,9 @@ func getProcessSocketSet(pid string) (set []string) {
 	// link name is of the form socket:[5860846]
 	p := filepath.Join(pathProc, pid, "fd")
 	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
 	fns, err := f.Readdirnames(-1)
 	f.Close()
 	if err != nil {

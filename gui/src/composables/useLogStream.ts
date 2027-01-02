@@ -2,13 +2,20 @@
 // offset every few seconds, a half line kept until its rest arrives,
 // the level and source of each line read off its text. Scope-bound:
 // the timer stops with the component.
-import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import { getLogger } from "@/api";
+import { usePageVisible } from "./usePageVisible";
 
 export interface LogLine {
   id: number;
   text: string;
-  lower: string;
   level: string;
   source: string;
 }
@@ -39,7 +46,9 @@ export function detectSource(text: string): string {
 
 export function useLogStream(intervalSeconds = 5) {
   const maxLines = 20000;
+  const pageVisible = usePageVisible();
   const lines = shallowRef<LogLine[]>([]);
+  const version = ref(0);
   const sources = ref<string[]>([]);
   const sourceSet = new Set<string>();
   const interval = ref(intervalSeconds);
@@ -47,6 +56,7 @@ export function useLogStream(intervalSeconds = 5) {
   let nextId = 0;
   let endOfLine = true;
   let fetching = false;
+  let active = false;
   let timer: ReturnType<typeof setInterval> | null = null;
 
   function noteSource(source: string) {
@@ -66,27 +76,23 @@ export function useLogStream(intervalSeconds = 5) {
     if (!endOfLine && list.length) {
       const prev = list[list.length - 1];
       const text = prev.text + (parts.shift() ?? "");
-      const lower = text.toLowerCase();
       const source = detectSource(text);
       noteSource(source);
       list[list.length - 1] = {
         id: prev.id,
         text,
-        lower,
-        level: detectLevelFromLower(lower),
+        level: detectLevel(text),
         source,
       };
     }
     for (let i = 0; i < parts.length; i++) {
       const text = parts[i];
-      const lower = text.toLowerCase();
       const source = detectSource(text);
       noteSource(source);
       list.push({
         id: nextId++,
         text,
-        lower,
-        level: detectLevelFromLower(lower),
+        level: detectLevel(text),
         source,
       });
     }
@@ -95,6 +101,7 @@ export function useLogStream(intervalSeconds = 5) {
       list.splice(0, list.length - maxLines);
     }
     lines.value = list;
+    version.value++;
     endOfLine = complete;
     // the offset is in bytes, the text in characters
     skip += utf8Encoder.encode(chunk).byteLength;
@@ -112,19 +119,40 @@ export function useLogStream(intervalSeconds = 5) {
     }
   }
 
-  function start() {
-    stop();
-    timer = setInterval(fetch, interval.value * 1000);
-  }
-  function stop() {
+  function clearTimer() {
     if (timer) clearInterval(timer);
     timer = null;
   }
-  watch(interval, start);
-  onScopeDispose(stop);
+  function scheduleTimer() {
+    clearTimer();
+    if (!active || !pageVisible.value) return;
+    timer = setInterval(fetch, interval.value * 1000);
+  }
+  function start() {
+    active = true;
+    scheduleTimer();
+  }
+  function stop() {
+    active = false;
+    clearTimer();
+  }
+  watch(interval, () => {
+    if (active) scheduleTimer();
+  });
+  watch(pageVisible, (visible) => {
+    if (!active) return;
+    if (!visible) {
+      clearTimer();
+    } else {
+      void fetch();
+      scheduleTimer();
+    }
+  });
+  if (getCurrentScope()) onScopeDispose(stop);
 
   return {
     lines,
+    version,
     sources,
     interval,
     fetch,

@@ -1,4 +1,11 @@
-import { computed, ref, watch } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  getCurrentScope,
+  onScopeDispose,
+  ref,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import {
   deleteTouch,
@@ -19,19 +26,13 @@ import {
   useSubscriptionBypass,
   useSubscriptionUpdate,
 } from "@/composables";
-import ImportDialog from "@/dialogs/Import.vue";
-import ServerDialog from "@/dialogs/Server/index.vue";
-import SharingDialog from "@/dialogs/Sharing.vue";
-import SubscriptionDialog from "@/dialogs/Subscription.vue";
-import SubscriptionSettings from "@/dialogs/SubscriptionSettings.vue";
-import SubscriptionSnapshotsDialog from "@/dialogs/SubscriptionSnapshots.vue";
-import SubscriptionUpdateSourceDialog from "@/dialogs/SubscriptionUpdateSource.vue";
 import { useAppStore } from "@/stores/app";
 import {
   filterRows,
   latencyFailed,
   locate,
   rowKey,
+  rowWhichKey,
   sameWhich,
   useNodes,
   whichKey,
@@ -39,6 +40,26 @@ import {
   type Row,
 } from "../nodes/model";
 import { subscriptionName, useSubscriptions } from "../subscriptions/model";
+
+const ImportDialog = defineAsyncComponent(() => import("@/dialogs/Import.vue"));
+const ServerDialog = defineAsyncComponent(
+  () => import("@/dialogs/Server/index.vue"),
+);
+const SharingDialog = defineAsyncComponent(
+  () => import("@/dialogs/Sharing.vue"),
+);
+const SubscriptionDialog = defineAsyncComponent(
+  () => import("@/dialogs/Subscription.vue"),
+);
+const SubscriptionSettings = defineAsyncComponent(
+  () => import("@/dialogs/SubscriptionSettings.vue"),
+);
+const SubscriptionSnapshotsDialog = defineAsyncComponent(
+  () => import("@/dialogs/SubscriptionSnapshots.vue"),
+);
+const SubscriptionUpdateSourceDialog = defineAsyncComponent(
+  () => import("@/dialogs/SubscriptionUpdateSource.vue"),
+);
 
 export type NodeAction =
   | "test"
@@ -81,6 +102,13 @@ export function useProxies() {
   const { updateWithGuard } = useSubscriptionUpdate();
   const { open } = useDialog();
   const query = ref("");
+  const appliedQuery = ref("");
+  let queryTimer: ReturnType<typeof setTimeout> | undefined;
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      if (queryTimer !== undefined) clearTimeout(queryTimer);
+    });
+  }
   const source = ref(localStorage.getItem("proxiesSource") ?? "all");
   const groupFilter = ref<string[]>([]);
   const view = ref(
@@ -118,6 +146,26 @@ export function useProxies() {
     ...nodes.touch.value.servers,
     ...enabledSubscriptions.value.flatMap((s) => s.servers),
   ]);
+  // Instant synchronous filtering on normal-sized lists; debounce rapid keystrokes only on large catalogs (> 200 rows).
+  watch(
+    query,
+    (next) => {
+      const val = next ?? "";
+      if (queryTimer !== undefined) {
+        clearTimeout(queryTimer);
+        queryTimer = undefined;
+      }
+      if (!val.trim() || rows.value.length <= 200) {
+        appliedQuery.value = val;
+        return;
+      }
+      queryTimer = setTimeout(() => {
+        queryTimer = undefined;
+        appliedQuery.value = val;
+      }, 100);
+    },
+    { flush: "sync" },
+  );
   const members = computed(() =>
     groupMembers(nodes.touch.value, store.connectedServer, store.outboundName),
   );
@@ -174,7 +222,7 @@ export function useProxies() {
     const subs = subscriptions.value;
     const membershipMap = nodes.membership.value;
     for (const row of rows.value) {
-      const key = whichKey(whichOf(row));
+      const key = rowWhichKey(row);
       if (seen.has(key)) continue;
       if (
         currentSource !== "all" &&
@@ -202,11 +250,13 @@ export function useProxies() {
     return filtered;
   });
   const matchedRows = computed(() =>
-    filterRows(poolRows.value, query.value ?? ""),
+    filterRows(poolRows.value, appliedQuery.value),
   );
   const listed = computed(() => {
     const found = matchedRows.value;
     if (sort.value === "none" || found.length <= 1) return found;
+    // Track in-place latency mutations stored on shallowRef rows.
+    void nodes.latencyVersion.value;
     const asc = sort.value === "asc";
     const decorated = found.map((row) => ({
       row,
@@ -228,6 +278,7 @@ export function useProxies() {
   );
   /** the listed nodes whose last latency test failed or timed out */
   const failed = computed(() => {
+    void nodes.latencyVersion.value;
     const testingLabel = t("latency.testing");
     return listed.value.filter((row) => latencyFailed(row, testingLabel));
   });
@@ -310,7 +361,7 @@ export function useProxies() {
   }
   /** the groups the row belongs to, in the order the app bar lists them */
   function memberGroups(row: Row) {
-    return groupLists.value.get(whichKey(whichOf(row))) ?? noGroups;
+    return groupLists.value.get(rowWhichKey(row)) ?? noGroups;
   }
   function isSelected(row: Row) {
     return selectedSet.value.has(rowKey(row));
@@ -550,19 +601,29 @@ export function useProxies() {
       subscriptionErrors.value = { ...subscriptionErrors.value, [id]: message };
     }
   }
+  const subscriptionMemberCounts = computed(() => {
+    const uniqueBySubIndex = new Map<number, Set<number>>();
+    for (const w of store.connectedServer) {
+      if (w._type !== "subscriptionServer" || w.sub === undefined) continue;
+      let set = uniqueBySubIndex.get(w.sub);
+      if (!set) {
+        set = new Set<number>();
+        uniqueBySubIndex.set(w.sub, set);
+      }
+      set.add(w.id);
+    }
+    const byId = new Map<number, number>();
+    const subs = subscriptions.value;
+    for (let i = 0; i < subs.length; i++) {
+      const sub = subs[i];
+      if (sub.disabled) continue;
+      byId.set(sub.id, uniqueBySubIndex.get(i)?.size ?? 0);
+    }
+    return byId;
+  });
   function subscriptionMemberCount(subscription: TouchSubscription): number {
     if (subscription.disabled) return 0;
-    const subIndex = subscriptions.value.findIndex(
-      (s) => s.id === subscription.id,
-    );
-    if (subIndex < 0) return 0;
-    const uniqueNodes = new Set<number>();
-    for (const w of store.connectedServer) {
-      if (w._type === "subscriptionServer" && w.sub === subIndex) {
-        uniqueNodes.add(w.id);
-      }
-    }
-    return uniqueNodes.size;
+    return subscriptionMemberCounts.value.get(subscription.id) ?? 0;
   }
   async function runForSubscription(
     id: number,

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	url2 "net/url"
 	"strings"
@@ -112,10 +114,15 @@ func ImportServer(url string, which *configure.NodeRef) (err error) {
 		if err != nil {
 			return fmt.Errorf("failed to resolve addresses: %w", err)
 		}
+		if len(infos) == 0 {
+			return nil
+		}
+		batch := make([]*configure.ServerRaw, len(infos))
 		for i, info := range infos {
-			if err = configure.AppendServers([]*configure.ServerRaw{{ServerObj: info}}); err != nil {
-				return fmt.Errorf("failed to import server %d/%d (%v): %w", i+1, len(infos), info.GetName(), err)
-			}
+			batch[i] = &configure.ServerRaw{ServerObj: info}
+		}
+		if err = configure.AppendServers(batch); err != nil {
+			return fmt.Errorf("failed to import %d servers: %w", len(batch), err)
 		}
 		return nil
 	}
@@ -153,21 +160,24 @@ func ImportServer(url string, which *configure.NodeRef) (err error) {
 					return
 				}
 			case configure.SubscriptionServerType:
-				// a subscription node lives inside its subscription; writing it
-				// with SetServer would overwrite the standalone server at the
-				// same index instead
-				subs := configure.GetSubscriptions()
-				if which.Sub < 0 || which.Sub >= len(subs) || ind < 0 || ind >= len(subs[which.Sub].Servers) {
+				// a subscription node lives inside its subscription; update only that row
+				// in place without rewriting sibling servers.
+				if which.Sub < 0 || ind < 0 {
 					log.Warn("Import: invalid subscription server index: sub=%v ind=%v", which.Sub, ind)
 					return common.Coded("SUBSCRIPTION_SERVER_NOT_FOUND", fmt.Errorf("server #%d of subscription #%d does not exist; reload the page", which.ID, which.Sub+1), map[string]interface{}{
 						"id":  which.ID,
 						"sub": which.Sub + 1,
 					})
 				}
-				sub := subs[which.Sub]
-				sub.Servers[ind] = configure.ServerRaw{ServerObj: obj}
-				if err = configure.SetSubscription(which.Sub, &sub); err != nil {
-					log.Warn("Import: SetSubscription failed: %v", err)
+				if err = configure.SetSubscriptionServer(which.Sub, ind, &configure.ServerRaw{ServerObj: obj}); err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						log.Warn("Import: invalid subscription server index: sub=%v ind=%v", which.Sub, ind)
+						return common.Coded("SUBSCRIPTION_SERVER_NOT_FOUND", fmt.Errorf("server #%d of subscription #%d does not exist; reload the page", which.ID, which.Sub+1), map[string]interface{}{
+							"id":  which.ID,
+							"sub": which.Sub + 1,
+						})
+					}
+					log.Warn("Import: SetSubscriptionServer failed: %v", err)
 					return
 				}
 			}

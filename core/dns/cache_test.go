@@ -76,8 +76,8 @@ func TestNewDnsCache(t *testing.T) {
 	if cache.maxSize != 100 {
 		t.Errorf("expected maxSize=100, got %d", cache.maxSize)
 	}
-	if cache.lruList.Len() != 0 {
-		t.Errorf("expected empty cache, got %d items", cache.lruList.Len())
+	if cache.Len() != 0 {
+		t.Errorf("expected empty cache, got %d items", cache.Len())
 	}
 }
 
@@ -177,8 +177,7 @@ func TestTTLClampingMin(t *testing.T) {
 	cache.Set(key, resp, 5)
 
 	// The effective TTL should be clamped to minTTL=60
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.EffectiveTTL != 60 {
 			t.Errorf("expected effective TTL=60 (clamped from 5), got %d", entry.EffectiveTTL)
 		}
@@ -197,8 +196,7 @@ func TestTTLClampingMax(t *testing.T) {
 	cache.Set(key, resp, 86400)
 
 	// The effective TTL should be clamped to maxTTL=600
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.EffectiveTTL != 600 {
 			t.Errorf("expected effective TTL=600 (clamped from 86400), got %d", entry.EffectiveTTL)
 		}
@@ -217,8 +215,7 @@ func TestTTLClampingMiddle(t *testing.T) {
 	cache.Set(key, resp, 300)
 
 	// The effective TTL should be 300 (within [60, 86400])
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.EffectiveTTL != 300 {
 			t.Errorf("expected effective TTL=300, got %d", entry.EffectiveTTL)
 		}
@@ -295,8 +292,7 @@ func TestNegativeCache(t *testing.T) {
 	cache.Set(key, resp, 0)
 
 	// Verify it's marked as negative
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if !entry.Negative {
 			t.Error("expected Negative=true for NXDOMAIN response")
 		}
@@ -324,8 +320,7 @@ func TestNegativeCacheSERVFAIL(t *testing.T) {
 
 	cache.Set(key, resp, 0)
 
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.EffectiveTTL != 30 {
 			t.Errorf("expected negative TTL=30 for SERVFAIL, got %d", entry.EffectiveTTL)
 		}
@@ -341,8 +336,7 @@ func TestNegativeCacheREFUSED(t *testing.T) {
 
 	cache.Set(key, resp, 0)
 
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.EffectiveTTL != 10 {
 			t.Errorf("expected negative TTL=10 for REFUSED, got %d", entry.EffectiveTTL)
 		}
@@ -590,8 +584,7 @@ func TestUpdateExistingEntry(t *testing.T) {
 	cache.Set(key, resp2, 600)
 
 	// Verify updated
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.OriginalTTL != 600 {
 			t.Errorf("expected updated OriginalTTL=600, got %d", entry.OriginalTTL)
 		}
@@ -671,8 +664,7 @@ func TestSetPrefetching(t *testing.T) {
 
 	// Set prefetching
 	cache.SetPrefetching(key, true)
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if !entry.Prefetching {
 			t.Error("expected Prefetching=true after SetPrefetching(true)")
 		}
@@ -680,8 +672,7 @@ func TestSetPrefetching(t *testing.T) {
 
 	// Unset prefetching
 	cache.SetPrefetching(key, false)
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.Prefetching {
 			t.Error("expected Prefetching=false after SetPrefetching(false)")
 		}
@@ -722,8 +713,7 @@ func TestRecordPrefetchFailure(t *testing.T) {
 	cache.RecordPrefetchFailure(key)
 	cache.RecordPrefetchFailure(key)
 
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.PrefetchFailCount != 2 {
 			t.Errorf("expected PrefetchFailCount=2, got %d", entry.PrefetchFailCount)
 		}
@@ -754,8 +744,7 @@ func TestRecordPrefetchSuccess(t *testing.T) {
 	cache.RecordPrefetchFailure(key)
 	cache.RecordPrefetchSuccess(key)
 
-	if elem, ok := cache.entries[key]; ok {
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := cache.entries[key]; ok {
 		if entry.PrefetchFailCount != 0 {
 			t.Errorf("expected PrefetchFailCount=0 after success, got %d", entry.PrefetchFailCount)
 		}

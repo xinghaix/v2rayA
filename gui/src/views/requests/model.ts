@@ -12,6 +12,7 @@ import type {
   RequestRecord,
   RequestState,
 } from "@/api/types";
+import { usePageVisible } from "@/composables/usePageVisible";
 import { useAppStore } from "@/stores/app";
 
 export const DEFAULT_REQUEST_STATE: RequestState = {
@@ -278,8 +279,41 @@ export function buildExportCsv(
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
+const requestSearchCache = new WeakMap<RequestRecord, string>();
+
+export function requestSearchText(r: RequestRecord): string {
+  let cached = requestSearchCache.get(r);
+  if (cached === undefined) {
+    cached = `${r.host}\0${r.path ?? ""}\0${r.ruleDesc ?? ""}\0${r.group ?? ""}\0${r.effectiveNode ?? ""}\0${r.inboundTag ?? ""}\0${r.sourceAddr ?? ""}\0${r.error ?? ""}`.toLowerCase();
+    requestSearchCache.set(r, cached);
+  }
+  return cached;
+}
+
+function sameRequestState(a: RequestState, b: RequestState): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.capacity === b.capacity &&
+    a.maxActive === b.maxActive &&
+    a.includeDns === b.includeDns &&
+    a.preciseTraffic === b.preciseTraffic &&
+    a.idleTimeoutSec === b.idleTimeoutSec &&
+    a.activeCount === b.activeCount &&
+    a.totalCount === b.totalCount &&
+    a.evictedCount === b.evictedCount &&
+    a.latestSeq === b.latestSeq &&
+    a.estMemoryBytes === b.estMemoryBytes
+  );
+}
+
+function compareRequestRecordsDesc(a: RequestRecord, b: RequestRecord): number {
+  if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
+  return b.id - a.id;
+}
+
 export function useRequestStream(pollIntervalMs = 1500) {
   const store = useAppStore();
+  const pageVisible = usePageVisible();
   const running = ref(store.running === "running");
   const state = ref<RequestState>({ ...DEFAULT_REQUEST_STATE });
   const records = shallowRef<RequestRecord[]>([]);
@@ -290,7 +324,31 @@ export function useRequestStream(pollIntervalMs = 1500) {
 
   let sinceSeq = 0;
   let inFlight = false;
+  let fetchController: AbortController | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  const indexById = new Map<number, number>();
+  let lastGroups: string[] = [];
+
+  function rebuildIndex(list: RequestRecord[]) {
+    indexById.clear();
+    for (let i = 0; i < list.length; i++) {
+      indexById.set(list[i].id, i);
+    }
+  }
+
+  function applyState(next: RequestState | undefined) {
+    const resolved = next ?? { ...DEFAULT_REQUEST_STATE };
+    if (!sameRequestState(state.value, resolved)) {
+      state.value = resolved;
+    }
+  }
+
+  function abortInFlight() {
+    if (fetchController) {
+      fetchController.abort();
+      fetchController = null;
+    }
+  }
 
   function mergeRecords(
     incoming: RequestRecord[],
@@ -298,53 +356,148 @@ export function useRequestStream(pollIntervalMs = 1500) {
     cap: number,
   ) {
     if (fullSync) {
-      records.value = incoming.slice(0, cap || incoming.length);
+      const next = incoming.slice(0, cap || incoming.length);
+      rebuildIndex(next);
+      records.value = next;
       return;
     }
     if (!incoming.length) return;
+    const current = records.value;
+
+    // Fast path: all updates target existing records with unchanged timestamps (O(incoming)).
+    let allInPlace = true;
+    for (let i = 0; i < incoming.length; i++) {
+      const r = incoming[i];
+      const idx = indexById.get(r.id);
+      if (idx === undefined || current[idx].timestampMs !== r.timestampMs) {
+        allInPlace = false;
+        break;
+      }
+    }
+    if (allInPlace) {
+      const next = current.slice();
+      for (let i = 0; i < incoming.length; i++) {
+        const r = incoming[i];
+        const idx = indexById.get(r.id)!;
+        next[idx] = r;
+      }
+      records.value = next;
+      return;
+    }
+
+    // Fast prepend path: existing records updated in place and new records are strictly newer than head.
+    const head = current[0];
+    const newlyAdded: RequestRecord[] = [];
+    let canPrepend = true;
+    for (let i = 0; i < incoming.length; i++) {
+      const r = incoming[i];
+      const idx = indexById.get(r.id);
+      if (idx !== undefined) {
+        if (current[idx].timestampMs !== r.timestampMs) {
+          canPrepend = false;
+          break;
+        }
+      } else if (head && compareRequestRecordsDesc(r, head) > 0) {
+        canPrepend = false;
+        break;
+      } else {
+        newlyAdded.push(r);
+      }
+    }
+    if (canPrepend) {
+      // Apply updates to existing entries first.
+      for (let i = 0; i < incoming.length; i++) {
+        const r = incoming[i];
+        const idx = indexById.get(r.id);
+        if (idx !== undefined) current[idx] = r;
+      }
+      if (newlyAdded.length > 1) {
+        newlyAdded.sort(compareRequestRecordsDesc);
+      }
+      // Deduplicate any repeated IDs inside newlyAdded (keep latest occurrence).
+      const dedupedNew: RequestRecord[] = [];
+      const seenNew = new Set<number>();
+      for (let i = 0; i < newlyAdded.length; i++) {
+        const r = newlyAdded[i];
+        if (seenNew.has(r.id)) continue;
+        seenNew.add(r.id);
+        dedupedNew.push(r);
+      }
+      const combined = dedupedNew.concat(current);
+      if (cap > 0 && combined.length > cap) {
+        combined.length = cap;
+      }
+      rebuildIndex(combined);
+      records.value = combined;
+      return;
+    }
+
+    // Fallback: out-of-order timestamps require a full deduplicated merge and sort.
     const byId = new Map<number, RequestRecord>();
-    for (const r of records.value) byId.set(r.id, r);
+    for (const r of current) byId.set(r.id, r);
     for (const r of incoming) byId.set(r.id, r);
-    const merged = Array.from(byId.values()).sort((a, b) => {
-      if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
-      return b.id - a.id;
-    });
+    const merged = Array.from(byId.values()).sort(compareRequestRecordsDesc);
     if (cap > 0 && merged.length > cap) {
       merged.length = cap;
     }
+    rebuildIndex(merged);
     records.value = merged;
   }
 
   async function fetchOnce(forceFull = false): Promise<void> {
     if (inFlight) return;
     inFlight = true;
+    const controller = new AbortController();
+    fetchController = controller;
     try {
-      const res = await getRequests({
-        sinceSeq: forceFull ? 0 : sinceSeq,
-      });
+      const res = await getRequests(
+        { sinceSeq: forceFull ? 0 : sinceSeq },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       running.value = res.running;
-      state.value = res.state ?? { ...DEFAULT_REQUEST_STATE };
+      applyState(res.state);
       error.value = "";
       if (!res.running || !state.value.enabled) {
+        indexById.clear();
         records.value = [];
         sinceSeq = 0;
         stopTimer();
         return;
       }
-      mergeRecords(res.records ?? [], res.fullSync || forceFull, state.value.capacity);
+      mergeRecords(
+        res.records ?? [],
+        res.fullSync || forceFull,
+        state.value.capacity,
+      );
       sinceSeq = state.value.latestSeq;
       ensureTimer();
     } catch (err) {
+      if (controller.signal.aborted) return;
       error.value = err instanceof Error ? err.message : String(err);
     } finally {
+      if (fetchController === controller) fetchController = null;
       inFlight = false;
     }
   }
 
   function ensureTimer() {
-    if (timer || paused.value || !running.value || !state.value.enabled) return;
+    if (
+      timer ||
+      paused.value ||
+      !pageVisible.value ||
+      !running.value ||
+      !state.value.enabled
+    ) {
+      return;
+    }
     timer = setInterval(() => {
-      if (!paused.value && running.value && state.value.enabled) {
+      if (
+        !paused.value &&
+        pageVisible.value &&
+        running.value &&
+        state.value.enabled
+      ) {
         void fetchOnce(false);
       }
     }, pollIntervalMs);
@@ -368,12 +521,14 @@ export function useRequestStream(pollIntervalMs = 1500) {
 
   async function updateConfig(patch: RequestConfigPatch): Promise<boolean> {
     toggling.value = true;
+    abortInFlight();
     try {
       const res = await putRequestsConfig(patch);
       running.value = res.running;
-      state.value = res.state;
+      applyState(res.state);
       error.value = "";
       if (!state.value.enabled) {
+        indexById.clear();
         records.value = [];
         sinceSeq = 0;
         paused.value = false;
@@ -392,10 +547,12 @@ export function useRequestStream(pollIntervalMs = 1500) {
   }
 
   async function clear(): Promise<boolean> {
+    abortInFlight();
     try {
       const res = await deleteRequests();
       running.value = res.running;
-      state.value = res.state;
+      applyState(res.state);
+      indexById.clear();
       sinceSeq = 0;
       await fetchOnce(true);
       return true;
@@ -420,7 +577,16 @@ export function useRequestStream(pollIntervalMs = 1500) {
   watch(paused, (isPaused) => {
     if (isPaused) {
       stopTimer();
-    } else if (running.value && state.value.enabled) {
+    } else if (pageVisible.value && running.value && state.value.enabled) {
+      void fetchOnce(false);
+      ensureTimer();
+    }
+  });
+
+  watch(pageVisible, (visible) => {
+    if (!visible) {
+      stopTimer();
+    } else if (!paused.value && running.value && state.value.enabled) {
       void fetchOnce(false);
       ensureTimer();
     }
@@ -430,8 +596,10 @@ export function useRequestStream(pollIntervalMs = 1500) {
     () => store.running,
     (next) => {
       if (next !== "running") {
+        abortInFlight();
         running.value = false;
-        state.value = { ...DEFAULT_REQUEST_STATE };
+        applyState({ ...DEFAULT_REQUEST_STATE });
+        indexById.clear();
         records.value = [];
         sinceSeq = 0;
         stopTimer();
@@ -441,14 +609,27 @@ export function useRequestStream(pollIntervalMs = 1500) {
     },
   );
 
-  onScopeDispose(stopTimer);
+  onScopeDispose(() => {
+    stopTimer();
+    abortInFlight();
+  });
 
   const groups = computed(() => {
     const set = new Set<string>();
-    for (const r of records.value) {
-      if (r.group) set.add(r.group);
+    const list = records.value;
+    for (let i = 0; i < list.length; i++) {
+      const g = list[i].group;
+      if (g) set.add(g);
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
+    const next = Array.from(set).sort((a, b) => a.localeCompare(b));
+    if (
+      next.length === lastGroups.length &&
+      next.every((g, i) => g === lastGroups[i])
+    ) {
+      return lastGroups;
+    }
+    lastGroups = next;
+    return next;
   });
 
   return {

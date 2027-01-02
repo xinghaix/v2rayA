@@ -9,6 +9,7 @@ import type { WsMessage } from "@/api/types";
 export interface MessageSocket {
   start(): void;
   stop(): void;
+  setTopics?(topics: string[]): void;
 }
 
 export const WS_CLOSE_SESSION_REVOKED = 4401;
@@ -27,6 +28,31 @@ export function createMessageSocket(
   let retries = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
+  let desiredTopics: string[] | null = null;
+  let lastSentTopicKey = "";
+
+  function sendTopics(force = false) {
+    if (!desiredTopics || !ws || typeof ws.send !== "function") return;
+    // WebSocket.OPEN is 1; tolerate fake test sockets that omit readyState.
+    const openState =
+      typeof WebSocket !== "undefined" && typeof WebSocket.OPEN === "number"
+        ? WebSocket.OPEN
+        : 1;
+    if (
+      typeof ws.readyState === "number" &&
+      ws.readyState !== openState
+    ) {
+      return;
+    }
+    const key = desiredTopics.join(",");
+    if (!force && key === lastSentTopicKey) return;
+    try {
+      ws.send(JSON.stringify({ type: "subscribe", topics: desiredTopics }));
+      lastSentTopicKey = key;
+    } catch {
+      // Socket closed mid-send; onopen will re-send after reconnect.
+    }
+  }
 
   function url(): string {
     let root = apiRoot();
@@ -47,6 +73,8 @@ export function createMessageSocket(
     socket.onopen = () => {
       opened = true;
       retries = 0;
+      lastSentTopicKey = "";
+      sendTopics(true);
       handlers.onOpen();
     };
     socket.onmessage = (ev) => {
@@ -63,6 +91,7 @@ export function createMessageSocket(
     socket.onclose = (ev) => {
       socket.onmessage = null;
       if (ws === socket) ws = null;
+      lastSentTopicKey = "";
       if (stopped) return;
       if (ev?.code === WS_CLOSE_SESSION_REVOKED) {
         stopped = true;
@@ -92,6 +121,7 @@ export function createMessageSocket(
     },
     stop() {
       stopped = true;
+      lastSentTopicKey = "";
       if (timer) {
         clearTimeout(timer);
         timer = null;
@@ -102,6 +132,10 @@ export function createMessageSocket(
         ws.close();
         ws = null;
       }
+    },
+    setTopics(topics: string[]) {
+      desiredTopics = [...topics];
+      sendTopics(false);
     },
   };
 }

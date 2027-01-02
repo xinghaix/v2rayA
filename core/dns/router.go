@@ -5,6 +5,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // RouteResult represents the result of routing a DNS query.
@@ -155,6 +156,12 @@ func normalizeRoutePolicy(policy string, upstreamCount int) string {
 	return "fallback"
 }
 
+type routerSnapshot struct {
+	matchers      [][]RuleMatcher
+	ruleResults   []RouteResult
+	defaultResult *RouteResult
+}
+
 // Router is the DNS query routing engine.
 // It maintains an ordered list of rules and matches incoming queries
 // against them to determine the upstream server(s).
@@ -163,6 +170,7 @@ type Router struct {
 	matchers              [][]RuleMatcher       // Pre-built matchers for each rule.
 	ruleResults           []RouteResult         // Pre-computed result per rule (read-only after UpdateRules).
 	defaultResult         *RouteResult          // Pre-computed fallback result (read-only after UpdateRules).
+	snapshot              atomic.Pointer[routerSnapshot]
 	upstreamMap           map[string]string     // Upstream ID → upstream address mapping.
 	upstreamProxyTag      map[string]string     // Upstream ID → proxy tag mapping.
 	defaultUpstream       string                // Primary default upstream ID used when no rule matches.
@@ -255,17 +263,33 @@ func (r *Router) BindUpstreams(mgr *UpstreamManager) {
 	}
 	r.ruleResults = newResults
 	r.defaultResult = newDefault
+	r.snapshot.Store(&routerSnapshot{
+		matchers:      r.matchers,
+		ruleResults:   newResults,
+		defaultResult: newDefault,
+	})
 }
 
 // Route matches a DNS query against the rule list and returns the routing result.
 // Rules are evaluated in order; the first matching rule determines the result.
 // If no rule matches, the default upstream(s) are used.
 func (r *Router) Route(query *DnsQuery) *RouteResult {
-	r.mu.RLock()
-	matchersList := r.matchers
-	resultsList := r.ruleResults
-	defaultRes := r.defaultResult
-	r.mu.RUnlock()
+	var (
+		matchersList [][]RuleMatcher
+		resultsList  []RouteResult
+		defaultRes   *RouteResult
+	)
+	if snap := r.snapshot.Load(); snap != nil {
+		matchersList = snap.matchers
+		resultsList = snap.ruleResults
+		defaultRes = snap.defaultResult
+	} else {
+		r.mu.RLock()
+		matchersList = r.matchers
+		resultsList = r.ruleResults
+		defaultRes = r.defaultResult
+		r.mu.RUnlock()
+	}
 
 	for i, matchers := range matchersList {
 		if MatchAll(matchers, query) {
@@ -360,6 +384,11 @@ func (r *Router) UpdateRules(rules []*DnsRule) error {
 	r.matchers = newMatchers
 	r.ruleResults = newResults
 	r.defaultResult = defaultRes
+	r.snapshot.Store(&routerSnapshot{
+		matchers:      newMatchers,
+		ruleResults:   newResults,
+		defaultResult: defaultRes,
+	})
 
 	log.Printf("[dns router] updated rules: %d rules loaded", len(rules))
 	return nil

@@ -8,6 +8,7 @@
 import {
   computed,
   defineAsyncComponent,
+  markRaw,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -48,6 +49,7 @@ import {
   useBanner,
   useConfirmStopCore,
   useNotify,
+  usePageVisible,
   useTraffic,
 } from "@/composables";
 import { useDialog } from "@/composables/useDialog";
@@ -75,9 +77,10 @@ import { setRefresher } from "@/session/refresh";
 import { useAppStore, type Running } from "@/stores/app";
 import { runningOf } from "@/views/nodes/model";
 import { vuetifyLocales } from "@/theme";
-import { schemeColors } from "@/theme/scheme";
+import { brandSeed, schemeColors } from "@/theme/scheme";
 import logo from "@/assets/img/v2raya-icon.svg";
 import DashboardView from "@/views/DashboardView.vue";
+import { resetDashboardAutoProbeCache } from "@/views/dashboard/model";
 
 const LoginDialog = defineAsyncComponent(() => import("@/dialogs/Login.vue"));
 const OnboardingDialog = defineAsyncComponent(
@@ -265,7 +268,20 @@ async function announceVersion() {
     });
 }
 
+const pageVisible = usePageVisible();
+const wsTopics = computed<string[]>(() => {
+  if (!pageVisible.value) return ["running_state", "catalog_changed"];
+  if (store.view === "dashboard") {
+    return ["running_state", "catalog_changed", "traffic", "observatory"];
+  }
+  if (store.view === "proxies") {
+    return ["running_state", "catalog_changed", "observatory"];
+  }
+  return ["running_state", "catalog_changed"];
+});
+
 let catalogSyncTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingCatalogSync = false;
 function scheduleCatalogSync() {
   if (
     store.view !== "dashboard" &&
@@ -274,12 +290,22 @@ function scheduleCatalogSync() {
   ) {
     return;
   }
+  if (!pageVisible.value) {
+    pendingCatalogSync = true;
+    return;
+  }
   if (catalogSyncTimer !== undefined) return;
   catalogSyncTimer = setTimeout(() => {
     catalogSyncTimer = undefined;
     void pageRef.value?.sync?.();
   }, 300);
 }
+watch(pageVisible, (visible) => {
+  if (visible && pendingCatalogSync) {
+    pendingCatalogSync = false;
+    scheduleCatalogSync();
+  }
+});
 
 function sameObservatoryFrame(
   prev: ObservatoryMessage["body"]["outboundStatus"] | undefined,
@@ -335,7 +361,7 @@ function onMessage(msg: WsMessage) {
     if (body?.outboundName) {
       const next = body.outboundStatus ?? [];
       if (!sameObservatoryFrame(store.observatory[body.outboundName], next)) {
-        store.observatory[body.outboundName] = next;
+        store.observatory[body.outboundName] = markRaw(next);
       }
       if ("selectedWhich" in body) {
         const nextSelected = body.selectedWhich ?? null;
@@ -389,11 +415,14 @@ async function forceSignOut(announce = false) {
 async function startSession() {
   onSessionTeardown(() => {
     traffic.reset();
+    resetDashboardAutoProbeCache();
+    pendingCatalogSync = false;
     if (catalogSyncTimer !== undefined) {
       clearTimeout(catalogSyncTimer);
       catalogSyncTimer = undefined;
     }
   });
+  const sessionStartedAt = Date.now();
   sessionSerial.value++;
   applyTitle();
   if (!store.loggedIn) {
@@ -412,10 +441,18 @@ async function startSession() {
     .catch(() => {
       // an expired token: the 401 hook resets the session
     });
+  let openedOnce = false;
   const socket = createMessageSocket({
     onMessage,
-    // messages are not replayed: every open re-syncs the state
-    onOpen: () => void pageRef.value?.sync?.(),
+    // Re-sync on reconnects (or slow first opens); skip redundant immediate
+    // sync right after sessionSerial remounted the active view.
+    onOpen: () => {
+      const isReconnect = openedOnce;
+      openedOnce = true;
+      if (isReconnect || Date.now() - sessionStartedAt > 1500) {
+        void pageRef.value?.sync?.();
+      }
+    },
     onRevoked: () => {
       runOrDeferRevocation(() => void forceSignOut(true));
     },
@@ -426,7 +463,15 @@ async function startSession() {
       });
     },
   });
-  onSessionTeardown(() => socket.stop());
+  const stopTopicWatch = watch(
+    wsTopics,
+    (topics) => socket.setTopics?.(topics),
+    { immediate: true },
+  );
+  onSessionTeardown(() => {
+    stopTopicWatch();
+    socket.stop();
+  });
   socket.start();
 }
 
@@ -527,8 +572,11 @@ function openPorts() {
 
 // ---- theme and language ---------------------------------------------------------
 
+let appliedThemeSeed = brandSeed;
 watchEffect(() => {
-  // both palettes follow the seed, so switching appearance later is instant
+  // theme/index.ts already seeded both palettes from brandSeed; skip initial recomputation.
+  if (store.themeSeed === appliedThemeSeed) return;
+  appliedThemeSeed = store.themeSeed;
   theme.themes.value.light.colors = schemeColors(store.themeSeed, false);
   theme.themes.value.dark.colors = schemeColors(store.themeSeed, true);
 });

@@ -70,11 +70,20 @@ func NewUpdateStatus() SubscriptionStatus {
 
 /* Mapping []TouchServerRaw to []Server */
 func serverRawsToServers(rss []configure.ServerRaw, runtimeIsolated map[string]string) (ts []Server) {
-	return serverRawsToServersWithPins(rss, runtimeIsolated, nil, nil, nil)
+	return serverRawsToServersWithPins(rss, runtimeIsolated, nil, nil, nil, nil)
 }
 
-func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[string]string, setting *configure.Setting, sub *configure.SubscriptionRaw, certPins map[string]configure.CertPinRecord) (ts []Server) {
+func serverRawsToServersWithPins(
+	rss []configure.ServerRaw,
+	runtimeIsolated map[string]string,
+	setting *configure.Setting,
+	sub *configure.SubscriptionRaw,
+	certPins map[string]configure.CertPinRecord,
+	connectedIDs map[int]struct{},
+) (ts []Server) {
 	ts = make([]Server, 0, len(rss))
+	autoPinEnabled := len(certPins) > 0 && configure.EffectiveAutoPinCert(setting, sub)
+	checkIsolated := len(runtimeIsolated) > 0
 	for i, v := range rss {
 		if v.ServerObj == nil {
 			continue
@@ -86,16 +95,24 @@ func serverRawsToServersWithPins(rss []configure.ServerRaw, runtimeIsolated map[
 			address = net.JoinHostPort(v.ServerObj.GetHostname(), strconv.Itoa(v.ServerObj.GetPort()))
 		}
 		var isolatedReason string
-		if len(runtimeIsolated) > 0 {
-			isolatedReason = runtimeIsolated[v.ServerObj.ExportToURL()]
+		if checkIsolated {
+			// Runtime isolation only applies to nodes compiled into the running template (connected nodes).
+			if connectedIDs == nil {
+				isolatedReason = runtimeIsolated[v.ServerObj.ExportToURL()]
+			} else if _, isConn := connectedIDs[i+1]; isConn {
+				isolatedReason = runtimeIsolated[v.ServerObj.ExportToURL()]
+			}
 		}
 		if isolatedReason == "" {
 			if err := serverObj.ValidateCompatibility(v.ServerObj); err != nil {
 				isolatedReason = err.Error()
 			}
 		}
-		_, skipCertVerify := serverObj.ShouldAutoPin(v.ServerObj)
-		autoPinnedCert := configure.LookupAutoCertPinFromMap(v.ServerObj, setting, sub, certPins)
+		target, skipCertVerify := serverObj.ShouldAutoPin(v.ServerObj)
+		var autoPinnedCert string
+		if skipCertVerify && autoPinEnabled {
+			autoPinnedCert = configure.LookupAutoCertPinWithTarget(target, true, certPins)
+		}
 		ts = append(ts, Server{
 			ID:             i + 1,
 			Name:           v.ServerObj.GetName(),
@@ -119,8 +136,33 @@ func GenerateTouch() (t Touch) {
 	setting := configure.GetSettingNotNil()
 	certPins := configure.ListCertPins()
 	servers := configure.GetServers()
-	t.Servers = serverRawsToServersWithPins(servers, runtimeIsolated, setting, nil, certPins)
 	subscriptions := configure.GetSubscriptions()
+	rawConnected := configure.GetConnectedServers().ToWhiches()
+	filteredConnected := make([]*configure.Which, 0, len(rawConnected))
+	var connectedStandalone map[int]struct{}
+	var connectedSub map[int]map[int]struct{}
+	if len(runtimeIsolated) > 0 {
+		connectedStandalone = make(map[int]struct{})
+		connectedSub = make(map[int]map[int]struct{})
+	}
+	for _, w := range rawConnected {
+		if w.TYPE == configure.SubscriptionServerType && w.Sub >= 0 && w.Sub < len(subscriptions) && subscriptions[w.Sub].Disabled {
+			continue
+		}
+		filteredConnected = append(filteredConnected, w)
+		if len(runtimeIsolated) > 0 {
+			switch w.TYPE {
+			case configure.ServerType:
+				connectedStandalone[w.ID] = struct{}{}
+			case configure.SubscriptionServerType:
+				if connectedSub[w.Sub] == nil {
+					connectedSub[w.Sub] = make(map[int]struct{})
+				}
+				connectedSub[w.Sub][w.ID] = struct{}{}
+			}
+		}
+	}
+	t.Servers = serverRawsToServersWithPins(servers, runtimeIsolated, setting, nil, certPins, connectedStandalone)
 	snapshotCounts := configure.CountSubscriptionSnapshotsBySubID()
 	runtimeErrors := configure.ListSubscriptionRuntimeErrors()
 	t.Subscriptions = make([]Subscription, len(subscriptions))
@@ -153,6 +195,13 @@ func GenerateTouch() (t Touch) {
 		autoPinCert := v.AutoPinCert
 		rtErr := runtimeErrors[v.DatabaseID]
 		subCopy := v
+		var subConnIDs map[int]struct{}
+		if connectedSub != nil {
+			subConnIDs = connectedSub[i]
+			if subConnIDs == nil {
+				subConnIDs = emptyIntSet
+			}
+		}
 		t.Subscriptions[i] = Subscription{
 			NodeDns:                v.NodeDns,
 			Remarks:                v.Remarks,
@@ -174,17 +223,9 @@ func GenerateTouch() (t Touch) {
 			Host:                   host,
 			Address:                v.Address,
 			Status:                 SubscriptionStatus(v.Status),
-			Servers:                serverRawsToServersWithPins(v.Servers, runtimeIsolated, setting, &subCopy, certPins),
+			Servers:                serverRawsToServersWithPins(v.Servers, runtimeIsolated, setting, &subCopy, certPins, subConnIDs),
 			Info:                   v.Info,
 		}
-	}
-	rawConnected := configure.GetConnectedServers().ToWhiches()
-	filteredConnected := make([]*configure.Which, 0, len(rawConnected))
-	for _, w := range rawConnected {
-		if w.TYPE == configure.SubscriptionServerType && w.Sub >= 0 && w.Sub < len(subscriptions) && subscriptions[w.Sub].Disabled {
-			continue
-		}
-		filteredConnected = append(filteredConnected, w)
 	}
 	t.ConnectedServers = filteredConnected
 	markSelected(t.ConnectedServers, configure.LocatorOf(servers, subscriptions))
@@ -200,6 +241,8 @@ func GenerateTouch() (t Touch) {
 	}
 	return
 }
+
+var emptyIntSet = map[int]struct{}{}
 
 // markSelected flags the member each group routes through alone, when its
 // setting names one that is still a member.

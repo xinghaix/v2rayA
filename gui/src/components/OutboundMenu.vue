@@ -2,7 +2,7 @@
 // The outbound groups: a button naming the active one, a menu to
 // switch (persisted and applied by the backend), add (a prompt), open
 // a group's settings and delete (a confirmation).
-import { ref } from "vue";
+import { defineAsyncComponent, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   mdiCheck,
@@ -16,8 +16,11 @@ import { getOutbounds, putOutboundActive } from "@/api";
 import { ApiError } from "@/api/client";
 import { errorText } from "@/api/errors";
 import { useDialog, useNotify, useOutboundGroups } from "@/composables";
-import OutboundGroupDialog from "@/dialogs/OutboundGroup.vue";
 import { useAppStore } from "@/stores/app";
+
+const OutboundGroupDialog = defineAsyncComponent(
+  () => import("@/dialogs/OutboundGroup.vue"),
+);
 
 defineProps<{
   /** a list item in the drawer, an icon button in the rail, else a chip */

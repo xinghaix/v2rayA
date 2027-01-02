@@ -155,9 +155,10 @@ func TestDnsListenerDirectWireCacheReplyAndFallbacks(t *testing.T) {
 		QType:        TypeA,
 	}
 	mod.cache.Set(key, cachedResp, 200)
-	entry := mod.cache.entries[key].Value.(*CacheEntry)
-	entry.StoredAt = time.Now().Add(-50 * time.Second)
-	entry.ExpiresAt = time.Now().Add(150 * time.Second)
+	entry := mod.cache.entries[key]
+	nowMono := cacheNowMono()
+	entry.storedMono = nowMono - int64(50*time.Second)
+	entry.expiresMono = nowMono + int64(150*time.Second)
 
 	remote := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 54321}
 
@@ -300,7 +301,7 @@ func TestDnsCacheReclaimsExpiredTailBeforeCapacityEviction(t *testing.T) {
 	cache.Set(k3, newTestDNSResponse(k3.Name, TypeA, dns.RcodeSuccess, 300), 300)
 
 	// Expire the LRU tail entry k1.
-	cache.entries[k1].Value.(*CacheEntry).ExpiresAt = time.Now().Add(-time.Second)
+	cache.entries[k1].expiresMono = cacheNowMono() - int64(time.Second)
 
 	// Inserting k4 should reclaim expired k1 instead of evicting live k2.
 	cache.Set(k4, newTestDNSResponse(k4.Name, TypeA, dns.RcodeSuccess, 300), 300)
@@ -316,8 +317,9 @@ func TestDnsCacheReclaimsExpiredTailBeforeCapacityEviction(t *testing.T) {
 	}
 
 	// Expire two entries and verify PruneExpired removes them cleanly.
-	cache.entries[k3].Value.(*CacheEntry).ExpiresAt = time.Now().Add(-time.Second)
-	cache.entries[k4].Value.(*CacheEntry).ExpiresAt = time.Now().Add(-time.Second)
+	expiredAt := cacheNowMono() - int64(time.Second)
+	cache.entries[k3].expiresMono = expiredAt
+	cache.entries[k4].expiresMono = expiredAt
 	if pruned := cache.PruneExpired(); pruned != 2 {
 		t.Fatalf("PruneExpired() = %d, want 2", pruned)
 	}

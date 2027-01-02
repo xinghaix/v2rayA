@@ -423,16 +423,27 @@ func TestObservatoryBalancerStateAndHook(t *testing.T) {
 		t.Fatal("timed out waiting for initial OnBalancerStateUpdateHook")
 	}
 
-	// Wait through another poll tick with unchanged state; hook must NOT refire.
+	// Wait through another poll tick with unchanged state; neither a duplicate
+	// observatory WS broadcast nor a duplicate balancer hook should fire.
 	select {
-	case <-box.Messages:
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for second poll tick")
-	}
-	select {
+	case dup := <-box.Messages:
+		t.Fatalf("expected unchanged observatory tick to suppress duplicate broadcast, got %+v", dup)
 	case ev := <-hookCh:
 		t.Fatalf("hook should not fire when selectedTag is unchanged, got %+v", ev)
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(ApiFeedInterval + 300*time.Millisecond):
+	}
+
+	// A newly attached subscriber must still receive the current snapshot on the next tick.
+	box2 := ApiFeed.SubscribeMessage("observatory")
+	defer box2.Cancel()
+	select {
+	case msg := <-box2.Messages:
+		body := msg.Body.(gin.H)
+		if sel, _ := body["selectedWhich"].(*configure.Which); sel == nil || sel.ID != id2 {
+			t.Fatalf("new subscriber selectedWhich = %#v, want ID=%d", body["selectedWhich"], id2)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("new subscriber did not receive initial observatory snapshot")
 	}
 
 	// Flip selectedTag to jp-1 and confirm hook fires once with the new link.

@@ -51,6 +51,11 @@ type moduleStatCounters struct {
 	cacheMisses     sync.Counter[int64]
 }
 
+type moduleComponents struct {
+	router      *Router
+	upstreamMgr *UpstreamManager
+}
+
 // DnsModule is the top-level lifecycle manager for the DNS module.
 // It coordinates the listener, router, upstream manager, cache, and statistics.
 type DnsModule struct {
@@ -59,6 +64,7 @@ type DnsModule struct {
 	handler               *DnsHandler
 	router                *Router
 	upstreamMgr           *UpstreamManager
+	components            atomic.Pointer[moduleComponents]
 	cache                 *DnsCache // DNS 缓存模块（LRU + TTL 双淘汰）
 	stats                 DnsStats
 	statTotalQueries      atomic.Int64 // read on every upstream response for AvgRTT weight
@@ -328,6 +334,10 @@ func (m *DnsModule) Start() error {
 	}
 	router.BindUpstreams(m.upstreamMgr)
 	m.router = router
+	m.components.Store(&moduleComponents{
+		router:      m.router,
+		upstreamMgr: m.upstreamMgr,
+	})
 
 	// Create the DNS handler with the configured timeout.
 	timeout := time.Duration(m.config.Listener.Timeout) * time.Second
@@ -339,6 +349,7 @@ func (m *DnsModule) Start() error {
 	// Start the listener.
 	log.Printf("[dns module] starting DNS listener on %s", m.config.Listener.ListenAddr)
 	if err := m.listener.Start(); err != nil {
+		m.components.Store(nil)
 		m.cancel()
 		return fmt.Errorf("dns module: failed to start listener: %w", err)
 	}
@@ -386,8 +397,10 @@ func selectDefaultUpstreams(config *DnsModuleConfig) ([]string, string) {
 	return []string{defaultUpstream}, "single"
 }
 
-// resolveBootstrapEntries resolves a list of direct upstream domains within ctx,
-// returning TTL-bounded bootstrap entries.
+const bootstrapHedgeDelay = 250 * time.Millisecond
+
+// resolveBootstrapEntries resolves a list of direct upstream domains concurrently
+// within ctx, returning TTL-bounded bootstrap entries.
 func (m *DnsModule) resolveBootstrapEntries(ctx context.Context, domains []string) map[string]bootstrapEntry {
 	resolved := make(map[string]bootstrapEntry, len(domains))
 	if len(domains) == 0 {
@@ -405,30 +418,45 @@ func (m *DnsModule) resolveBootstrapEntries(ctx context.Context, domains []strin
 		log.Printf("[dns module]   bootstrap DNS: %s", s.String())
 	}
 
-	for _, domain := range domains {
-		if ctx.Err() != nil {
-			log.Printf("[dns module] bootstrap startup budget reached, remaining domains will resolve lazily on demand")
-			break
-		}
-		domain = strings.TrimSpace(domain)
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	for _, rawDomain := range domains {
+		domain := strings.TrimSpace(rawDomain)
 		if domain == "" {
 			continue
 		}
 		key := normalizeBootstrapHost(domain)
 		if net.ParseIP(domain) != nil {
+			mu.Lock()
 			resolved[key] = bootstrapEntry{ip: domain}
+			mu.Unlock()
 			continue
 		}
-		ip, ttl, err := m.resolveBootstrapDomainWithServers(ctx, domain, sysServers)
-		if err != nil {
-			continue
-		}
-		now := time.Now()
-		resolved[key] = bootstrapEntry{
-			ip:         ip,
-			resolvedAt: now,
-			expiresAt:  now.Add(clampBootstrapTTL(ttl)),
-		}
+		wg.Add(1)
+		go func(domain, key string) {
+			defer wg.Done()
+			if ctx.Err() != nil {
+				return
+			}
+			ip, ttl, err := m.resolveBootstrapDomainWithServers(ctx, domain, sysServers)
+			if err != nil {
+				return
+			}
+			now := time.Now()
+			mu.Lock()
+			resolved[key] = bootstrapEntry{
+				ip:         ip,
+				resolvedAt: now,
+				expiresAt:  now.Add(clampBootstrapTTL(ttl)),
+			}
+			mu.Unlock()
+		}(domain, key)
+	}
+	wg.Wait()
+	if ctx.Err() != nil && len(resolved) < len(domains) {
+		log.Printf("[dns module] bootstrap startup budget reached, remaining domains will resolve lazily on demand")
 	}
 
 	return resolved
@@ -452,20 +480,93 @@ func (m *DnsModule) resolveBootstrapDomain(ctx context.Context, domain string) (
 }
 
 func (m *DnsModule) resolveBootstrapDomainWithServers(ctx context.Context, domain string, sysServers []netip.AddrPort) (string, time.Duration, error) {
-	var lastErr error
-	for _, srv := range sysServers {
-		if ctx.Err() != nil {
-			return "", 0, ctx.Err()
-		}
-		addr := srv.String()
+	if len(sysServers) == 0 {
+		return "", 0, fmt.Errorf("no DNS servers available for bootstrap resolution")
+	}
+	if len(sysServers) == 1 {
+		addr := sysServers[0].String()
 		ip, ttl, err := queryBootstrapServer(ctx, addr, domain)
 		if err != nil {
-			lastErr = err
-			log.Printf("[dns module] bootstrap: %s via %s failed: %v", domain, addr, err)
-			continue
+			log.Printf("[dns module] warning: bootstrap resolution failed for %s (all bootstrap DNS exhausted): %v", domain, err)
+			return "", 0, err
 		}
 		log.Printf("[dns module] bootstrap resolved %s → %s via %s (ttl=%v)", domain, ip, addr, ttl)
 		return ip, ttl, nil
+	}
+
+	type attemptResult struct {
+		ip   string
+		ttl  time.Duration
+		addr string
+		err  error
+	}
+	hedgeCtx, cancelHedge := context.WithCancel(ctx)
+	defer cancelHedge()
+
+	results := make(chan attemptResult, len(sysServers))
+	launched := 0
+	finished := 0
+	var lastErr error
+
+	launch := func(srv netip.AddrPort) {
+		addr := srv.String()
+		launched++
+		go func() {
+			ip, ttl, err := queryBootstrapServer(hedgeCtx, addr, domain)
+			results <- attemptResult{ip: ip, ttl: ttl, addr: addr, err: err}
+		}()
+	}
+
+	// Start server 0 immediately; if it hasn't replied within bootstrapHedgeDelay
+	// (or fails fast), launch the next server so an unreachable first nameserver
+	// never stalls core startup/reload for 1.5-4s.
+	launch(sysServers[0])
+	timer := time.NewTimer(bootstrapHedgeDelay)
+	defer timer.Stop()
+
+	for finished < len(sysServers) {
+		if launched < len(sysServers) {
+			select {
+			case res := <-results:
+				finished++
+				if res.err == nil {
+					log.Printf("[dns module] bootstrap resolved %s → %s via %s (ttl=%v)", domain, res.ip, res.addr, res.ttl)
+					return res.ip, res.ttl, nil
+				}
+				lastErr = res.err
+				log.Printf("[dns module] bootstrap: %s via %s failed: %v", domain, res.addr, res.err)
+				if finished == launched && launched < len(sysServers) {
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					launch(sysServers[launched])
+					timer.Reset(bootstrapHedgeDelay)
+				}
+			case <-timer.C:
+				launch(sysServers[launched])
+				if launched < len(sysServers) {
+					timer.Reset(bootstrapHedgeDelay)
+				}
+			case <-ctx.Done():
+				return "", 0, ctx.Err()
+			}
+		} else {
+			select {
+			case res := <-results:
+				finished++
+				if res.err == nil {
+					log.Printf("[dns module] bootstrap resolved %s → %s via %s (ttl=%v)", domain, res.ip, res.addr, res.ttl)
+					return res.ip, res.ttl, nil
+				}
+				lastErr = res.err
+				log.Printf("[dns module] bootstrap: %s via %s failed: %v", domain, res.addr, res.err)
+			case <-ctx.Done():
+				return "", 0, ctx.Err()
+			}
+		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no A/AAAA answer found")
@@ -684,6 +785,7 @@ func (m *DnsModule) Stop() error {
 	if m.upstreamMgr != nil {
 		m.upstreamMgr.Close()
 	}
+	m.components.Store(nil)
 
 	m.wg.Wait()
 	m.healthy = false
@@ -850,10 +952,20 @@ func (m *DnsModule) SetExternalDomainMatcher(r ExternalDomainMatcher) {
 }
 
 func (m *DnsModule) getComponents() (*Router, *UpstreamManager) {
+	if c := m.components.Load(); c != nil {
+		return c.router, c.upstreamMgr
+	}
 	m.mu.RLock()
 	r, u := m.router, m.upstreamMgr
 	m.mu.RUnlock()
 	return r, u
+}
+
+func (m *DnsModule) baseContext() context.Context {
+	if m != nil && m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
 }
 
 // Config returns the module configuration.

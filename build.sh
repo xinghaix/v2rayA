@@ -49,6 +49,9 @@ fi
 rm -rf "$web_dir"
 mkdir -p "$web_dir"
 cp -a "$root_dir/web/." "$web_dir/"
+if [[ -d "$web_dir/static" ]]; then
+  find "$web_dir/static" -type f -name '*.gz' -exec sh -c 'for gz; do rm -f "${gz%.gz}"; done' _ {} +
+fi
 
 (
   cd "$root_dir/core"

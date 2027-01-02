@@ -8,6 +8,7 @@ import { apiRoot, call, client, timeouts } from "./client";
 export interface RequestOptions {
   signal?: AbortSignal;
   timeout?: number;
+  silent?: boolean;
 }
 import type {
   CertPinRefreshResponse,
@@ -266,6 +267,7 @@ export const getEgress = (
   call<EgressResponse>({
     url: "egress",
     method: "get",
+    silent: true,
     params: {
       ...(params.outbound ? { outbound: params.outbound } : {}),
       ...(params.refresh ? { refresh: 1 } : {}),
@@ -423,6 +425,7 @@ export const getRequests = (
   call<RequestsResponse>({
     url: "requests",
     method: "get",
+    silent: true,
     params: {
       ...(params.sinceSeq ? { sinceSeq: params.sinceSeq } : {}),
       ...(params.limit ? { limit: params.limit } : {}),

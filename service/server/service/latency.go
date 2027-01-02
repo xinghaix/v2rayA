@@ -19,6 +19,7 @@ import (
 	"github.com/v2rayA/v2rayA/kernel/coreObj"
 	"github.com/v2rayA/v2rayA/kernel/serverObj"
 	"github.com/v2rayA/v2rayA/kernel/v2ray"
+	"github.com/v2rayA/v2rayA/kernel/v2ray/where"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
 
@@ -33,6 +34,27 @@ func Ping(which []*configure.Which, timeout time.Duration) (_ []*configure.Which
 	// TCP and DNS sockets bypass interception: marked on Linux, bound to
 	// the physical egress interface for macOS and Windows TUN.
 	dialer := httpClient.DirectDialer(timeout, v2ray.IsTransparentOn(configure.GetSettingNotNil()))
+	type dnsCall struct {
+		done  chan struct{}
+		hosts []string
+		err   error
+	}
+	var dnsMu sync.Mutex
+	dnsCache := make(map[string]*dnsCall)
+	lookupHost := func(host string) ([]string, error) {
+		dnsMu.Lock()
+		if call, ok := dnsCache[host]; ok {
+			dnsMu.Unlock()
+			<-call.done
+			return call.hosts, call.err
+		}
+		call := &dnsCall{done: make(chan struct{})}
+		dnsCache[host] = call
+		dnsMu.Unlock()
+		call.hosts, call.err = resolv.LookupHostWithDialer(host, dialer)
+		close(call.done)
+		return call.hosts, call.err
+	}
 	// Multi-threaded asynchronous ping with bounded concurrency
 	const maxPingConcurrency = 64
 	sem := make(chan struct{}, maxPingConcurrency)
@@ -49,7 +71,7 @@ func Ping(which []*configure.Which, timeout time.Duration) (_ []*configure.Which
 				<-sem
 				wg.Done()
 			}()
-			_ = which[i].PingWithDialer(loc, timeout, dialer)
+			_ = which[i].PingWithDialerAndLookup(loc, timeout, dialer, lookupHost)
 		}(i)
 	}
 	wg.Wait()
@@ -76,7 +98,8 @@ func addHosts(tmpl *v2ray.Template, vms []serverObj.ServerObj) {
 	if tmpl.DNS.Hosts == nil {
 		tmpl.DNS.Hosts = make(coreObj.Hosts)
 	}
-	const concurrency = 5
+	const concurrency = 16
+	dnsDialer := httpClient.DirectDialer(2*time.Second, v2ray.IsTransparentOn(tmpl.Setting))
 	var mu sync.Mutex
 	var limit = make(chan struct{}, concurrency)
 	var wg = sync.WaitGroup{}
@@ -97,7 +120,7 @@ func addHosts(tmpl *v2ray.Template, vms []serverObj.ServerObj) {
 				wg.Done()
 				<-limit
 			}()
-			ips, err := resolv.LookupHost(addr)
+			ips, err := resolv.LookupHostWithDialer(addr, dnsDialer)
 			if err != nil {
 				return
 			}
@@ -437,18 +460,15 @@ func setHTTPLatencyResult(which *configure.Which, resp *http.Response, err error
 }
 
 func isSupportedObj(obj serverObj.ServerObj) (bool, error) {
-	tmpl := v2ray.NewEmptyTemplate(&configure.Setting{
-		RulePortMode: configure.WhitelistMode,
-		TcpFastOpen:  configure.Default,
-		MuxOn:        configure.No,
-		Transparent:  configure.TransparentClose,
-	})
-	// The template is thrown away: SetAPI would start a traffic producer
-	// that nothing closes.
-	// Use a valid placeholder port so InsertMappingOutbound only fails on
-	// actual outbound configuration / protocol errors.
-	err := tmpl.InsertMappingOutbound(obj, "1", false, 0, "socks")
-	if err != nil {
+	if obj == nil {
+		return false, fmt.Errorf("server object is nil")
+	}
+	variant, coreVersion, _ := where.GetV2rayServiceVersion()
+	if _, err := obj.Configuration(serverObj.PriorInfo{
+		Variant:     variant,
+		CoreVersion: coreVersion,
+		Tag:         "outbound1",
+	}); err != nil {
 		return false, err
 	}
 	return true, nil

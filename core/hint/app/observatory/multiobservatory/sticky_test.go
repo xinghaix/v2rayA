@@ -17,6 +17,7 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	xcore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/extension"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/infra/conf"
 )
 
@@ -489,10 +490,10 @@ func TestStickyObserverClientReuseColdConnectionsAndContextIndependence(t *testi
 	cancel1()
 
 	so.clientMu.Lock()
-	client1 := so.clients["node-a"]
+	client1 := so.probeClient
 	so.clientMu.Unlock()
 	if client1 == nil {
-		t.Fatal("expected cached probe client for node-a after round 1")
+		t.Fatal("expected shared probeClient after round 1")
 	}
 
 	// Round 2 must reuse the exact same *http.Client while passing a fresh non-canceled dialCtx
@@ -500,10 +501,10 @@ func TestStickyObserverClientReuseColdConnectionsAndContextIndependence(t *testi
 	so.runRound(context.Background(), []string{"node-a"})
 
 	so.clientMu.Lock()
-	client2 := so.clients["node-a"]
+	client2 := so.probeClient
 	so.clientMu.Unlock()
 	if client1 != client2 {
-		t.Fatal("expected node-a probe client to be reused across rounds")
+		t.Fatal("expected shared probeClient to be reused across rounds")
 	}
 	if dialCalls.Load() != 2 {
 		t.Fatalf("expected 2 cold dials across 2 rounds (DisableKeepAlives), got %d", dialCalls.Load())
@@ -516,10 +517,10 @@ func TestStickyObserverClientReuseColdConnectionsAndContextIndependence(t *testi
 		t.Fatalf("Close: %v", err)
 	}
 	so.clientMu.Lock()
-	remaining := len(so.clients)
+	remaining := so.probeClient
 	so.clientMu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expected Close to clear cached probe clients, got %d", remaining)
+	if remaining != nil {
+		t.Fatalf("expected Close to clear shared probeClient, got %v", remaining)
 	}
 }
 
@@ -577,4 +578,66 @@ func TestStickyObserverBoundedConcurrency(t *testing.T) {
 		t.Fatalf("expected a selected tag after probing %d healthy nodes", numTags)
 	}
 }
+
+type fakeOverrideRouter struct {
+	routing.Router
+	overrides chan string
+}
+
+func (r *fakeOverrideRouter) SetOverrideTarget(_ string, target string) error {
+	r.overrides <- target
+	return nil
+}
+
+func (r *fakeOverrideRouter) GetOverrideTarget(string) (string, error) {
+	return "", nil
+}
+
+func TestStickyObserverNonHOLProvisionalColdStart(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer probe.Close()
+
+	router := &fakeOverrideRouter{overrides: make(chan string, 4)}
+	so := &stickyObserver{
+		ctx:          context.Background(),
+		tag:          "proxy",
+		probeURL:     probe.URL,
+		probeTimeout: 700 * time.Millisecond,
+		router:       router,
+		engine:       newStickyEngine("proxy", StickyPolicy{Type: PolicyStickyLeastPing}),
+		nowFn:        time.Now,
+		dialFn: func(dialCtx context.Context, dest xnet.Destination, tag string) (net.Conn, error) {
+			if tag == "node-dead" {
+				<-dialCtx.Done()
+				return nil, dialCtx.Err()
+			}
+			var d net.Dialer
+			return d.DialContext(dialCtx, "tcp", dest.NetAddr())
+		},
+	}
+	defer so.Close()
+
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		so.runRound(context.Background(), []string{"node-dead", "node-fast"})
+	}()
+
+	select {
+	case target := <-router.overrides:
+		if target != "node-fast" {
+			t.Fatalf("provisional target = %q, want node-fast", target)
+		}
+		if elapsed := time.Since(start); elapsed >= 400*time.Millisecond {
+			t.Fatalf("provisional override blocked on dead sibling: took %v", elapsed)
+		}
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("expected provisional override before dead sibling timed out")
+	}
+	<-done
+}
+
 

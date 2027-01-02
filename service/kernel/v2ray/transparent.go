@@ -332,7 +332,7 @@ func deleteTransparentProxyRules() {
 }
 
 func waitForTransparentDNS(tmpl *Template) {
-	if tmpl == nil || tmpl.DnsModuleConfig == nil {
+	if tmpl == nil || (tmpl.DnsModuleConfig == nil && !tmpl.hasDnsModule) {
 		return
 	}
 	// Only the interception points the transparent rules at the module;

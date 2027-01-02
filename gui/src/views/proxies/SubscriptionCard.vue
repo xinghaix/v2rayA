@@ -48,6 +48,11 @@ const displayError = computed(() => {
   return props.errorText || props.subscription.lastError || "";
 });
 const snapshotCount = computed(() => props.subscription.snapshotCount ?? 0);
+const formattedStatus = computed(() =>
+  props.subscription.status
+    ? dayjs(props.subscription.status).format("YYYY-MM-DD HH:mm")
+    : "",
+);
 const switchEpoch = ref(0);
 function onToggleSwitch() {
   emit("action", "toggleDisabled");
@@ -266,13 +271,11 @@ function onToggleSwitch() {
           {{ subscription.servers.length }}</v-chip
         >
         <v-chip
-          v-if="subscription.status"
+          v-if="formattedStatus"
           size="small"
           variant="outlined"
           :class="{ 'subscription-card__muted': isDisabled }"
-          ><span dir="ltr">{{
-            dayjs(subscription.status).format("YYYY-MM-DD HH:mm")
-          }}</span></v-chip
+          ><span dir="ltr">{{ formattedStatus }}</span></v-chip
         >
         <v-chip
           v-if="!isDisabled && (memberCount ?? 0) > 0"

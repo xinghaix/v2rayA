@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"sync"
 	"unsafe"
 
 	"github.com/xtls/xray-core/common/errors"
@@ -35,7 +36,15 @@ func platformOwnerOf(proto string, src netip.AddrPort) ([]owner, error) {
 	return []owner{{pid: pid, name: processName(pid)}}, nil
 }
 
-func platformExcluded(proto string, src netip.AddrPort, selfPids map[uint32]struct{}, names map[string]struct{}) bool {
+var windowsTablePool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 16*1024)
+		return &b
+	},
+}
+
+func platformExcluded(proto string, flow Flow, selfPids map[uint32]struct{}, names map[string]struct{}) bool {
+	src := flow.Source
 	pid, ok, err := platformOwnerPid(proto, src)
 	if err != nil {
 		errors.LogDebug(context.Background(), "tun-mips: owner of ", proto, " ", src, " unknown: ", err)
@@ -62,28 +71,36 @@ func platformOwnerPid(proto string, src netip.AddrPort) (uint32, bool, error) {
 		family = windows.AF_INET6
 	}
 	var (
-		table []byte
-		err   error
+		table   []byte
+		release func()
+		err     error
 	)
 	switch proto {
 	case "tcp":
-		table, err = extendedTable(procGetExtendedTcpTable, family, tcpTableOwnerPidAll)
+		table, release, err = extendedTable(procGetExtendedTcpTable, family, tcpTableOwnerPidAll)
 	case "udp":
-		table, err = extendedTable(procGetExtendedUdpTable, family, udpTableOwnerPid)
+		table, release, err = extendedTable(procGetExtendedUdpTable, family, udpTableOwnerPid)
 	default:
 		return 0, false, fmt.Errorf("unknown protocol %q", proto)
 	}
 	if err != nil {
 		return 0, false, err
 	}
+	defer release()
 	pid, ok := findOwnerPid(table, proto, addr, src.Port())
 	return pid, ok, nil
 }
 
-func extendedTable(proc *windows.LazyProc, family uint32, class uint32) ([]byte, error) {
-	size := uint32(16 * 1024)
+func extendedTable(proc *windows.LazyProc, family uint32, class uint32) ([]byte, func(), error) {
+	bp := windowsTablePool.Get().(*[]byte)
+	buf := *bp
+	size := uint32(len(buf))
 	for i := 0; i < 8; i++ {
-		buf := make([]byte, size)
+		if int(size) > cap(buf) {
+			buf = make([]byte, size)
+		} else {
+			buf = buf[:size]
+		}
 		var p unsafe.Pointer
 		if size > 0 {
 			p = unsafe.Pointer(&buf[0])
@@ -91,14 +108,28 @@ func extendedTable(proc *windows.LazyProc, family uint32, class uint32) ([]byte,
 		r, _, _ := proc.Call(uintptr(p), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
 		switch windows.Errno(r) {
 		case 0:
-			return buf[:size], nil
+			*bp = buf
+			release := func() {
+				if cap(*bp) <= 512*1024 {
+					windowsTablePool.Put(bp)
+				}
+			}
+			return buf[:size], release, nil
 		case windows.ERROR_INSUFFICIENT_BUFFER:
 			continue
 		default:
-			return nil, fmt.Errorf("%s: %w", proc.Name, windows.Errno(r))
+			*bp = buf
+			if cap(*bp) <= 512*1024 {
+				windowsTablePool.Put(bp)
+			}
+			return nil, nil, fmt.Errorf("%s: %w", proc.Name, windows.Errno(r))
 		}
 	}
-	return nil, fmt.Errorf("%s: table keeps growing", proc.Name)
+	*bp = buf
+	if cap(*bp) <= 512*1024 {
+		windowsTablePool.Put(bp)
+	}
+	return nil, nil, fmt.Errorf("%s: table keeps growing", proc.Name)
 }
 
 // findOwnerPid walks the rows. Layouts (all little-endian DWORDs):

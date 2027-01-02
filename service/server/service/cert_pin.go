@@ -1056,8 +1056,7 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 
 	ConfigurationMu.Lock()
 	setting := configure.GetSettingNotNil()
-	loc := configure.NewLocator()
-	subs := loc.Subscriptions()
+	subs := configure.GetSubscriptionMetas()
 	runningTmpl := certPinRunningTemplateFn()
 	type candidate struct {
 		ref    configure.NodeRef
@@ -1080,7 +1079,7 @@ func (m *certPinMonitor) handleBatch(ctx context.Context, statuses []v2ray.Outbo
 			}
 			sub = &subs[ref.Sub]
 		}
-		sr, err := loc.Locate(&ref)
+		sr, err := ref.LocateServerRaw()
 		if err != nil || sr == nil || sr.ServerObj == nil {
 			continue
 		}

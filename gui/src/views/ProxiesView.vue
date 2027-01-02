@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDisplay } from "vuetify";
 import {
@@ -14,11 +14,12 @@ import {
   mdiViewGridOutline,
   mdiViewListOutline,
 } from "@mdi/js";
-import { rowKey } from "./nodes/model";
-import { useProxies } from "./proxies/model";
+import { rowKey, type Row } from "./nodes/model";
+import { useProxies, type NodeAction } from "./proxies/model";
 import { focusInput, useHotkeys } from "@/composables";
 import NodeCard from "./proxies/NodeCard.vue";
 import NodeListItem from "./proxies/NodeListItem.vue";
+import NodeMenu from "./proxies/NodeMenu.vue";
 
 defineOptions({ name: "ProxiesView" });
 const { t } = useI18n();
@@ -99,6 +100,43 @@ const {
   sync,
 } = model;
 const disabled = computed(() => busy.value || loading.value);
+const latencyVersion = model.nodes.latencyVersion;
+// Singleton row menu anchored to whichever row's button was clicked.
+const menuOpen = ref(false);
+const menuRow = ref<Row | null>(null);
+const menuTarget = ref<HTMLElement | null>(null);
+const menuAnchorKey = ref(0);
+let menuOpenSeq = 0;
+const menuMemberGroups = computed(() =>
+  menuRow.value ? model.memberGroups(menuRow.value) : [],
+);
+function onRowCheck(row: Row, checked: boolean) {
+  model.selectRow(row, checked);
+}
+async function openNodeMenu(row: Row, anchor: HTMLElement) {
+  if (menuOpen.value && menuTarget.value === anchor && menuRow.value === row) {
+    menuOpen.value = false;
+    return;
+  }
+  const seq = ++menuOpenSeq;
+  const switchedAnchor = menuTarget.value !== anchor;
+  if (menuOpen.value) {
+    menuOpen.value = false;
+  }
+  menuRow.value = row;
+  menuTarget.value = anchor;
+  if (switchedAnchor) {
+    menuAnchorKey.value++;
+  }
+  await nextTick();
+  if (seq === menuOpenSeq) {
+    menuOpen.value = true;
+  }
+}
+function onMenuAction(action: NodeAction, group?: string) {
+  if (!menuRow.value) return;
+  void model.nodeAction(menuRow.value, action, group);
+}
 // A subscription can hold well over a thousand nodes, and mounting every card
 // at once freezes the page: a page of rows is mounted, and the
 // sentinel under the last one adds the next as it scrolls into view.
@@ -106,7 +144,10 @@ const disabled = computed(() => busy.value || loading.value);
 const PAGE = 60;
 const limit = ref(PAGE);
 const shown = computed(() => listed.value.slice(0, limit.value));
-watch([query, source, groupFilter, sort, view], () => (limit.value = PAGE));
+watch([query, source, groupFilter, sort, view], () => {
+  limit.value = PAGE;
+  menuOpen.value = false;
+});
 function more(visible: boolean) {
   if (visible) limit.value += PAGE;
 }
@@ -485,8 +526,8 @@ onMounted(sync);
               :key="rowKey(row)"
               :row="row"
               :source="model.sourceName(row)"
+              :latency="latencyVersion >= 0 ? row.pingLatency : ''"
               :member="model.isMember(row)"
-              :groups="store.outbounds"
               :member-groups="model.memberGroups(row)"
               :active-outbound="store.outboundName"
               :effective-outbound="store.effectiveOutbound"
@@ -495,9 +536,8 @@ onMounted(sync);
               :groups-max-width="cardGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"
-              :testing="testing"
-              @check="model.selectRow(row, $event)"
-              @action="(action, group) => model.nodeAction(row, action, group)"
+              @check="onRowCheck"
+              @open-menu="openNodeMenu"
             />
           </div>
           <v-list
@@ -511,8 +551,9 @@ onMounted(sync);
               :key="rowKey(row)"
               :row="row"
               :source="model.sourceName(row)"
+              :latency="latencyVersion >= 0 ? row.pingLatency : ''"
+              :compact="compact"
               :member="model.isMember(row)"
-              :groups="store.outbounds"
               :member-groups="model.memberGroups(row)"
               :active-outbound="store.outboundName"
               :effective-outbound="store.effectiveOutbound"
@@ -521,11 +562,24 @@ onMounted(sync);
               :groups-max-width="listGroupsMaxWidth"
               :checked="model.isSelected(row)"
               :disabled="disabled"
-              :testing="testing"
-              @check="model.selectRow(row, $event)"
-              @action="(action, group) => model.nodeAction(row, action, group)"
+              @check="onRowCheck"
+              @open-menu="openNodeMenu"
             />
           </v-list>
+          <NodeMenu
+            v-if="menuRow"
+            :key="menuAnchorKey"
+            v-model="menuOpen"
+            :target="menuTarget"
+            :compact="compact"
+            :groups="store.outbounds"
+            :member-groups="menuMemberGroups"
+            :local="menuRow._type === 'server'"
+            :skip-cert-verify="!!menuRow.skipCertVerify"
+            :disabled="disabled"
+            :testing="testing"
+            @action="onMenuAction"
+          />
           <!-- keyed by the limit: a new observer reports at once, so a
                sentinel still in view after a page loads asks for the next -->
           <div

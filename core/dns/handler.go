@@ -49,8 +49,12 @@ func cloneOwnedDnsResponse(response *DnsResponse) *DnsResponse {
 }
 
 func buildSingleflightKey(key CacheKey) string {
+	var ecsStr string
+	if key.ECSSubnet.IsValid() {
+		ecsStr = key.ECSSubnet.String()
+	}
 	var b strings.Builder
-	b.Grow(len(key.UpstreamAddr) + len(key.ProxyTag) + len(key.Name) + len(key.ECSSubnet) + 13)
+	b.Grow(len(key.UpstreamAddr) + len(key.ProxyTag) + len(key.Name) + len(ecsStr) + 13)
 	b.WriteString(key.UpstreamAddr)
 	b.WriteByte('|')
 	b.WriteString(key.ProxyTag)
@@ -58,9 +62,9 @@ func buildSingleflightKey(key CacheKey) string {
 	b.WriteString(key.Name)
 	b.WriteByte('|')
 	b.WriteString(strconv.FormatUint(uint64(key.QType), 10))
-	if key.ECSSubnet != "" {
+	if ecsStr != "" {
 		b.WriteByte('|')
-		b.WriteString(key.ECSSubnet)
+		b.WriteString(ecsStr)
 	}
 	return b.String()
 }
@@ -188,11 +192,11 @@ func buildGroupCacheKey(query *DnsQuery, upstreams []*UpstreamInstance, policy s
 	if primary != nil && primary.ProxyTag != "" {
 		proxyTag = primary.ProxyTag
 	}
-	ecsSubnet := ""
+	var ecsSubnet ECSSubnetKey
 	if shouldAttachECS(query.ClientIP) {
 		for _, u := range upstreams {
 			if shouldSendUpstreamECS(u, query.ClientIP) {
-				ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+				ecsSubnet = ecsSubnetKey(query.ClientIP)
 				break
 			}
 		}
@@ -522,7 +526,7 @@ func (h *DnsHandler) prefetchAsync(upstreams []*UpstreamInstance, policy string,
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	prefetchCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	prefetchCtx, cancel := context.WithTimeout(h.module.baseContext(), timeout)
 	defer cancel()
 
 	resp, _, _, _, err := h.exchangeUpstreams(prefetchCtx, upstreams, policy, query, upstreamMgr, nil)
@@ -538,8 +542,11 @@ func (h *DnsHandler) prefetchAsync(upstreams []*UpstreamInstance, policy string,
 		return
 	}
 
+	// cache.Set already clears Prefetching and resets PrefetchFailCount/Backoff on NOERROR.
 	h.module.cache.Set(key, resp, resp.TTL)
-	h.module.cache.RecordPrefetchSuccess(key)
+	if resp.Rcode != dns.RcodeSuccess {
+		h.module.cache.RecordPrefetchSuccess(key)
+	}
 
 	if dnsDebugEnabled {
 		dnsLogf("[dns] prefetch completed: %s %s via %s",
@@ -557,9 +564,9 @@ func buildCacheKey(query *DnsQuery, upstream *UpstreamInstance) CacheKey {
 	if upstream != nil {
 		upstreamAddr = upstream.Addr
 	}
-	ecsSubnet := ""
+	var ecsSubnet ECSSubnetKey
 	if shouldSendUpstreamECS(upstream, query.ClientIP) {
-		ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+		ecsSubnet = ecsSubnetKey(query.ClientIP)
 	}
 	return CacheKey{
 		UpstreamAddr: upstreamAddr,
@@ -654,12 +661,14 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 	var upstreams []*UpstreamInstance
 	var policy string
 	var cacheKey CacheKey
+	usingBound := false
 	if result.boundMgr == upstreamMgr && len(result.boundUpstreams) > 0 {
 		upstreams = result.boundUpstreams
 		policy = result.boundPolicy
-		ecsSubnet := ""
+		usingBound = true
+		var ecsSubnet ECSSubnetKey
 		if result.hasDirectBound && shouldAttachECS(query.ClientIP) {
-			ecsSubnet = ecsSubnetCacheKey(query.ClientIP)
+			ecsSubnet = ecsSubnetKey(query.ClientIP)
 		}
 		cacheKey = CacheKey{
 			UpstreamAddr: result.groupCacheAddr,
@@ -719,7 +728,10 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			}
 
 			if needPrefetch {
-				prefetchUpstreams := append([]*UpstreamInstance(nil), upstreams...)
+				prefetchUpstreams := upstreams
+				if !usingBound {
+					prefetchUpstreams = append([]*UpstreamInstance(nil), upstreams...)
+				}
 				go h.prefetchAsync(prefetchUpstreams, policy, upstreamMgr, query, cacheKey)
 			}
 
@@ -782,7 +794,7 @@ func (h *DnsHandler) handleRoute(ctx context.Context, query *DnsQuery, module *D
 			}
 		}
 		val, sfErr, sfShared := h.inflight.Do(buildSingleflightKey(cacheKey), func() (interface{}, error) {
-			flightCtx, cancelFlight := context.WithTimeout(context.Background(), flightTimeout)
+			flightCtx, cancelFlight := context.WithTimeout(module.baseContext(), flightTimeout)
 			defer cancelFlight()
 			r, elapsed, usedID, sk, exchErr := h.exchangeUpstreams(flightCtx, upstreams, policy, query, upstreamMgr, module.metrics)
 			if exchErr != nil {

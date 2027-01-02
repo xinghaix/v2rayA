@@ -107,6 +107,9 @@ jobs:
           GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: "0"
         run: |
+          if [ -d service/server/router/web/static ]; then
+            find service/server/router/web/static -type f -name '*.gz' -exec sh -c 'for gz; do rm -f "${gz%.gz}"; done' _ {} +
+          fi
           mkdir -p out
           (
             cd service

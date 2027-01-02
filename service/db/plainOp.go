@@ -114,11 +114,19 @@ func GetBucketKeys(bucket string) (keys []string, err error) {
 
 // Set inserts or replaces a value in the system_config table.
 func Set(bucket string, key string, val interface{}) (err error) {
-	return setValue(GetDB(), bucket, key, val)
+	if err = setValue(GetDB(), bucket, key, val); err != nil {
+		return err
+	}
+	notifyInvalidation(bucket, key)
+	return nil
 }
 
 func SetTx(tx *sql.Tx, bucket string, key string, val interface{}) error {
-	return setValue(tx, bucket, key, val)
+	if err := setValue(tx, bucket, key, val); err != nil {
+		return err
+	}
+	notifyInvalidation(bucket, key)
+	return nil
 }
 
 type sqlExecer interface {
@@ -147,6 +155,9 @@ func Delete(bucket string, key string) error {
 		args = []interface{}{fullKey, key}
 	}
 	_, err := db.Exec(query, args...)
+	if err == nil {
+		notifyInvalidation(bucket, key)
+	}
 	return err
 }
 
@@ -157,6 +168,9 @@ func DeleteLegacyAccountTx(tx *sql.Tx, username string) error {
 		return nil
 	}
 	_, err := tx.Exec("DELETE FROM system_config WHERE key = ?", username)
+	if err == nil {
+		notifyInvalidation("accounts", username)
+	}
 	return err
 }
 
@@ -164,6 +178,9 @@ func DeleteLegacyAccountTx(tx *sql.Tx, username string) error {
 func BucketClear(bucket string) error {
 	db := GetDB()
 	_, err := db.Exec("DELETE FROM system_config WHERE key LIKE ? ESCAPE '\\'", bucketLikePattern(bucket))
+	if err == nil {
+		notifyInvalidation(bucket, "")
+	}
 	return err
 }
 

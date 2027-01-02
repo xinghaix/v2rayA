@@ -3,6 +3,7 @@ package common
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -11,8 +12,9 @@ import (
 type Code string
 
 type Resp struct {
-	Status int
-	Body   gin.H
+	Status    int
+	Body      gin.H
+	ExpiresAt time.Time
 }
 
 type codedResponse struct {
@@ -40,7 +42,38 @@ const (
 	FAIL            = "FAIL"
 	UNAUTHORIZED    = "UNAUTHORIZED"
 	RequestIdHeader = "X-V2raya-Request-Id"
+	NoRespCacheKey  = "_v2raya_no_resp_cache"
+	respCacheTTL    = 60 * time.Second
 )
+
+// GetRespCache retrieves a cached response by request ID, evicting it if expired.
+func GetRespCache(reqId string) (Resp, bool) {
+	resp, ok := RespCache.Get(reqId)
+	if !ok {
+		return Resp{}, false
+	}
+	if !resp.ExpiresAt.IsZero() && time.Now().After(resp.ExpiresAt) {
+		RespCache.Remove(reqId)
+		return Resp{}, false
+	}
+	return resp, true
+}
+
+func addRespCache(reqId string, status int, body gin.H) {
+	now := time.Now()
+	// Lazily evict expired entries across the 10-slot LRU so idle responses
+	// do not pin serialized payloads indefinitely.
+	for _, k := range RespCache.Keys() {
+		if existing, ok := RespCache.Peek(k); ok && !existing.ExpiresAt.IsZero() && now.After(existing.ExpiresAt) {
+			RespCache.Remove(k)
+		}
+	}
+	RespCache.Add(reqId, Resp{
+		Status:    status,
+		Body:      body,
+		ExpiresAt: now.Add(respCacheTTL),
+	})
+}
 
 func writeResponse(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
 	status = http.StatusOK
@@ -81,17 +114,16 @@ func writeResponse(ctx *gin.Context, code Code, data interface{}) (status int, b
 
 // 当code为FAIL时，data为string类型返回给前端的消息
 func Response(ctx *gin.Context, code Code, data interface{}) (status int, body gin.H) {
-	if reqId := ctx.GetHeader(RequestIdHeader); reqId != "" {
-		if resp, ok := RespCache.Get(reqId); ok {
-			ctx.JSON(resp.Status, resp.Body)
-			return resp.Status, resp.Body
+	if !ctx.GetBool(NoRespCacheKey) {
+		if reqId := ctx.GetHeader(RequestIdHeader); reqId != "" {
+			if resp, ok := GetRespCache(reqId); ok {
+				ctx.JSON(resp.Status, resp.Body)
+				return resp.Status, resp.Body
+			}
+			defer func() {
+				addRespCache(reqId, status, body)
+			}()
 		}
-		defer func() {
-			RespCache.Add(reqId, Resp{
-				Status: status,
-				Body:   body,
-			})
-		}()
 	}
 	return writeResponse(ctx, code, data)
 }

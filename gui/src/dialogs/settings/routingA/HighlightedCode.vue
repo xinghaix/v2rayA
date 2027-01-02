@@ -1,10 +1,24 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { tokenize } from "./highlight";
+import { tokenize, type Token } from "./highlight";
+
+const MAX_LINE_CACHE = 2000;
+const lineTokenCache = new Map<string, Token[]>();
+function tokenizeCached(line: string): Token[] {
+  const cached = lineTokenCache.get(line);
+  if (cached !== undefined) return cached;
+  const tokens = tokenize(line);
+  if (lineTokenCache.size >= MAX_LINE_CACHE) {
+    const oldest = lineTokenCache.keys().next().value;
+    if (oldest !== undefined) lineTokenCache.delete(oldest);
+  }
+  lineTokenCache.set(line, tokens);
+  return tokens;
+}
 
 defineOptions({ name: "RoutingHighlightedCode" });
 const props = defineProps<{ text: string }>();
-const lines = computed(() => props.text.split("\n").map(tokenize));
+const lines = computed(() => props.text.split("\n").map(tokenizeCached));
 </script>
 
 <template>

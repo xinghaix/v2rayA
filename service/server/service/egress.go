@@ -440,28 +440,59 @@ func executeEgressProbe(ctx context.Context, plan egressProbePlan) EgressResult 
 		wg       sync.WaitGroup
 	)
 
+	const ipv6GraceAfterV4 = 2 * time.Second
+	runDualStack := func(
+		probeV4 func(context.Context) *rawProbeHit,
+		probeV6 func(context.Context) *rawProbeHit,
+		outV4 **rawProbeHit,
+		outV6 **rawProbeHit,
+	) {
+		v6Ctx, cancelV6 := context.WithCancel(ctx)
+		v6Done := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			hit := probeV4(ctx)
+			*outV4 = hit
+			if hit != nil {
+				// IPv4 succeeded: allow healthy IPv6 up to 2s to finish, then cancel
+				// so blackholed IPv6 networks do not stall the egress card for 6s.
+				timer := time.NewTimer(ipv6GraceAfterV4)
+				select {
+				case <-v6Done:
+					timer.Stop()
+				case <-ctx.Done():
+					timer.Stop()
+					cancelV6()
+				case <-timer.C:
+					cancelV6()
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			defer close(v6Done)
+			defer cancelV6()
+			*outV6 = probeV6(v6Ctx)
+		}()
+	}
+
 	bypass := v2ray.IsTransparentOn(configure.GetSettingNotNil())
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		directV4 = probeDirectStack(ctx, false, bypass)
-	}()
-	go func() {
-		defer wg.Done()
-		directV6 = probeDirectStack(ctx, true, bypass)
-	}()
+	runDualStack(
+		func(c context.Context) *rawProbeHit { return probeDirectStack(c, false, bypass) },
+		func(c context.Context) *rawProbeHit { return probeDirectStack(c, true, bypass) },
+		&directV4,
+		&directV6,
+	)
 
 	if plan.running && plan.unavailableReason == "" {
 		if plan.proxyURL != "" {
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				proxyV4 = probeProxyStack(ctx, plan.proxyURL, false)
-			}()
-			go func() {
-				defer wg.Done()
-				proxyV6 = probeProxyStack(ctx, plan.proxyURL, true)
-			}()
+			runDualStack(
+				func(c context.Context) *rawProbeHit { return probeProxyStack(c, plan.proxyURL, false) },
+				func(c context.Context) *rawProbeHit { return probeProxyStack(c, plan.proxyURL, true) },
+				&proxyV4,
+				&proxyV6,
+			)
 		} else if plan.useEphemeralCore {
 			wg.Add(1)
 			go func() {

@@ -88,8 +88,10 @@ func CouldLocalDnsListen() (couldListenLocalhost bool, err error) {
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", DnsPortCheckFailedErr, err)
 	}
-	if err = netstat.FillProcesses(sockets); err != nil {
-		return false, fmt.Errorf("%w: %v. please try again later", DnsPortCheckFailedErr, err)
+	if occupied && len(sockets) > 0 {
+		if err = netstat.FillProcesses(sockets); err != nil {
+			return false, fmt.Errorf("%w: %v. please try again later", DnsPortCheckFailedErr, err)
+		}
 	}
 	var occupiedErr error
 	if occupied {

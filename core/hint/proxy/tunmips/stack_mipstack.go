@@ -116,13 +116,65 @@ func (s *mipsStack) Start(dev tun.Device, h Handlers) error {
 	return nil
 }
 
+func allocDeviceReadBuffers(batch int, mtu uint32) [][]byte {
+	if batch <= 0 {
+		batch = 1
+	}
+	bufs := make([][]byte, batch)
+	// Slot 0 keeps full maxPacketSize headroom for non-GSO reads (e.g. BatchSize()==1
+	// or jumbo unsplit packets). Remaining slots receive GSO-split segments bounded by MTU.
+	fullSize := packetOffset + maxPacketSize
+	if batch == 1 {
+		bufs[0] = make([]byte, fullSize)
+		return bufs
+	}
+	slotSize := packetOffset + int(mtu) + 256
+	if slotSize < 4096 {
+		slotSize = 4096
+	}
+	if slotSize > fullSize {
+		slotSize = fullSize
+	}
+	// Align slots to 64 bytes and slice from one slab with 3-index caps.
+	slotSize = (slotSize + 63) &^ 63
+	fullAligned := (fullSize + 63) &^ 63
+	slab := make([]byte, fullAligned+(batch-1)*slotSize)
+	bufs[0] = slab[:fullSize:fullSize]
+	off := fullAligned
+	for i := 1; i < batch; i++ {
+		bufs[i] = slab[off : off+slotSize : off+slotSize]
+		off += slotSize
+	}
+	return bufs
+}
+
+func allocStackWriteBuffers(devBatch, stackBatch int) ([][]byte, int) {
+	batch := devBatch
+	if stackBatch > 0 && (batch <= 0 || stackBatch < batch) {
+		batch = stackBatch
+	}
+	if batch <= 0 {
+		batch = 1
+	}
+	// Keep full maxPacketSize write slots so wireguard/tun GRO can coalesce up to
+	// 64 KiB super-packets on multi-Gbps links while min(devBatch, stackBatch) and
+	// 3-index slab caps still trim unused slots and prevent cross-slot GRO spill.
+	fullSize := packetOffset + maxPacketSize
+	slotSize := (fullSize + 63) &^ 63
+	slab := make([]byte, batch*slotSize)
+	bufs := make([][]byte, batch)
+	for i := range bufs {
+		off := i * slotSize
+		bufs[i] = slab[off : off+fullSize : off+fullSize]
+	}
+	return bufs, batch
+}
+
 func (s *mipsStack) pumpDeviceToStack() {
 	defer s.wg.Done()
 	batch := s.dev.BatchSize()
-	bufs := make([][]byte, batch)
-	for i := range bufs {
-		bufs[i] = make([]byte, packetOffset+maxPacketSize)
-	}
+	bufs := allocDeviceReadBuffers(batch, s.mtu)
+	batch = len(bufs)
 	sizes := make([]int, batch)
 	packets := make([][]byte, 0, batch)
 	for {
@@ -150,11 +202,7 @@ func (s *mipsStack) pumpDeviceToStack() {
 
 func (s *mipsStack) pumpStackToDevice() {
 	defer s.wg.Done()
-	batch := s.dev.BatchSize()
-	bufs := make([][]byte, batch)
-	for i := range bufs {
-		bufs[i] = make([]byte, packetOffset+maxPacketSize)
-	}
+	bufs, batch := allocStackWriteBuffers(s.dev.BatchSize(), s.stack.BatchSize())
 	sizes := make([]int, batch)
 	packets := make([][]byte, 0, batch)
 	for {

@@ -27,14 +27,15 @@ var AuthorizationArgumentExtractor = &request.PostExtractionFilter{
 	Filter:    stripBearerPrefixFromTokenString,
 }
 
+var hs256Parser = jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))
+
 func JWTAuth(Admin bool) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
-		parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))
 		token, err := request.ParseFromRequest(ctx.Request, request.AuthorizationHeaderExtractor,
 			func(token *jwt.Token) (interface{}, error) {
 				return getSecret(), nil
 			},
-			request.WithParser(parser),
+			request.WithParser(hs256Parser),
 		)
 		if err != nil {
 			if errors.Is(err, request.ErrNoTokenInRequest) {
@@ -42,7 +43,7 @@ func JWTAuth(Admin bool) gin.HandlerFunc {
 					func(token *jwt.Token) (interface{}, error) {
 						return getSecret(), nil
 					},
-					request.WithParser(parser),
+					request.WithParser(hs256Parser),
 				)
 			}
 			if err != nil {
@@ -50,21 +51,21 @@ func JWTAuth(Admin bool) gin.HandlerFunc {
 				if errors.Is(err, jwt.ErrTokenExpired) {
 					code = "SESSION_EXPIRED"
 				}
-				common.Response(ctx, common.UNAUTHORIZED, common.Coded(code, err, nil))
+				common.ResponseNoCache(ctx, common.UNAUTHORIZED, common.Coded(code, err, nil))
 				ctx.Abort()
 				return
 			}
 		}
 		mapClaims, ok := token.Claims.(jwt.MapClaims)
 		if !ok {
-			common.ResponseError(ctx, common.Coded("SESSION_INVALID", errors.New("the session token is not valid; sign in again"), nil))
+			common.ResponseErrorNoCache(ctx, common.Coded("SESSION_INVALID", errors.New("the session token is not valid; sign in again"), nil))
 			ctx.Abort()
 			return
 		}
 		exp, err := mapClaims.GetExpirationTime()
 		if err == nil && exp != nil {
 			if time.Now().After(exp.Time) {
-				common.ResponseError(ctx, common.Coded("SESSION_EXPIRED", errors.New("session expired; sign in again"), nil))
+				common.ResponseErrorNoCache(ctx, common.Coded("SESSION_EXPIRED", errors.New("session expired; sign in again"), nil))
 				ctx.Abort()
 				return
 			}
@@ -73,7 +74,7 @@ func JWTAuth(Admin bool) gin.HandlerFunc {
 		if Admin {
 			adminVal, _ := mapClaims["admin"]
 			if adminVal != true {
-				common.ResponseError(ctx, common.Coded("ADMIN_REQUIRED", errors.New("this action needs an admin account"), nil))
+				common.ResponseErrorNoCache(ctx, common.Coded("ADMIN_REQUIRED", errors.New("this action needs an admin account"), nil))
 				ctx.Abort()
 				return
 			}
@@ -98,9 +99,9 @@ func MakeJWT(payload map[string]string, expDuration *time.Duration) (string, err
 
 // ValidateToken validates a JWT token string and returns true if valid
 func ValidateToken(tokenString string) bool {
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
+	token, err := hs256Parser.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		return getSecret(), nil
-	}, jwt.WithValidMethods([]string{"HS256"}))
+	})
 	if err != nil {
 		return false
 	}

@@ -111,6 +111,7 @@ func New(ctx context.Context, config *Config) (*MultiObservatory, error) {
 		ctx:      ctx,
 	}
 
+	stickyIdx := 0
 	for _, obs := range config.GetObservers() {
 		if policy, err := parseStickyPolicyJSON(obs.GetPolicyJson()); err != nil {
 			return nil, err
@@ -119,6 +120,14 @@ func New(ctx context.Context, config *Config) (*MultiObservatory, error) {
 			if err != nil {
 				return nil, err
 			}
+			if stickyIdx > 0 {
+				delay := time.Duration(stickyIdx) * 150 * time.Millisecond
+				if delay > 1500*time.Millisecond {
+					delay = 1500 * time.Millisecond
+				}
+				child.startDelay = delay
+			}
+			stickyIdx++
 			mo.children[obs.GetTag()] = child
 			continue
 		}

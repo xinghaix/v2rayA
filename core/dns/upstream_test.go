@@ -354,8 +354,7 @@ func TestCacheKeyIsolationMultiChannel(t *testing.T) {
 
 	// Verify cache entries are independent (different TTLs from the Set above).
 	for i, key := range keys {
-		if elem, ok := cache.entries[key]; ok {
-			entry := elem.Value.(*CacheEntry)
+		if entry, ok := cache.entries[key]; ok {
 			expectedTTL := uint32(300 + i*100)
 			// The effective TTL may be clamped to minTTL, but OriginalTTL should match.
 			if entry.OriginalTTL != expectedTTL {

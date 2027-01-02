@@ -1,17 +1,16 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import { mdiDotsVertical } from "@mdi/js";
 import type { Row } from "../nodes/model";
-import type { NodeAction } from "./model";
 import NodeGroups from "./NodeGroups.vue";
 import NodeLatency from "./NodeLatency.vue";
-import NodeMenu from "./NodeMenu.vue";
 defineOptions({ name: "NodeCard" });
-defineProps<{
+const props = defineProps<{
   row: Row;
   source: string;
+  latency: string;
   member: boolean;
-  /** every proxy group, and the ones this node is a member of */
-  groups: string[];
+  /** the groups this node is a member of */
   memberGroups: string[];
   activeOutbound: string;
   effectiveOutbound: string;
@@ -20,13 +19,15 @@ defineProps<{
   groupsMaxWidth?: number;
   checked: boolean;
   disabled: boolean;
-  testing: boolean;
 }>();
 const emit = defineEmits<{
-  check: [value: boolean];
-  action: [action: NodeAction, group?: string];
+  check: [row: Row, value: boolean];
+  "open-menu": [row: Row, anchor: HTMLElement];
 }>();
 const { t } = useI18n();
+function openMenu(event: MouseEvent) {
+  emit("open-menu", props.row, event.currentTarget as HTMLElement);
+}
 </script>
 <template>
   <v-card
@@ -42,23 +43,27 @@ const { t } = useI18n();
         :disabled="disabled"
         class="flex-shrink-0"
         @click.stop
-        @update:model-value="emit('check', !!$event)"
+        @update:model-value="emit('check', row, !!$event)"
       />
       <div class="node-card__body flex-grow-1">
         <div class="d-flex align-center ga-2">
           <h3 class="node-card__name md3-title-small" dir="auto">
             {{ row.name }}
           </h3>
-          <NodeMenu
-            class="node-card__menu"
-            :groups="groups"
-            :member-groups="memberGroups"
-            :local="row._type === 'server'"
-            :skip-cert-verify="!!row.skipCertVerify"
+          <v-btn
+            :icon="mdiDotsVertical"
+            variant="text"
+            size="40"
+            class="node-menu node-card__menu"
+            :title="t('operations.name')"
+            :aria-label="t('operations.name')"
             :disabled="disabled"
-            :testing="testing"
-            @action="(action, group) => emit('action', action, group)"
-          />
+            @click.stop="openMenu"
+            @keydown.enter.stop
+            @keydown.space.stop
+          >
+            <v-icon :icon="mdiDotsVertical" size="18" />
+          </v-btn>
         </div>
         <div
           v-if="row.isolatedReason || memberGroups.length"
@@ -89,7 +94,7 @@ const { t } = useI18n();
             {{ row.net }} {{ source }}
           </p>
           <v-spacer />
-          <NodeLatency :latency="row.pingLatency" />
+          <NodeLatency :latency="latency" />
         </div>
       </div>
     </div>
@@ -105,6 +110,14 @@ const { t } = useI18n();
 }
 .node-card__menu {
   margin-inline-start: auto;
+}
+.node-menu {
+  margin: 4px;
+}
+.node-menu::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .node-card__name {
   display: -webkit-box;

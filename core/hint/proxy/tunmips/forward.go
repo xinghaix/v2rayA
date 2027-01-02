@@ -95,7 +95,7 @@ func (f *forwarder) dispatch(conn net.Conn, network net.Network, flow Flow) {
 	// router and use the direct outbound. The tag is an attribute of the
 	// session Content, which must exist and must not yet have attributes
 	// when SubContextFromMuxInbound runs, hence the order.
-	if f.excl != nil && f.excl.excluded(network.SystemString(), flow.Source) {
+	if f.excl != nil && f.excl.excludedFlow(network.SystemString(), flow) {
 		ctx = session.SetForcedOutboundTagToContext(ctx, f.directTag)
 	}
 	ctx = log.ContextWithAccessMessage(ctx, &log.AccessMessage{

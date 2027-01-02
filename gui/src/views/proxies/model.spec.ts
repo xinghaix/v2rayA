@@ -300,6 +300,7 @@ describe("proxy node management", () => {
     expect(model.selected.value.map((r) => r.name)).toEqual(["North"]);
     expect(model.canDelete.value).toBe(true);
     north.pingLatency = "testing…";
+    model.nodes.latencyVersion.value++;
     expect(model.failed.value).toEqual([]);
   });
   test("exports the selected nodes to the clipboard or to a timestamped TXT file", async () => {

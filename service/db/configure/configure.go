@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	jsoniter "github.com/json-iterator/go"
@@ -16,6 +17,29 @@ import (
 	"github.com/v2rayA/v2rayA/db"
 	"github.com/v2rayA/v2rayA/pkg/util/log"
 )
+
+var (
+	settingCache    atomic.Pointer[Setting]
+	settingCacheGen atomic.Uint64
+
+	// -1 = unknown, 0 = false, 1 = true
+	hasAnyAccountsCache atomic.Int32
+	accountCacheGen     atomic.Uint64
+)
+
+func init() {
+	hasAnyAccountsCache.Store(-1)
+	db.RegisterInvalidationHook(func(bucket, key string) {
+		if bucket == "" || (bucket == "system" && (key == "" || key == "setting")) {
+			settingCacheGen.Add(1)
+			settingCache.Store(nil)
+		}
+		if bucket == "" || bucket == "accounts" {
+			accountCacheGen.Add(1)
+			hasAnyAccountsCache.Store(-1)
+		}
+	})
+}
 
 type HostState struct {
 	TransparentType   TransparentType `json:"transparentType"`
@@ -181,6 +205,41 @@ func SetSubscription(index int, subscription *SubscriptionRaw) (err error) {
 	return db.SubscriptionsSet(index, subscription, nil)
 }
 
+// SetSubscriptionMeta updates subscription metadata without rewriting its server rows.
+func SetSubscriptionMeta(index int, subscription *SubscriptionRaw) error {
+	return db.SubscriptionUpdateMeta(index, subscriptionRawToMetaRow(subscription), nil)
+}
+
+// SetSubscriptionMetaAndConnects atomically updates subscription metadata and
+// connected server lists without rewriting the subscription's server rows.
+func SetSubscriptionMetaAndConnects(index int, subscription *SubscriptionRaw, ws *NodeRefs) error {
+	outbounds := GetOutbounds()
+	return db.SubscriptionUpdateMeta(index, subscriptionRawToMetaRow(subscription), func(tx *sql.Tx) error {
+		outboundRefs := make(map[string][]*NodeRef, len(outbounds))
+		for _, outbound := range outbounds {
+			outboundRefs[outbound] = nil
+		}
+		for _, ref := range ws.Get() {
+			out := ref.Outbound
+			if out == "" {
+				out = DefaultOutboundName
+			}
+			outboundRefs[out] = append(outboundRefs[out], ref)
+		}
+		for outbound, touches := range outboundRefs {
+			if err := db.SetTx(tx, fmt.Sprintf("outbound.%v", outbound), "connectedServers", &NodeRefs{Touches: touches}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SetSubscriptionServer updates one server inside a subscription in place.
+func SetSubscriptionServer(subIndex, serverIndex int, server *ServerRaw) error {
+	return db.SubscriptionServerSet(subIndex, serverIndex, server)
+}
+
 func SetSubscriptionAndConnects(index int, subscription *SubscriptionRaw, ws *NodeRefs) error {
 	// Read outbound names before opening the write transaction to avoid
 	// re-entering SQLite while the single write connection holds the tx.
@@ -263,6 +322,40 @@ func GetSubscriptions() []SubscriptionRaw {
 	}
 	return r
 }
+
+// GetSubscriptionMetas loads subscription metadata only (Servers is left nil)
+// for callers that do not need to decode every node payload.
+func GetSubscriptionMetas() []SubscriptionRaw {
+	rows, err := db.SubscriptionsLoadMeta()
+	if err != nil {
+		return make([]SubscriptionRaw, 0)
+	}
+	r := make([]SubscriptionRaw, 0, len(rows))
+	for i := range rows {
+		r = append(r, *subscriptionMetaRowToRaw(&rows[i]))
+	}
+	return r
+}
+
+// GetSubscriptionMeta loads one subscription's metadata without its server rows.
+func GetSubscriptionMeta(index int) *SubscriptionRaw {
+	row, err := db.SubscriptionLoadMeta(index)
+	if err != nil {
+		return nil
+	}
+	return subscriptionMetaRowToRaw(row)
+}
+
+// GetSubscriptionIndexByDatabaseID resolves a subscription's 0-based sort index
+// by its SQLite database ID without loading any server rows. Returns -1 if absent.
+func GetSubscriptionIndexByDatabaseID(id int64) int {
+	idx, err := db.SubscriptionSortByDatabaseID(id)
+	if err != nil {
+		return -1
+	}
+	return idx
+}
+
 func GetSubscription(index int) *SubscriptionRaw {
 	row, err := db.SubscriptionLoad(index)
 	if err != nil {
@@ -272,6 +365,11 @@ func GetSubscription(index int) *SubscriptionRaw {
 }
 
 func GetSettingNotNil() *Setting {
+	if cached := settingCache.Load(); cached != nil {
+		cp := *cached
+		return &cp
+	}
+	gen := settingCacheGen.Load()
 	r := new(Setting)
 	b, e := db.GetRaw("system", "setting")
 	var unmarshalErr error
@@ -355,6 +453,10 @@ func GetSettingNotNil() *Setting {
 		r.AutoStartRetryBackoff = true
 		r.SubscriptionAutoRetryUA = true
 		r.AutoPinSkipCertVerify = true
+	}
+	if settingCacheGen.Load() == gen {
+		cached := *r
+		settingCache.Store(&cached)
 	}
 	return r
 }
@@ -756,8 +858,22 @@ func GetAccounts() (accounts [][2]string, err error) {
 }
 
 func HasAnyAccounts() bool {
+	if v := hasAnyAccountsCache.Load(); v >= 0 {
+		return v == 1
+	}
+	gen := accountCacheGen.Load()
 	ok, err := db.HasAccountMatch(isAccountPasswordHash)
-	return err == nil && ok
+	if err != nil {
+		return false
+	}
+	if accountCacheGen.Load() == gen {
+		if ok {
+			hasAnyAccountsCache.Store(1)
+		} else {
+			hasAnyAccountsCache.Store(0)
+		}
+	}
+	return ok
 }
 
 func isAccountPasswordHash(passwordHash string) bool {

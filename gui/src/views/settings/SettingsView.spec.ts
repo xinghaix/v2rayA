@@ -254,6 +254,7 @@ describe("settings list", () => {
       .find((item) => item.text().startsWith("DNS Settings"));
     expect(row).toBeDefined();
     await row!.trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
     const dialog = new DOMWrapper(document.querySelector('[role="dialog"]')!);
     expect(
@@ -279,6 +280,7 @@ describe("settings list", () => {
       .findAll(".v-list-item")
       .find((row) => row.find(".v-list-item-title").text() === "About");
     await about!.trigger("click");
+    await vi.dynamicImportSettled();
     await flushPromises();
     const dialog = new DOMWrapper(document.querySelector('[role="dialog"]')!);
     expect(dialog.text()).toContain("Founded by @mzz2017");

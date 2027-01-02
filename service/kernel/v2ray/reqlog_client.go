@@ -109,26 +109,20 @@ type RequestCloseResponse struct {
 // ErrReqLogNotRunning indicates the proxy core is not running.
 var ErrReqLogNotRunning = errors.New("core is not running")
 
-type reqLogConnPool struct {
-	mu   sync.Mutex
-	port int
-	conn *grpc.ClientConn
+type coreAPIConnPool struct {
+	mu    sync.Mutex
+	conns map[int]*grpc.ClientConn
 }
 
 const reqLogMaxRecvMsgSize = 32 << 20
 
-var defaultReqLogPool reqLogConnPool
+var defaultCoreAPIPool coreAPIConnPool
 
-func (p *reqLogConnPool) get(port int) (*grpc.ClientConn, error) {
+func (p *coreAPIConnPool) get(port int) (*grpc.ClientConn, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.conn != nil && p.port == port {
-		return p.conn, nil
-	}
-	if p.conn != nil {
-		_ = p.conn.Close()
-		p.conn = nil
-		p.port = 0
+	if conn := p.conns[port]; conn != nil {
+		return conn, nil
 	}
 	conn, err := grpc.NewClient(
 		net.JoinHostPort("127.0.0.1", strconv.Itoa(port)),
@@ -138,26 +132,31 @@ func (p *reqLogConnPool) get(port int) (*grpc.ClientConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.conn = conn
-	p.port = port
+	if p.conns == nil {
+		p.conns = make(map[int]*grpc.ClientConn, 2)
+	}
+	p.conns[port] = conn
 	return conn, nil
 }
 
-func (p *reqLogConnPool) reset(port int, conn *grpc.ClientConn) {
+func (p *coreAPIConnPool) reset(port int, conn *grpc.ClientConn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.conn == conn && p.port == port {
-		_ = p.conn.Close()
-		p.conn = nil
-		p.port = 0
+	if cur := p.conns[port]; cur != nil && (conn == nil || cur == conn) {
+		_ = cur.Close()
+		delete(p.conns, port)
 	}
+}
+
+func (p *coreAPIConnPool) closePort(port int) {
+	p.reset(port, nil)
 }
 
 func invokeReqLog(ctx context.Context, apiPort int, method string, reqBody any, respOut any) error {
 	if apiPort <= 0 {
 		return ErrReqLogNotRunning
 	}
-	conn, err := defaultReqLogPool.get(apiPort)
+	conn, err := defaultCoreAPIPool.get(apiPort)
 	if err != nil {
 		return err
 	}
@@ -174,7 +173,7 @@ func invokeReqLog(ctx context.Context, apiPort int, method string, reqBody any, 
 	fullMethod := "/" + reqLogServiceName + "/" + method
 	if err := conn.Invoke(callCtx, fullMethod, wrapperspb.Bytes(payload), out); err != nil {
 		if st, ok := status.FromError(err); ok && (st.Code() == codes.Unavailable || st.Code() == codes.DeadlineExceeded) {
-			defaultReqLogPool.reset(apiPort, conn)
+			defaultCoreAPIPool.reset(apiPort, conn)
 		}
 		return fmt.Errorf("reqlog %s: %w", method, err)
 	}

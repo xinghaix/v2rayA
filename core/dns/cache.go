@@ -1,7 +1,6 @@
 package dns
 
 import (
-	"container/list"
 	"encoding/binary"
 	"sync"
 	"sync/atomic"
@@ -15,6 +14,12 @@ const (
 	cacheExpiredTailProbe = 8
 	wireReplyPoolBufCap   = 1500
 )
+
+var cacheEpoch = time.Now()
+
+func cacheNowMono() int64 {
+	return int64(time.Since(cacheEpoch))
+}
 
 var dnsWireReplyPool = sync.Pool{
 	New: func() any {
@@ -32,11 +37,11 @@ func releaseWireReplyBuf(bp *[]byte) {
 
 // CacheKey 缓存键 - 五元组确保按上游、渠道、域名、类型与直连 ECS 前缀隔离
 type CacheKey struct {
-	UpstreamAddr string    // 上游地址
-	ProxyTag     string    // 代理渠道标签
-	Name         string    // 查询域名（小写）
-	QType        QueryType // 查询类型
-	ECSSubnet    string    // 直连上游发送的掩码后 ECS 前缀（代理上游或私网客户端为空）
+	UpstreamAddr string       // 上游地址
+	ProxyTag     string       // 代理渠道标签
+	Name         string       // 查询域名（小写）
+	QType        QueryType    // 查询类型
+	ECSSubnet    ECSSubnetKey // 直连上游发送的掩码后 ECS 前缀（指针无关值类型）
 }
 
 // cachedWirePayload holds the compact pointer-free RFC 1035 representation of a
@@ -63,29 +68,31 @@ func (p *cachedWirePayload) ttlOffsetAt(i int) uint16 {
 	return p.ttlOffExtra[i-cacheInlineTTLSlots]
 }
 
-// CacheEntry 缓存条目
+// CacheEntry 缓存条目（内联侵入式双向链表，无 container/list.Element 与 time.Location 指针开销）
 type CacheEntry struct {
-	Key               CacheKey
-	Response          *DnsResponse // nil when stored compactly in payload.wire
-	payload           cachedWirePayload
-	OriginalTTL       uint32        // 上游返回的原始 TTL
-	EffectiveTTL      uint32        // 钳制后的生效 TTL
-	StoredAt          time.Time     // 存储时间
-	ExpiresAt         time.Time     // 过期时间
-	HitCount          atomic.Int64  // 命中次数
-	promotedSeq       atomic.Uint64 // 最近一次提升至 LRU 头部时的写序号
-	Prefetching       bool          // 是否正在预取
-	Negative          bool          // 是否为负缓存
-	PrefetchFailCount int           // 预取失败次数
-	PrefetchBackoff   time.Duration // 当前预取退避时长
-	LastPrefetchFail  time.Time     // 上次预取失败时间
+	prev                 *CacheEntry
+	next                 *CacheEntry
+	Key                  CacheKey
+	payload              cachedWirePayload
+	OriginalTTL          uint32        // 上游返回的原始 TTL
+	EffectiveTTL         uint32        // 钳制后的生效 TTL
+	storedMono           int64         // 相对 cacheEpoch 的单调存储时间（ns）
+	expiresMono          int64         // 相对 cacheEpoch 的单调过期时间（ns）
+	promotedSeq          atomic.Uint64 // 最近一次提升至 LRU 头部时的写序号
+	Prefetching          bool          // 是否正在预取
+	Negative             bool          // 是否为负缓存
+	PrefetchFailCount    int           // 预取失败次数
+	PrefetchBackoff      time.Duration // 当前预取退避时长
+	lastPrefetchFailMono int64         // 上次预取失败时间（ns，0 表示未失败）
 }
 
 // DnsCache DNS 缓存（LRU + TTL 双淘汰）
 type DnsCache struct {
 	config          *CacheConfig
-	entries         map[CacheKey]*list.Element
-	lruList         *list.List // LRU 顺序链表
+	entries         map[CacheKey]*CacheEntry
+	head            *CacheEntry // MRU head
+	tail            *CacheEntry // LRU tail
+	count           int
 	mu              sync.RWMutex
 	maxSize         int
 	frontWindow     uint64 // 前窗口内热点读在 RLock 下免写锁提升；maxSize < 16 时为 0 保持严格 LRU
@@ -118,8 +125,7 @@ func NewDnsCache(config *CacheConfig) *DnsCache {
 	}
 	return &DnsCache{
 		config:      config,
-		entries:     make(map[CacheKey]*list.Element),
-		lruList:     list.New(),
+		entries:     make(map[CacheKey]*CacheEntry),
 		maxSize:     maxSize,
 		frontWindow: frontWindow,
 	}
@@ -565,31 +571,75 @@ func buildCachedReply(payload *cachedWirePayload, query *DnsQuery, allowWireFast
 	return materializeCachedResponse(payload, elapsed, minTTL)
 }
 
+func (c *DnsCache) pushFrontLocked(e *CacheEntry) {
+	e.prev = nil
+	e.next = c.head
+	if c.head != nil {
+		c.head.prev = e
+	} else {
+		c.tail = e
+	}
+	c.head = e
+	c.count++
+}
+
+func (c *DnsCache) moveToFrontLocked(e *CacheEntry) {
+	if c.head == e {
+		return
+	}
+	if e.prev != nil {
+		e.prev.next = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else if c.tail == e {
+		c.tail = e.prev
+	}
+	e.prev = nil
+	e.next = c.head
+	if c.head != nil {
+		c.head.prev = e
+	} else {
+		c.tail = e
+	}
+	c.head = e
+}
+
+func (c *DnsCache) removeEntryLocked(e *CacheEntry) {
+	delete(c.entries, e.Key)
+	if e.prev != nil {
+		e.prev.next = e.next
+	} else if c.head == e {
+		c.head = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else if c.tail == e {
+		c.tail = e.prev
+	}
+	e.prev = nil
+	e.next = nil
+	c.count--
+}
+
 func (c *DnsCache) getForQueryWithPrefetch(key CacheKey, query *DnsQuery, allowWireFastPath bool) (*DnsResponse, bool, bool) {
-	now := time.Now()
+	now := cacheNowMono()
 
 	// Fast path under RLock: misses, and non-expired hits already in the front
 	// window that do not trigger prefetch, avoid write-lock contention entirely.
 	c.mu.RLock()
-	elem, ok := c.entries[key]
+	entry, ok := c.entries[key]
 	if !ok {
 		c.mu.RUnlock()
 		c.statMisses.Add(1)
 		return nil, false, false
 	}
-	entry, ok := elem.Value.(*CacheEntry)
-	if !ok {
-		c.mu.RUnlock()
-		c.statMisses.Add(1)
-		return nil, false, false
-	}
-	if !now.After(entry.ExpiresAt) {
+	if now <= entry.expiresMono {
 		wantPrefetch := c.config.Prefetch && shouldPrefetchAt(entry, c.config, now)
-		if !wantPrefetch && (elem == c.lruList.Front() || (c.frontWindow > 0 && c.writeSeq.Load()-entry.promotedSeq.Load() < c.frontWindow)) {
+		if !wantPrefetch && (entry == c.head || (c.frontWindow > 0 && c.writeSeq.Load()-entry.promotedSeq.Load() < c.frontWindow)) {
 			payload := entry.payload
-			elapsed := now.Sub(entry.StoredAt)
+			elapsed := time.Duration(now - entry.storedMono)
 			minTTL := c.config.MinTTL
-			entry.HitCount.Add(1)
 			c.statHits.Add(1)
 			c.mu.RUnlock()
 			return buildCachedReply(&payload, query, allowWireFastPath, elapsed, minTTL), true, false
@@ -598,37 +648,27 @@ func (c *DnsCache) getForQueryWithPrefetch(key CacheKey, query *DnsQuery, allowW
 	c.mu.RUnlock()
 
 	c.mu.Lock()
-	elem, ok = c.entries[key]
+	entry, ok = c.entries[key]
 	if !ok {
 		c.mu.Unlock()
 		c.statMisses.Add(1)
 		return nil, false, false
 	}
 
-	entry, ok = elem.Value.(*CacheEntry)
-	if !ok {
+	now = cacheNowMono()
+	if now > entry.expiresMono {
+		c.removeEntryLocked(entry)
 		c.mu.Unlock()
 		c.statMisses.Add(1)
 		return nil, false, false
 	}
 
-	now = time.Now()
-	if now.After(entry.ExpiresAt) {
-		c.removeElement(elem)
-		c.mu.Unlock()
-		c.statMisses.Add(1)
-		return nil, false, false
-	}
-
-	if elem != c.lruList.Front() {
-		c.lruList.MoveToFront(elem)
-	}
+	c.moveToFrontLocked(entry)
 	entry.promotedSeq.Store(c.writeSeq.Add(1))
-	entry.HitCount.Add(1)
 	c.statHits.Add(1)
 
 	payload := entry.payload
-	elapsed := now.Sub(entry.StoredAt)
+	elapsed := time.Duration(now - entry.storedMono)
 	minTTL := c.config.MinTTL
 	needPrefetch := false
 	if c.config.Prefetch && shouldPrefetchAt(entry, c.config, now) {
@@ -705,16 +745,16 @@ func decreaseRecordTTLs(records []dns.RR, elapsed, minTTL uint32) {
 
 // pruneExpiredTailLocked removes up to maxChecks expired entries scanning from
 // the LRU tail without counting TTL expiration as a capacity eviction.
-func (c *DnsCache) pruneExpiredTailLocked(now time.Time, maxChecks int) int {
+func (c *DnsCache) pruneExpiredTailLocked(now int64, maxChecks int) int {
 	removed := 0
 	checked := 0
-	for elem := c.lruList.Back(); elem != nil && checked < maxChecks; checked++ {
-		prev := elem.Prev()
-		if entry, ok := elem.Value.(*CacheEntry); ok && now.After(entry.ExpiresAt) {
-			c.removeElement(elem)
+	for entry := c.tail; entry != nil && checked < maxChecks; checked++ {
+		prev := entry.prev
+		if now > entry.expiresMono {
+			c.removeEntryLocked(entry)
 			removed++
 		}
-		elem = prev
+		entry = prev
 	}
 	return removed
 }
@@ -723,15 +763,15 @@ func (c *DnsCache) pruneExpiredTailLocked(now time.Time, maxChecks int) int {
 func (c *DnsCache) PruneExpired() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := time.Now()
+	now := cacheNowMono()
 	removed := 0
-	for elem := c.lruList.Back(); elem != nil; {
-		prev := elem.Prev()
-		if entry, ok := elem.Value.(*CacheEntry); ok && now.After(entry.ExpiresAt) {
-			c.removeElement(elem)
+	for entry := c.tail; entry != nil; {
+		prev := entry.prev
+		if now > entry.expiresMono {
+			c.removeEntryLocked(entry)
 			removed++
 		}
-		elem = prev
+		entry = prev
 	}
 	return removed
 }
@@ -752,12 +792,11 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	now := time.Now()
+	now := cacheNowMono()
 
 	// 如果键已存在，更新旧条目
-	if elem, ok := c.entries[key]; ok {
-		c.lruList.MoveToFront(elem)
-		entry := elem.Value.(*CacheEntry)
+	if entry, ok := c.entries[key]; ok {
+		c.moveToFrontLocked(entry)
 
 		// 重置预取状态
 		entry.Prefetching = false
@@ -769,12 +808,11 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 		}
 
 		// 计算生效 TTL
-		entry.Response = nil
 		entry.payload = payload
 		entry.OriginalTTL = originalTTL
-		entry.StoredAt = now
+		entry.storedMono = now
 		entry.EffectiveTTL = computeEffectiveTTL(resp, originalTTL, c.config)
-		entry.ExpiresAt = now.Add(time.Duration(entry.EffectiveTTL) * time.Second)
+		entry.expiresMono = now + int64(time.Duration(entry.EffectiveTTL)*time.Second)
 		entry.Negative = resp != nil && resp.Rcode != dns.RcodeSuccess
 		entry.promotedSeq.Store(c.writeSeq.Add(1))
 		return
@@ -792,22 +830,19 @@ func (c *DnsCache) Set(key CacheKey, resp *DnsResponse, originalTTL uint32) {
 		payload:      payload,
 		OriginalTTL:  originalTTL,
 		EffectiveTTL: effectiveTTL,
-		StoredAt:     now,
-		ExpiresAt:    now.Add(time.Duration(effectiveTTL) * time.Second),
+		storedMono:   now,
+		expiresMono:  now + int64(time.Duration(effectiveTTL)*time.Second),
 		Negative:     negative,
 	}
 	entry.promotedSeq.Store(c.writeSeq.Add(1))
 
-	elem := c.lruList.PushFront(entry)
-	c.entries[key] = elem
+	c.pushFrontLocked(entry)
+	c.entries[key] = entry
 
 	// LRU 淘汰：超过最大容量时淘汰最久未使用的条目
-	if c.lruList.Len() > c.maxSize {
-		back := c.lruList.Back()
-		if back != nil {
-			c.removeElement(back)
-			c.statEvictions.Add(1)
-		}
+	if c.count > c.maxSize && c.tail != nil {
+		c.removeEntryLocked(c.tail)
+		c.statEvictions.Add(1)
 	}
 }
 
@@ -825,8 +860,8 @@ func (c *DnsCache) Remove(key CacheKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if elem, ok := c.entries[key]; ok {
-		c.removeElement(elem)
+	if entry, ok := c.entries[key]; ok {
+		c.removeEntryLocked(entry)
 	}
 }
 
@@ -835,14 +870,16 @@ func (c *DnsCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.entries = make(map[CacheKey]*list.Element)
-	c.lruList.Init()
+	c.entries = make(map[CacheKey]*CacheEntry)
+	c.head = nil
+	c.tail = nil
+	c.count = 0
 }
 
 // Stats 返回缓存统计信息的快照
 func (c *DnsCache) Stats() CacheStats {
 	c.mu.RLock()
-	size := c.lruList.Len()
+	size := c.count
 	c.mu.RUnlock()
 
 	hits := c.statHits.Value()
@@ -861,15 +898,6 @@ func (c *DnsCache) Stats() CacheStats {
 	return s
 }
 
-// removeElement 从 LRU 链表和索引中移除元素
-func (c *DnsCache) removeElement(elem *list.Element) {
-	entry, ok := elem.Value.(*CacheEntry)
-	if ok {
-		delete(c.entries, entry.Key)
-	}
-	c.lruList.Remove(elem)
-}
-
 // ShouldPrefetch 判断是否需要预取
 // 策略：TTL 剩余低于 10% 或低于 PrefetchThreshold 秒时触发
 func (c *DnsCache) ShouldPrefetch(key CacheKey) bool {
@@ -879,25 +907,20 @@ func (c *DnsCache) ShouldPrefetch(key CacheKey) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	elem, ok := c.entries[key]
+	entry, ok := c.entries[key]
 	if !ok {
 		return false
 	}
 
-	entry, ok := elem.Value.(*CacheEntry)
-	if !ok {
-		return false
-	}
-
-	return shouldPrefetchAt(entry, c.config, time.Now())
+	return shouldPrefetchAt(entry, c.config, cacheNowMono())
 }
 
 // shouldPrefetch 判断条目是否需要预取（内部方法，不持有锁）
 func shouldPrefetch(entry *CacheEntry, config *CacheConfig) bool {
-	return shouldPrefetchAt(entry, config, time.Now())
+	return shouldPrefetchAt(entry, config, cacheNowMono())
 }
 
-func shouldPrefetchAt(entry *CacheEntry, config *CacheConfig, now time.Time) bool {
+func shouldPrefetchAt(entry *CacheEntry, config *CacheConfig, now int64) bool {
 	if !config.Prefetch {
 		return false
 	}
@@ -914,12 +937,12 @@ func shouldPrefetchAt(entry *CacheEntry, config *CacheConfig, now time.Time) boo
 
 	// 检查退避期是否已过
 	backoff := prefetchBackoff(entry.PrefetchFailCount)
-	if backoff > 0 && now.Sub(entry.LastPrefetchFail) < backoff {
+	if backoff > 0 && entry.lastPrefetchFailMono > 0 && time.Duration(now-entry.lastPrefetchFailMono) < backoff {
 		return false
 	}
 
-	remaining := entry.ExpiresAt.Sub(now)
-	totalTTL := entry.ExpiresAt.Sub(entry.StoredAt)
+	remaining := time.Duration(entry.expiresMono - now)
+	totalTTL := time.Duration(entry.expiresMono - entry.storedMono)
 
 	// TTL 剩余低于 10%
 	if totalTTL > 0 && remaining < totalTTL/10 {
@@ -943,12 +966,7 @@ func (c *DnsCache) SetPrefetching(key CacheKey, status bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	elem, ok := c.entries[key]
-	if !ok {
-		return
-	}
-
-	entry, ok := elem.Value.(*CacheEntry)
+	entry, ok := c.entries[key]
 	if !ok {
 		return
 	}
@@ -964,18 +982,13 @@ func (c *DnsCache) RecordPrefetchFailure(key CacheKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	elem, ok := c.entries[key]
-	if !ok {
-		return
-	}
-
-	entry, ok := elem.Value.(*CacheEntry)
+	entry, ok := c.entries[key]
 	if !ok {
 		return
 	}
 
 	entry.PrefetchFailCount++
-	entry.LastPrefetchFail = time.Now()
+	entry.lastPrefetchFailMono = cacheNowMono()
 	entry.Prefetching = false
 	entry.PrefetchBackoff = prefetchBackoff(entry.PrefetchFailCount)
 }
@@ -985,12 +998,7 @@ func (c *DnsCache) RecordPrefetchSuccess(key CacheKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	elem, ok := c.entries[key]
-	if !ok {
-		return
-	}
-
-	entry, ok := elem.Value.(*CacheEntry)
+	entry, ok := c.entries[key]
 	if !ok {
 		return
 	}
@@ -1004,7 +1012,7 @@ func (c *DnsCache) RecordPrefetchSuccess(key CacheKey) {
 func (c *DnsCache) Len() int {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.lruList.Len()
+	return c.count
 }
 
 // Keys 返回所有缓存键的列表（用于调试和监控）

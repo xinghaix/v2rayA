@@ -74,18 +74,21 @@ beforeEach(() => {
 });
 
 describe("the client sends what the old components sent", () => {
-  test("token and request id only on the backend's own requests", async () => {
+  test("token goes only to the backend and request id only on mutating calls", async () => {
     await call({ url: "touch", method: "get" });
     expect(sent[0].url).toBe(`${apiRoot()}/touch`);
     expect(sent[0].headers.Authorization).toBe("tok-1");
-    expect(String(sent[0].headers["X-V2raya-Request-Id"])).toMatch(
+    expect(sent[0].headers["X-V2raya-Request-Id"]).toBeUndefined();
+    await call({ url: "v2ray", method: "post" });
+    expect(sent[1].headers.Authorization).toBe("tok-1");
+    expect(String(sent[1].headers["X-V2raya-Request-Id"])).toMatch(
       /^[A-Za-z0-9_-]{21}$/,
     );
     await client
       .get("http://elsewhere.test/api/version")
       .catch(() => undefined);
-    expect(sent[1].headers.Authorization).toBeUndefined();
-    expect(sent[1].headers["X-V2raya-Request-Id"]).toBeUndefined();
+    expect(sent[2].headers.Authorization).toBeUndefined();
+    expect(sent[2].headers["X-V2raya-Request-Id"]).toBeUndefined();
   });
 
   test("object query parameters go as JSON text", async () => {
@@ -184,5 +187,24 @@ describe("the client sends what the old components sent", () => {
     const err = (await p) as ApiError;
     expect(err).toBeInstanceOf(ApiError);
     expect(["stale", "cancelled"]).toContain(err.kind);
+  });
+
+  test("silent calls skip requestActivity tracking", async () => {
+    const { requestActivity } = await import("./client");
+    let seenDuringSilent = -1;
+    let seenDuringNormal = -1;
+    reply = async (cfg) => {
+      if (cfg.url?.endsWith("/egress")) {
+        seenDuringSilent = requestActivity.inFlight;
+      } else {
+        seenDuringNormal = requestActivity.inFlight;
+      }
+      return { status: 200, data: { code: "SUCCESS", data: {} } };
+    };
+    await call({ url: "egress", method: "get", silent: true });
+    await call({ url: "touch", method: "get" });
+    expect(seenDuringSilent).toBe(0);
+    expect(seenDuringNormal).toBe(1);
+    expect(requestActivity.inFlight).toBe(0);
   });
 });

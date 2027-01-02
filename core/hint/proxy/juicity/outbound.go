@@ -29,12 +29,17 @@ import (
 	"github.com/v2rayA/v2raya-core/hint/tlsutil"
 )
 
+type dialerHolder struct {
+	d outbound_netproxy.Dialer
+}
+
 // Client is the juicity outbound handler.
 type Client struct {
 	config    *ClientConfig
 	mu        sync.Mutex
-	closed    bool
+	closed    atomic.Bool
 	dialer    outbound_netproxy.Dialer
+	dialerPtr atomic.Pointer[dialerHolder]
 	dialerErr error
 	newDialer func(internet.Dialer) (outbound_netproxy.Dialer, error)
 }
@@ -59,9 +64,10 @@ func NewClient(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 
 	tlsCfg := &tls.Config{
-		ServerName: sni,
-		NextProtos: []string{"h3"},
-		MinVersion: tls.VersionTLS13,
+		ServerName:         sni,
+		NextProtos:         []string{"h3"},
+		MinVersion:         tls.VersionTLS13,
+		ClientSessionCache: tls.NewLRUClientSessionCache(16),
 	}
 	if config.PinnedCertchainSha256 != "" {
 		hash, err := tlsutil.ParsePinnedChain(config.PinnedCertchainSha256)
@@ -100,6 +106,23 @@ type xrayDialer struct {
 	dialer internet.Dialer
 }
 
+type udpAddrPortReader interface {
+	ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error)
+}
+
+type udpAddrPortWriter interface {
+	WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error)
+}
+
+func unwrapUDPAddrPort(pc net.PacketConn) (udpAddrPortReader, udpAddrPortWriter) {
+	if w, ok := pc.(*xray_net.PacketConnWrapper); ok && w.PacketConn != nil {
+		pc = w.PacketConn
+	}
+	r, _ := pc.(udpAddrPortReader)
+	wr, _ := pc.(udpAddrPortWriter)
+	return r, wr
+}
+
 func (d xrayDialer) DialContext(ctx context.Context, network, addr string) (outbound_netproxy.Conn, error) {
 	destination, err := xrayDestination(network, addr)
 	if err != nil {
@@ -118,7 +141,8 @@ func (d xrayDialer) DialContext(ctx context.Context, network, addr string) (outb
 	if destination.Network == xray_net.Network_UDP {
 		underlay := stat.TryUnwrapStatsConn(conn)
 		if pc, ok := underlay.(net.PacketConn); ok {
-			return &packetConnAdapter{conn: conn, pc: pc}, nil
+			apReader, apWriter := unwrapUDPAddrPort(pc)
+			return &packetConnAdapter{conn: conn, pc: pc, apReader: apReader, apWriter: apWriter}, nil
 		}
 		conn.Close()
 		return nil, fmt.Errorf("juicity: UDP dial returned %T, which is not a net.PacketConn", underlay)
@@ -129,6 +153,7 @@ func (d xrayDialer) DialContext(ctx context.Context, network, addr string) (outb
 type cachedUDPTarget struct {
 	raw string
 	udp *net.UDPAddr
+	ap  netip.AddrPort
 }
 
 // packetConnAdapter adapts xray's UDP conn (net.Conn + net.PacketConn) to
@@ -136,6 +161,8 @@ type cachedUDPTarget struct {
 type packetConnAdapter struct {
 	conn       net.Conn
 	pc         net.PacketConn
+	apReader   udpAddrPortReader
+	apWriter   udpAddrPortWriter
 	lastTarget atomic.Pointer[cachedUDPTarget]
 }
 
@@ -153,6 +180,9 @@ func (a *packetConnAdapter) SetWriteDeadline(t time.Time) error {
 }
 
 func (a *packetConnAdapter) ReadFrom(p []byte) (int, netip.AddrPort, error) {
+	if a.apReader != nil {
+		return a.apReader.ReadFromUDPAddrPort(p)
+	}
 	n, addr, err := a.pc.ReadFrom(p)
 	if err != nil {
 		return n, netip.AddrPort{}, err
@@ -169,10 +199,17 @@ func (a *packetConnAdapter) ReadFrom(p []byte) (int, netip.AddrPort, error) {
 
 func (a *packetConnAdapter) WriteTo(p []byte, addr string) (int, error) {
 	if cached := a.lastTarget.Load(); cached != nil && cached.raw == addr {
+		if a.apWriter != nil && cached.ap.IsValid() {
+			return a.apWriter.WriteToUDPAddrPort(p, cached.ap)
+		}
 		return a.pc.WriteTo(p, cached.udp)
 	}
-	var udpAddr *net.UDPAddr
-	if ap, err := netip.ParseAddrPort(addr); err == nil {
+	var (
+		udpAddr *net.UDPAddr
+		ap      netip.AddrPort
+	)
+	if parsed, err := netip.ParseAddrPort(addr); err == nil {
+		ap = parsed
 		udpAddr = net.UDPAddrFromAddrPort(ap)
 	} else {
 		var resolveErr error
@@ -180,8 +217,12 @@ func (a *packetConnAdapter) WriteTo(p []byte, addr string) (int, error) {
 		if resolveErr != nil {
 			return 0, resolveErr
 		}
+		ap = udpAddr.AddrPort()
 	}
-	a.lastTarget.Store(&cachedUDPTarget{raw: addr, udp: udpAddr})
+	a.lastTarget.Store(&cachedUDPTarget{raw: addr, udp: udpAddr, ap: ap})
+	if a.apWriter != nil && ap.IsValid() {
+		return a.apWriter.WriteToUDPAddrPort(p, ap)
+	}
 	return a.pc.WriteTo(p, udpAddr)
 }
 
@@ -203,13 +244,22 @@ func xrayDestination(network, addr string) (xray_net.Destination, error) {
 }
 
 func (c *Client) getOrCreateDialer(dialer internet.Dialer) (outbound_netproxy.Dialer, error) {
+	if c.closed.Load() {
+		return nil, io.ErrClosedPipe
+	}
+	if h := c.dialerPtr.Load(); h != nil {
+		return h.d, nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed.Load() {
 		return nil, io.ErrClosedPipe
 	}
 	if c.dialer == nil && c.dialerErr == nil {
 		c.dialer, c.dialerErr = c.newDialer(dialer)
+		if c.dialer != nil && c.dialerErr == nil {
+			c.dialerPtr.Store(&dialerHolder{d: c.dialer})
+		}
 	}
 	return c.dialer, c.dialerErr
 }
@@ -217,13 +267,14 @@ func (c *Client) getOrCreateDialer(dialer internet.Dialer) (outbound_netproxy.Di
 // Close implements common.Closable so xray shutdown closes juicity's QUIC pool cleanly.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed.Load() {
 		c.mu.Unlock()
 		return nil
 	}
-	c.closed = true
+	c.closed.Store(true)
 	d := c.dialer
 	c.dialer = nil
+	c.dialerPtr.Store(nil)
 	c.mu.Unlock()
 	if closer, ok := d.(io.Closer); ok {
 		return closer.Close()

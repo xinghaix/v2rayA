@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { onScopeDispose, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useDisplay } from "vuetify";
-import { mdiChevronRight, mdiDotsVertical } from "@mdi/js";
+import { mdiChevronRight } from "@mdi/js";
 import type { NodeAction } from "./model";
 defineOptions({ name: "NodeMenu" });
-defineProps<{
+const props = defineProps<{
+  modelValue: boolean;
+  target: HTMLElement | null;
+  compact: boolean;
   /** every proxy group the core knows, in the app bar's order */
   groups: string[];
   /** the groups this node is already a member of */
@@ -16,38 +18,37 @@ defineProps<{
   testing: boolean;
 }>();
 const emit = defineEmits<{
+  "update:modelValue": [value: boolean];
   action: [action: NodeAction, group?: string];
 }>();
 const { t } = useI18n();
-const open = ref(false);
-// a submenu has no room beside a phone-wide menu: the groups are listed under a heading instead
-const { width } = useDisplay();
-const compact = computed(() => width.value < 600);
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") {
+    emit("update:modelValue", false);
+  }
+}
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) window.addEventListener("keydown", onKeydown);
+    else window.removeEventListener("keydown", onKeydown);
+  },
+  { immediate: true },
+);
+onScopeDispose(() => window.removeEventListener("keydown", onKeydown));
 /** pick runs the action and closes the menu, submenu included */
 function pick(action: NodeAction, group?: string) {
   emit("action", action, group);
-  open.value = false;
+  emit("update:modelValue", false);
 }
 </script>
 <template>
-  <v-menu v-model="open">
-    <template #activator="{ props }">
-      <v-btn
-        v-bind="props"
-        :icon="mdiDotsVertical"
-        variant="text"
-        size="40"
-        class="node-menu"
-        :title="t('operations.name')"
-        :aria-label="t('operations.name')"
-        :disabled="disabled"
-        @click.stop
-        @keydown.stop
-      >
-        <v-icon :icon="mdiDotsVertical" size="18" />
-      </v-btn>
-    </template>
-    <v-list>
+  <v-menu
+    :model-value="modelValue"
+    :target="target ?? undefined"
+    @update:model-value="emit('update:modelValue', $event)"
+  >
+    <v-list :disabled="disabled">
       <v-list-item
         :title="t('proxies.testLatency')"
         :disabled="testing"
@@ -133,13 +134,3 @@ function pick(action: NodeAction, group?: string) {
     </v-list>
   </v-menu>
 </template>
-<style scoped>
-.node-menu {
-  margin: 4px;
-}
-.node-menu::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-}
-</style>

@@ -25,9 +25,12 @@ export function watchConnected<T>(
 ): Promise<T | undefined> {
   let settled = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
   const stop = () => {
     if (timer !== null) clearInterval(timer);
     timer = null;
+    if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+    deadlineTimer = null;
   };
   return new Promise<T | undefined>((resolve, reject) => {
     const finish = (fn: () => void) => {
@@ -57,7 +60,7 @@ export function watchConnected<T>(
         }
       }
     }, interval);
-    setTimeout(stop, timeout);
+    deadlineTimer = setTimeout(stop, timeout);
     request.then(
       (v) => finish(() => resolve(v)),
       (e) => {

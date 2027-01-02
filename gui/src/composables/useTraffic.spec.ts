@@ -50,6 +50,39 @@ describe("traffic history", () => {
     expect(traffic.upTotal.value).toBe(200);
     expect(traffic.downTotal.value).toBe(400);
   });
+
+  test("suppresses redundant series updates on repeated idle zero-rate frames", () => {
+    const traffic = createTraffic();
+    const initialUp = traffic.upSeries.value;
+    const initialDown = traffic.downSeries.value;
+    const zero = (upTotal = 0, downTotal = 0): TrafficMessage => ({
+      type: "traffic",
+      body: { up: 0, down: 0, upTotal, downTotal },
+    });
+
+    // Repeated idle frames from a cold start keep exact same computed references.
+    traffic.feed(zero());
+    traffic.feed(zero());
+    expect(traffic.upSeries.value).toBe(initialUp);
+    expect(traffic.downSeries.value).toBe(initialDown);
+
+    // After a spike, zero frames continue shifting the spike across the 30s window.
+    traffic.feed({
+      type: "traffic",
+      body: { up: 50, down: 100, upTotal: 50, downTotal: 100 },
+    });
+    expect(traffic.upSeries.value.at(-1)).toBe(50);
+    for (let i = 0; i < 30; i++) {
+      traffic.feed(zero(50, 100));
+    }
+    const flatUp = traffic.upSeries.value;
+    expect(flatUp).toEqual(new Array(30).fill(0));
+
+    // Once the entire 30-slot ring is flat zero again, further idle frames are no-ops.
+    traffic.feed(zero(50, 100));
+    traffic.feed(zero(50, 100));
+    expect(traffic.upSeries.value).toBe(flatUp);
+  });
 });
 
 describe("traffic formatting", () => {

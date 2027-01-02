@@ -195,7 +195,8 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	// 此时 /etc/resolv.conf 尚未被劫持，读取的是真实的系统 DNS。
 	// 规则里直连的明文上游排在其后，公共 DNS 只在这些都不可用时才轮到。
 	systemDns := systemDnsServersFn()
-	bootstrapDns := common.Deduplicate(append(append([]string(nil), systemDns...), directDnsServers()...))
+	directDns := directDnsServers()
+	bootstrapDns := common.Deduplicate(append(append([]string(nil), systemDns...), directDns...))
 
 	cfg := map[string]interface{}{
 		"listener": map[string]interface{}{
@@ -256,6 +257,7 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	defaultPolicy := ""
 	catchAllCount := 0
 	localhostUpstream := resolveLocalhostDnsUpstream(setting, systemDns)
+	sameLoyalsoldierSite := asset.SameRuntimeAsset("LoyalsoldierSite.dat", "geosite.dat")
 
 	for _, rule := range migrated {
 		rawUpstreams := rule.OrderedUpstreams()
@@ -379,7 +381,6 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 
 		// 解析域名匹配规则
 		var domains, suffixes, keywords, regexes []string
-		sameLoyalsoldierSite := asset.SameRuntimeAsset("LoyalsoldierSite.dat", "geosite.dat")
 		domainStr := rule.Domain
 		if domainStr == "" {
 			domainStr = rule.Domains
@@ -531,7 +532,7 @@ func (t *Template) generateDnsModuleConfig(serverInfos []serverInfo) error {
 	nodeDomains = common.Deduplicate(nodeDomains)
 	if len(nodeDomains) > 0 {
 		nodeUpstreamAddr := "223.5.5.5:53"
-		for _, s := range append(directDnsServers(), bootstrapDns...) {
+		for _, s := range append(append([]string(nil), directDns...), bootstrapDns...) {
 			if host, _, err := net.SplitHostPort(s); err == nil {
 				if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
 					nodeUpstreamAddr = s

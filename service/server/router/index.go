@@ -100,6 +100,28 @@ func safeStatigzHandler(fsys fs.FS) (http.Handler, bool) {
 	return handler, true
 }
 
+type immutableHeaderWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *immutableHeaderWriter) WriteHeader(statusCode int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if statusCode == http.StatusOK || statusCode == http.StatusNotModified {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *immutableHeaderWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
 func registerEmbeddedRoute(r gin.IRoutes, routePrefix string, fsCandidates ...fs.FS) bool {
 	prefix := ""
 	if group, ok := r.(*gin.RouterGroup); ok {
@@ -124,7 +146,7 @@ func registerEmbeddedRoute(r gin.IRoutes, routePrefix string, fsCandidates ...fs
 
 		stripped := http.StripPrefix(staticPrefix, handler)
 		r.GET(routePrefix+"/*w", func(c *gin.Context) {
-			stripped.ServeHTTP(c.Writer, c.Request)
+			stripped.ServeHTTP(&immutableHeaderWriter{ResponseWriter: c.Writer}, c.Request)
 		})
 		return true
 	}
@@ -167,7 +189,14 @@ func ServeGUI(r gin.IRoutes) {
 		if favicon, favErr := webFS.Open("favicon.ico"); favErr == nil {
 			defer favicon.Close()
 			favData, _ := io.ReadAll(favicon)
+			favEtag := fmt.Sprintf("W/%x", md5.Sum(favData))
 			r.GET("/favicon.ico", func(c *gin.Context) {
+				c.Header("Cache-Control", "public, max-age=86400")
+				c.Header("ETag", favEtag)
+				if match := c.GetHeader("If-None-Match"); match != "" && strings.Contains(match, favEtag) {
+					c.Status(http.StatusNotModified)
+					return
+				}
 				c.Data(http.StatusOK, "image/x-icon", favData)
 			})
 		}
@@ -247,6 +276,18 @@ func nocache(c *gin.Context) {
 	c.Header("Expires", "0")
 }
 
+// reqCacheMutationsOnly applies idempotency deduplication only to mutating
+// HTTP methods and marks read-only GET/HEAD requests to bypass RespCache so
+// large polling payloads (/api/touch, /api/requests) never stay pinned in RAM.
+func reqCacheMutationsOnly(c *gin.Context) {
+	if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+		c.Set(common.NoRespCacheKey, true)
+		c.Next()
+		return
+	}
+	reqCache.ReqCache(c)
+}
+
 func Run() error {
 	engine := gin.New()
 	//ginpprof.Wrap(engine)
@@ -263,15 +304,23 @@ func Run() error {
 	engine.Use(cors.New(corsConfig))
 	app := conf.GetEnvironmentConfig()
 	root := engine.Group(app.BaseUrl)
+	gzipMW := apiGzip()
+	noAuthNoCache := root.Group("api",
+		nocache,
+		gzipMW,
+	)
+	{
+		noAuthNoCache.POST("login", controller.PostLogin)
+		noAuthNoCache.POST("account", controller.PostAccount)
+	}
 	noAuth := root.Group("api",
 		nocache,
-		reqCache.ReqCache,
+		gzipMW,
+		reqCacheMutationsOnly,
 	)
 	{
 		noAuth.GET("version", controller.GetVersion)
-		noAuth.POST("login", controller.PostLogin)
 		noAuth.GET("account", controller.GetAccount)
-		noAuth.POST("account", controller.PostAccount)
 	}
 	requireAccount := func(ctx *gin.Context) {
 		if !configure.HasAnyAccounts() {
@@ -284,6 +333,7 @@ func Run() error {
 	}
 	authNoCache := root.Group("api",
 		nocache,
+		gzipMW,
 		requireAccount,
 		jwt.JWTAuth(false),
 	)
@@ -292,9 +342,10 @@ func Run() error {
 	}
 	auth := root.Group("api",
 		nocache,
+		gzipMW,
 		requireAccount,
 		jwt.JWTAuth(false),
-		reqCache.ReqCache,
+		reqCacheMutationsOnly,
 	)
 	{
 		auth.POST("import", controller.PostImport)
